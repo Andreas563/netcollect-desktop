@@ -884,9 +884,9 @@ const Parser = (() => {
   // ---------------------------------------------------------------- main
   // ---------------------------------------------------------------- running vs saved configuration
   const CFG_NOISE = [/^(building configuration|current configuration|running configuration|startup configuration|using \d+ out of \d+ bytes)/i,
-    /^!\s*(last configuration change|nvram config last updated|no configuration change|time:|version |export-password)/i, /^!\s*$/, /^;.*(configuration editor|created on release)/i,
+    /^!\s*(last configuration change|nvram config last updated|no configuration change|time:|version |export-password|command:|startup config saved at|running configuration last done at)/i, /^!\s*$/, /^;.*(configuration editor|created on release)/i,
     /^ntp clock-period/i, /^\s*$/, /^--more--/i, /^\s*\^\s*$/, /^(end|exit)$/i];
-  const CFG_RULES = 2;   // raise when the ignore rules change, so stored results are compared again
+  const CFG_RULES = 3;   // raise when the ignore rules change, so stored results are compared again
   const CFG_SKIP_BLOCK = /^crypto pki certificate chain\b/i;
   // indented lines carry their block (interface / vlan …) so a difference shows where it is
   function cfgNorm(lines) {
