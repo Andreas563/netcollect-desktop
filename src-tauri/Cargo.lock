@@ -2303,7 +2303,7 @@ dependencies = [
 
 [[package]]
 name = "netcollect-desktop"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -2326,6 +2326,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
  "tiny_http",
+ "webview2-com",
  "windows-sys 0.59.0",
  "winreg 0.55.0",
 ]

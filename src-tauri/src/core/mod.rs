@@ -14,6 +14,8 @@
 pub mod api;
 pub mod cleanup;
 pub mod collector;
+pub mod conpty;
+pub mod crash;
 pub mod creds;
 pub mod dpapi;
 pub mod guard;

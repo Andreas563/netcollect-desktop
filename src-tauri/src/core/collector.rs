@@ -10,7 +10,9 @@ use regex::Regex;
 use serde_json::json;
 
 use crate::jobs::{self, Gate, Job, MAX_LOGINS};
-use crate::session::{CliSession, PtySession, TelnetSession};
+use crate::session::{CliSession, TelnetSession};
+#[cfg(not(windows))]
+use crate::session::PtySession;
 use crate::util::{self, Obj};
 use crate::{app, creds, guard, log, vault, vt};
 
@@ -189,7 +191,11 @@ impl Collector {
             let ssh = app().ssh_path.clone().ok_or_else(|| CErr::Failed("OpenSSH client (ssh) not found".into()))?;
             let args = self.ssh_args(false);
             log::info(&format!("{ip}: \"{}\" {}", ssh.display(), args.join(" ")));
-            Box::new(PtySession::new(&ssh, &args, &[], 1000, 60).map_err(CErr::Failed)?)
+            #[cfg(windows)]
+            let sess: Box<dyn CliSession> = Box::new(crate::conpty::ConPty::new(&ssh, &args, 1000, 60).map_err(CErr::Failed)?);
+            #[cfg(not(windows))]
+            let sess: Box<dyn CliSession> = Box::new(PtySession::new(&ssh, &args, &[], 1000, 60).map_err(CErr::Failed)?);
+            sess
         };
         self.s = Some(session);
 
@@ -208,7 +214,7 @@ impl Collector {
         self.item.lock().unwrap().insert("vendor".into(), json!(vendor));
         self.job.add_log(&format!("{ip} {hostname} \u{203a} logged in {} ({vendor}, {} s){}",
             if self.telnet { format!("with telnet{}", if self.user_prompts > 0 { format!(" as {user}") } else { " (password only)".into() }) } else { format!("as {user}") },
-            util::fmt_secs(login_ms), if self.legacy { " using legacy SSH algorithms" } else { "" }));
+            util::fmt_secs(login_ms), if self.legacy && !self.telnet { " using legacy SSH algorithms" } else { "" }));
         for c in guard::paging(&vendor) { self.run_cmd(c, 20000)?; }
         self.wait_for_slot(&hostname)?;
 
@@ -594,7 +600,7 @@ pub fn run_streaming(job: &Arc<Job>, scan_job: &Arc<Job>, queue: Receiver<Arc<Mu
         for _ in 0..l.parallel.max(MAX_LOGINS) {
             let q = queue.clone();
             let rd = &run_dir;
-            sc.spawn(move || {
+            let r = std::thread::Builder::new().stack_size(jobs::STACK).spawn_scoped(sc, move || {
                 for h in q.iter() {
                     if job.cancelled() { job.set(&h, "cancelled", ""); job.inc_done(); continue; }
                     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| collect_one(job, &h, l, rd))).is_err() {
@@ -602,6 +608,7 @@ pub fn run_streaming(job: &Arc<Job>, scan_job: &Arc<Job>, queue: Receiver<Arc<Mu
                     }
                 }
             });
+            if let Err(e) = r { log::error(&format!("could not start a collect thread: {e}")); break; }
         }
     });
     write_summary(job, &run_dir);

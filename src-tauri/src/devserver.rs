@@ -2,6 +2,7 @@
 //!   cargo run --no-default-features --features devserver --bin nc-devserver -- <page.html> [port] [data-dir]
 
 fn main() {
+    ncore::crash::install();
     let args: Vec<String> = std::env::args().collect();
     let page = args.get(1).cloned().unwrap_or_else(|| "../dist/index.html".into());
     let port: u16 = args.get(2).and_then(|p| p.parse().ok()).unwrap_or(47900);

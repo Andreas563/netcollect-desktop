@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 use crate::util::Obj;
 
 pub const MAX_LOGINS: usize = 48;
+/// stack per worker thread (the Rust default is 2 MB)
+pub const STACK: usize = 8 << 20;
 
 #[derive(Default)]
 pub struct JobData {
@@ -120,6 +122,7 @@ pub fn start<F: FnOnce() -> Result<(), String> + Send + 'static>(j: &Arc<Job>, w
     let j = j.clone();
     std::thread::Builder::new()
         .name(format!("{}-{}", j.kind, j.id))
+        .stack_size(STACK)
         .spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
             match r {
@@ -137,13 +140,14 @@ pub fn parallel<T: Send + Sync, F: Fn(&T) + Send + Sync>(list: &[T], workers: us
     let n = workers.min(list.len()).max(1);
     std::thread::scope(|sc| {
         for _ in 0..n {
-            sc.spawn(|| loop {
+            let r = std::thread::Builder::new().stack_size(STACK).spawn_scoped(sc, || loop {
                 let i = idx.fetch_add(1, Ordering::SeqCst);
                 if i >= list.len() || job.cancelled() { break; }
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act(&list[i]))).is_err() {
                     crate::log::error("worker panicked");
                 }
             });
+            if let Err(e) = r { crate::log::error(&format!("could not start a worker thread: {e}")); break; }
         }
     });
 }

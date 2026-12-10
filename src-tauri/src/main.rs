@@ -87,11 +87,34 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// WebView2 runs the page in its own processes. If one of them fails, log it and load the page again
+/// (the project is saved by the program, so nothing is lost) instead of leaving a white window.
+#[cfg(windows)]
+fn watch_webview(w: &tauri::WebviewWindow) {
+    let _ = w.with_webview(|pw| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_KIND;
+        let Ok(core) = pw.controller().CoreWebView2() else { return };
+        let handler = webview2_com::ProcessFailedEventHandler::create(Box::new(|wv, args| {
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(-1);
+            if let Some(a) = args { let _ = a.ProcessFailedKind(&mut kind); }
+            let what = match kind.0 { 0 => "browser process exited", 1 => "page process exited", 2 => "page stopped responding", 3 => "frame process exited", _ => "a WebView2 process failed" };
+            ncore::log::error(&format!("WebView2: {what} (kind {}) - reloading the page", kind.0));
+            if let Some(wv) = wv { let _ = wv.Reload(); }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        let _ = core.add_ProcessFailed(&handler, &mut token);
+    });
+}
+#[cfg(not(windows))]
+fn watch_webview(_w: &tauri::WebviewWindow) {}
+
 fn main() {
     // started by ssh as SSH_ASKPASS (double-click SSH with a saved login): print the password and leave
     if let Some(code) = ncore::terminal::askpass_main() {
         std::process::exit(code);
     }
+    ncore::crash::install();
     let background = std::env::args().any(|a| a == "--background");
 
     tauri::Builder::default()
@@ -100,7 +123,15 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol(SCHEME, |ctx, req, responder| {
             let app = ctx.app_handle().clone();
-            std::thread::spawn(move || responder.respond(serve(&app, req)));
+            let path = req.uri().path().to_string();
+            let spawned = std::thread::Builder::new().name("api".into()).stack_size(8 << 20).spawn(move || {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(&app, req)));
+                responder.respond(r.unwrap_or_else(|_| {
+                    ncore::log::error(&format!("{path}: internal error"));
+                    Response::builder().status(500).header("Content-Type", "application/json").body(Cow::Owned(br#"{"error":"internal error - see the log"}"#.to_vec())).unwrap()
+                }));
+            });
+            if let Err(e) = spawned { ncore::log::error(&format!("could not start a request thread: {e}")); }
         })
         .setup(move |app| {
             let (data, local) = ncore::default_dirs();
@@ -132,13 +163,14 @@ fn main() {
                 }),
             });
             tray(app.handle())?;
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::CustomProtocol(page_url()))
+            let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::CustomProtocol(page_url()))
                 .title("NETCOLLECT")
                 .inner_size(1560.0, 980.0)
                 .min_inner_size(900.0, 600.0)
                 .center()
                 .visible(!background)
                 .build()?;
+            watch_webview(&win);
             Ok(())
         })
         .on_window_event(|w, ev| {
@@ -150,9 +182,9 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("error while building NETCOLLECT Desktop")
-        .run(|_app, ev| {
-            if let RunEvent::ExitRequested { api, code: None, .. } = ev {
-                api.prevent_exit();
-            }
+        .run(|_app, ev| match ev {
+            RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            RunEvent::Exit => ncore::log::info("Exit"),
+            _ => {}
         });
 }

@@ -41,6 +41,8 @@ impl Buf {
             }
         }
     }
+    pub fn raw_len(&self) -> usize { self.raw.len() }
+    pub fn from_pos(&self, pos: usize) -> String { self.from(pos) }
     fn from(&self, pos: usize) -> String {
         let mut p = pos.min(self.raw.len());
         while !self.raw.is_char_boundary(p) {
@@ -86,6 +88,7 @@ pub trait CliSession: Send {
 }
 
 // ------------------------------------------------------------------ pseudo console
+#[cfg(not(windows))]
 pub struct PtySession {
     buf: Arc<Mutex<Buf>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -94,6 +97,7 @@ pub struct PtySession {
     reader_done: Arc<AtomicBool>,
 }
 
+#[cfg(not(windows))]
 impl PtySession {
     pub fn new(exe: &std::path::Path, args: &[String], envs: &[(String, String)], cols: u16, rows: u16) -> Result<Self, String> {
         use portable_pty::{native_pty_system, CommandBuilder, PtySize};
@@ -146,6 +150,7 @@ impl PtySession {
     }
 }
 
+#[cfg(not(windows))]
 impl CliSession for PtySession {
     fn len(&self) -> usize {
         self.buf.lock().unwrap().raw.len()
@@ -172,6 +177,7 @@ impl CliSession for PtySession {
     }
 }
 
+#[cfg(not(windows))]
 impl Drop for PtySession {
     fn drop(&mut self) {
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
