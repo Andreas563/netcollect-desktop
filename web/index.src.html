@@ -25,6 +25,7 @@ header{display:flex;align-items:center;gap:14px;padding:8px 14px;background:var(
 .brand svg{flex:none}
 .brand .wm{font-weight:800;letter-spacing:1.6px;font-size:14.5px;background:linear-gradient(90deg,#43e0c8,#4a86ec);-webkit-background-clip:text;background-clip:text;color:transparent}
 .brand .wm b{font-weight:500}
+.brand .ver{margin-left:7px;font-size:11px;font-weight:500;color:var(--muted);letter-spacing:.3px;font-variant-numeric:tabular-nums}
 .brand small{display:block;font-weight:400;color:var(--muted);font-size:11px;letter-spacing:0}
 .sites{display:flex;gap:4px;align-items:center;overflow-x:auto;flex:1;min-width:0;padding:2px 0}
 .site-tab{display:flex;align-items:center;gap:6px;padding:5px 11px;border-radius:7px 7px 0 0;border:1px solid transparent;border-bottom:none;background:transparent;cursor:pointer;color:var(--muted);white-space:nowrap}
@@ -325,7 +326,7 @@ nav button[data-tab="ifaces"]{--tc:#4c9be8}nav button[data-tab="lldp"]{--tc:#4fb
   </g>
   <circle cx="128" cy="128" r="11" fill="#eafff9"/>
 </svg>
-      <div><span class="wm">NET<b>COLLECT</b></span><small id="projName"></small></div>
+      <div><span class="wm">NET<b>COLLECT</b></span><span class="ver" id="appVer"></span><small id="projName"></small></div>
     </div>
     <div class="sites" id="sites"></div>
     <div class="hdr-right">

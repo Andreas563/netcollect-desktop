@@ -107,7 +107,8 @@ function appChrome() {
     try { await api('/api/quit', {}); } catch (e) { }
     document.body.innerHTML = '<div style="padding:40px;font:15px system-ui;color:#d8e0e8">NETCOLLECT has stopped. You can close this window.</div>';
   };
-  document.title = 'NETCOLLECT';
+  document.title = 'NETCOLLECT' + (APP.version ? ' ' + APP.version : '');
+  if (APP.version) $('#appVer').textContent = 'v' + APP.version;
   api('/api/info').then(i => { JOB.info = i; if (ui.tab === 'collect') renderMain(); }).catch(() => { });
   api('/api/profiles').then(p => { JOB.profiles = p; }).catch(() => { });
   vaultCheck().then(loadCreds);
