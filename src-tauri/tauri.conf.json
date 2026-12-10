@@ -1,0 +1,31 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "NETCOLLECT Desktop",
+  "mainBinaryName": "NETCOLLECT Desktop",
+  "version": "4.0.0",
+  "identifier": "com.netcollect.desktop",
+  "build": {
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "npm run build:page",
+    "beforeDevCommand": "npm run build:page"
+  },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": false,
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi"],
+    "publisher": "NETCOLLECT",
+    "shortDescription": "Read-only network collector and topology viewer",
+    "longDescription": "Collects spanning tree, LLDP, interfaces, Layer 3 and configuration read-only from Cisco, Aruba ProVision, Aruba AOS-CX and FortiSwitch, and draws the topology. Everything stays on this PC.",
+    "copyright": "Andreas Westergaard Brun",
+    "category": "Utility",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "windows": {
+      "nsis": { "installMode": "currentUser", "displayLanguageSelector": false },
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true }
+    }
+  }
+}

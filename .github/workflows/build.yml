@@ -1,0 +1,98 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Versions agree (VERSION, Cargo.toml, tauri.conf.json, package.json)
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          $cargo = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $conf = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($cargo -ne $v -or $conf -ne $v -or $pkg -ne $v) { throw "version mismatch: VERSION=$v Cargo=$cargo tauri.conf=$conf package.json=$pkg" }
+          "VERSION=$v" | Out-File -Append $env:GITHUB_ENV
+
+      - name: Parser tests (synthetic sample output)
+        run: node web/test.js
+
+      # MAC vendor names: official IEEE registry (MA-L, MA-M, MA-S), Wireshark's copy as fallback
+      - name: MAC vendor table (IEEE registry)
+        shell: pwsh
+        run: |
+          $h = @{ 'User-Agent' = 'Mozilla/5.0 (Windows NT 10.0) NETCOLLECT-build' }
+          $files = @()
+          foreach ($u in 'https://standards-oui.ieee.org/oui/oui.csv', 'https://standards-oui.ieee.org/oui28/mam.csv', 'https://standards-oui.ieee.org/oui36/oui36.csv') {
+            $f = Split-Path $u -Leaf
+            try { Invoke-WebRequest $u -Headers $h -OutFile $f -TimeoutSec 180; $files += $f } catch { Write-Warning "$u : $_" }
+          }
+          if ($files -notcontains 'oui.csv') {
+            Invoke-WebRequest 'https://www.wireshark.org/download/automated/data/manuf' -Headers $h -OutFile manuf -TimeoutSec 180
+            $files = @('manuf')
+          }
+          python tools/gen_oui.py web/oui-data.js @files
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Backend unit tests + compatibility with NETCOLLECT 3.x vault data
+        shell: pwsh
+        run: |
+          $env:NC_COMPAT_FILE = "$env:RUNNER_TEMP\nc-compat.json"
+          # Windows PowerShell 5.1 = .NET Framework 4.8, the same runtime NETCOLLECT 3.x runs on
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/compat-vault.ps1
+          if ($LASTEXITCODE) { exit 1 }
+          cargo test --manifest-path src-tauri/Cargo.toml --lib --no-default-features -- --nocapture
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Build the desktop app and installers (Tauri)
+        run: |
+          npm ci
+          npx tauri build
+
+      - name: Collect release files
+        shell: pwsh
+        run: ./tools/collect-dist.ps1 -Version $env:VERSION
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NETCOLLECT-Desktop-${{ env.VERSION }}
+          path: dist/*
+          retention-days: 30
+
+      # every push to main publishes (or refreshes) the release for the version in VERSION
+      - name: Release v${{ env.VERSION }}
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: NETCOLLECT Desktop ${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          files: dist/*
+          generate_release_notes: true

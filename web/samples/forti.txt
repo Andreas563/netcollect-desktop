@@ -1,0 +1,29 @@
+FS248 # get system status
+Version: FortiSwitch-248D v7.2.5,build0469,230510 (GA)
+Serial-Number: S248DN3X1700000
+Hostname: FS248
+FS248 # diagnose stp instance list
+
+MST Instance Information, primary-Channel:
+
+  Instance ID           : 0 (CST)
+  Switch Priority       : 32768
+  Root MAC Address      : 00:11:22:33:44:aa
+  Root Priority         : 0
+  Root Pathcost         : 20000
+  Regional Root MAC Address : 08:5b:0e:11:22:33
+  This Bridge MAC Address   : 08:5b:0e:11:22:33
+  Topology Change       : 12 
+
+  Port                Speed   Cost      Priority   Role         State        HelloTime  Flags
+  ________________    ______  _________ _________  ___________  ___________  _________  ___________
+  port1               1G      20000     128        DESIGNATED   FORWARDING   2          EN
+  port47              10G     2000      128        ROOT         FORWARDING   2          EN
+FS248 # get switch lldp neighbors-summary
+
+Capability codes:
+        R:Router, B:Bridge, T:Telephone, C:DOCSIS Cable Device
+Portname   Status   Device-name               TTL   Capability  MED-type   Port-ID
+__________ _______  __________________________ ____ __________  _________  _______
+port47     Up       CORE-1                    120   BR          -          1/1/5
+FS248 #

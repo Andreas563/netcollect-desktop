@@ -1,0 +1,19 @@
+SW1#show ip route
+Codes: L - local, C - connected, S - static, R - RIP, M - mobile, B - BGP
+Gateway of last resort is 10.0.0.1 to network 0.0.0.0
+
+S*    0.0.0.0/0 [1/0] via 10.0.0.1
+      10.0.0.0/8 is variably subnetted, 4 subnets, 2 masks
+C        10.0.0.0/24 is directly connected, Vlan1
+L        10.0.0.2/32 is directly connected, Vlan1
+O        10.20.0.0/16 [110/2] via 10.0.0.5, 00:01:02, Vlan1
+                      [110/2] via 10.0.0.6, 00:01:02, Vlan1
+S        192.168.50.0/24 [1/0] via 10.0.0.9
+SW1#show running-config
+hostname SW1
+ip routing
+interface Vlan1
+ ip address 10.0.0.2 255.255.255.0
+interface Vlan20
+ ip address 10.20.1.1 255.255.255.0
+SW1#

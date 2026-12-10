@@ -1,0 +1,70 @@
+<p align="center"><img src="assets/logo-256.png" width="120" alt="NETCOLLECT logo"></p>
+
+<h1 align="center">NETCOLLECT Desktop</h1>
+
+<p align="center">Read-only network collector and topology viewer for Cisco, Aruba ProVision, Aruba AOS-CX and FortiSwitch – as a Tauri desktop app.<br>
+Spanning tree, LLDP, interfaces, Layer 3, running/startup-config, time/NTP and reachability. Everything stays on your PC.</p>
+
+---
+
+## What this is
+
+NETCOLLECT Desktop is NETCOLLECT 3.21.1 rebuilt as a [Tauri 2](https://tauri.app) app. It has the same features: the topology drawing with moveable devices and cables, the Spanning-Tree, Layer 3, Interfaces, LLDP, Ping and Insights pages, scan & collect, per-site and per-switch logins, the encrypted vault, scheduled collects, running- vs startup-config checks, VRRP/HSRP, and every export.
+
+NETCOLLECT 3.x (the C# + Edge version in the `netcollect` repository) is kept as its own program and is updated separately. This repository started from its 3.21.1 page; changes are not shared automatically.
+
+| | NETCOLLECT 3.21.1 | NETCOLLECT Desktop 4.x |
+|---|---|---|
+| Window | Edge in app mode, local web server on 127.0.0.1 | Own window (WebView2), no TCP port – the page talks to the program through the `nc://` protocol |
+| Program | C# (.NET Framework) | Rust |
+| Downloads / exports | browser download | native **Save as** dialog |
+| Tray, start with Windows, single instance | yes | yes |
+| Installer | Inno Setup | NSIS (per user, no admin rights) and MSI |
+
+## How it works
+
+- `web/` – the page (HTML/JS), the same as 3.21.1 plus `desktop.js` (native Save dialog, tray Exit). `web/build.py` builds it into `dist/index.html`.
+- `src-tauri/src/core/` – the program, a Rust port of the C# code with the same `/api/...` endpoints:
+  - **read-only guard** (`guard.rs`): every line sent to a switch must be a `show`/`get` command, paging-off or `enable`; anything else is refused and logged.
+  - **collecting** (`collector.rs`, `session.rs`): the OpenSSH client (`ssh.exe`) in a Windows pseudo console (ConPTY), with login, enable, vendor detection, the queue (“Parallel sessions”), legacy algorithms and the optional telnet fallback.
+  - **scan** (`scanner.rs`): up to 254 addresses at once – ping, SSH (and telnet), banner, reverse DNS, ARP MAC vendor, SNMP v2c sysName/sysDescr.
+  - **vault** (`vault.rs`, `creds.rs`, `dpapi.rs`): AES-256-CBC + HMAC-SHA-512, the key wrapped by Windows DPAPI or by a passphrase (PBKDF2-HMAC-SHA-512). Same file format as 3.x.
+  - ping monitor, scheduler, clean-up and SSH console launch (SecureCRT or OpenSSH with askpass) work as in 3.x.
+- `src-tauri/src/main.rs` – window, tray icon, single instance and the `nc://` protocol.
+
+## Data
+
+| | Folder |
+|---|---|
+| Project, collected output, scans, backups, logs | `%USERPROFILE%\NETCOLLECT-Desktop` |
+| Vault key, saved logins, known_hosts | `%LOCALAPPDATA%\NETCOLLECT-Desktop` |
+
+On the very first start the project, vault key, saved logins, stored configs and collected output of NETCOLLECT 3.x are **copied** (not moved) from `%USERPROFILE%\NETCOLLECT` and `%LOCALAPPDATA%\NETCOLLECT`, so you start where 3.x is and both programs keep working on their own copy. Schedules are not copied, so a site is never collected twice by both programs.
+
+## Install
+
+Download `NETCOLLECT-Desktop-Setup-<version>.exe` (or the `.zip` with the same installer) from [Releases](../../releases) and run it. No administrator rights are needed. There is also an `.msi` and a portable zip.
+
+## Build it yourself (Windows)
+
+Needs [Rust](https://rustup.rs) (stable, MSVC toolchain), the Visual Studio C++ Build Tools, [Node.js](https://nodejs.org) 20+ and Python 3.
+
+```powershell
+npm ci
+npx tauri build        # builds the page, the program and the installers
+```
+
+The installers end up in `src-tauri\target\release\bundle\nsis` and `...\msi`. `npx tauri dev` runs it without installing. Every push to `main` is built by GitHub Actions (`.github/workflows/build.yml`) and published as a release for the version in `VERSION`.
+
+To release a new version, change it in `VERSION`, `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (CI checks that they agree).
+
+### Testing without Windows
+
+`cargo test --manifest-path src-tauri/Cargo.toml --lib --no-default-features` runs the backend tests. `nc-devserver` serves the page and the API on `http://127.0.0.1:47900/` for browser tests:
+
+```bash
+(cd web && python3 build.py ../dist/index.html)
+cargo run --manifest-path src-tauri/Cargo.toml --no-default-features --features devserver --bin nc-devserver -- dist/index.html 47900 /tmp/nc-test
+```
+
+On Linux the DPAPI part is replaced by an unprotected stand-in, so use it only with test data.

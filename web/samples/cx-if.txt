@@ -1,0 +1,31 @@
+#STPCOLLECT vendor=arubacx
+CX1# show interface
+Interface 1/1/25 is up
+ Admin state is up
+ Description: uplink-core
+ Hardware: Ethernet, MAC Address: 7c:a8:ec:40:0f:99
+ Speed 10000 Mb/s
+ Auto-negotiation is off
+ Statistics            RX                   TX                   Total
+ ---------------- -------------------- -------------------- --------------------
+ Packets                 1234567              7654321              8888888
+ Bytes                   987654321            123456789            1111111110
+ Dropped                 0                    52000                52000
+ Errors                  3                    0                    3
+   CRC/FCS               3                  n/a                    3
+CX1# show interface transceiver detail
+Transceiver in 1/1/25
+   Interface Name    : 1/1/25
+   Type              : SFP+SR
+   Rx power          : 0.0450 mW, -13.47 dBm
+   Tx power          : 0.5600 mW, -2.52 dBm
+CX1# show running-config
+hostname CX1
+interface 1/1/25
+    vlan trunk native 1
+    vlan trunk allowed 10,20
+interface 1/1/3
+    vlan access 20
+    aaa authentication port-access dot1x authenticator
+        enable
+CX1#

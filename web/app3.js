@@ -1,0 +1,470 @@
+/* ============================== TABLE VIEWS ============================== */
+function sortRows(key, rows, cols) {
+  const st = ui.sort[key]; if (!st) return rows;
+  const c = cols.find(c => c.k === st.k); if (!c) return rows;
+  const v = r => { const x = c.sv ? c.sv(r) : c.v(r); return x == null ? '' : x; };
+  return [...rows].sort((a, b) => { const x = v(a), y = v(b); const r = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true }); return st.dir * r; });
+}
+function tableHtml(key, cols, rows) {
+  const st = ui.sort[key] || {};
+  return `<div class="tbl-wrap"><table class="t" data-tkey="${key}"><thead><tr>${cols.map(c => `<th data-sk="${c.k}">${c.h}${st.k === c.k ? (st.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead>
+    <tbody>${sortRows(key, rows, cols).map(r => `<tr>${cols.map(c => `<td>${c.html ? c.html(r) : esc(c.v(r) ?? '')}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cols.length}" class="muted" style="padding:20px">Nothing here yet.</td></tr>`}</tbody></table></div>`;
+}
+function bindSort(root, rerender) {
+  $$('th[data-sk]', root).forEach(th => th.onclick = () => {
+    const key = th.closest('table').dataset.tkey; const k = th.dataset.sk; const cur = ui.sort[key];
+    ui.sort[key] = { k, dir: cur && cur.k === k ? -cur.dir : 1 }; rerender();
+  });
+}
+const swLink = s => `<a href="#" data-goto="${s.id}">${esc(s.hostname)}</a>`;
+function bindGoto(root) { $$('[data-goto]', root).forEach(a => a.onclick = e => { e.preventDefault(); if (a.dataset.goto) go('topology', a.dataset.goto); }); }
+
+/* ---------- Switches ---------- */
+function renderSwitches(pg) {
+  const id = curInst(); const R = rootInfo();
+  const rows = siteSw().filter(s => !ui.filter || (s.hostname + ' ' + s.ip + ' ' + s.model).toLowerCase().includes(ui.filter.toLowerCase()));
+  const cols = [
+    { k: '_x', h: `<input type="checkbox" id="swAll" title="Select all shown" ${rows.length && rows.every(r => ui.multi.has(r.id)) ? 'checked' : ''}>`, v: () => '', html: s => `<input type="checkbox" data-pick="${s.id}" ${ui.multi.has(s.id) ? 'checked' : ''}>` },
+    { k: 'h', h: 'Hostname', v: s => s.hostname, html: s => `<input type="text" data-id="${s.id}" data-f="hostname" value="${esc(s.hostname)}">` },
+    { k: 'ip', h: 'Mgmt IP', v: s => s.ip, sv: s => (s.ip || '').split('.').map(x => x.padStart(3, '0')).join('.'), html: s => `<input type="text" data-id="${s.id}" data-f="ip" value="${esc(s.ip || '')}" placeholder="–" style="font-family:var(--mono)">` },
+    { k: 'v', h: 'Vendor', v: s => s.vendor, html: s => `<select data-id="${s.id}" data-f="vendor">${Object.entries(VENDORS).map(([k, v]) => `<option value="${k}" ${s.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}<option value="" ${!s.vendor ? 'selected' : ''}>–</option></select>` },
+    { k: 'm', h: 'Model', v: s => s.model, html: s => `<input type="text" data-id="${s.id}" data-f="model" value="${esc(s.model || '')}">` },
+    { k: 'mn', h: 'Model name', v: s => modelName(s) },
+    { k: 'r', h: 'Role', v: s => s.role, html: s => `<select data-id="${s.id}" data-f="role">${ROLES.map(r => `<option ${s.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select>` },
+    { k: 'ty', h: 'Type', v: s => s.kind || 'switch', html: s => `<select data-id="${s.id}" data-f="kind">${[['switch', 'Switch'], ['router', 'Router/GW'], ['firewall', 'Firewall'], ['ap', 'Access point']].map(([k, l]) => `<option value="${k}" ${(s.kind || 'switch') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` },
+    ...(APP ? [{ k: 'lg', h: 'Login', v: s => credFor(s.ip)?.user || '', html: s => s.ip ? `<a href="#" data-login="${s.id}">${loginLabel(s)}</a>` : '' }] : []),
+    { k: 'sn', h: 'Serial', v: s => devSerial(s), html: s => `<span class="mono">${esc(devSerial(s))}</span>` },
+    { k: 'mv', h: 'MAC vendor', v: s => macVendor(devMac(s))?.name || '', html: s => devMac(s) ? `<span class="mono" style="font-size:11.5px">${esc(devMac(s))}</span><br>${macVendorHtml(devMac(s), false)}` : '' },
+    { k: 'st', h: 'Status', v: s => s.stub ? 'LLDP discovered' : s.data ? 'collected' : 'manual', html: s => s.stub ? '<span class="badge">LLDP discovered</span>' : s.data ? `<span class="badge ok">collected</span>` : '<span class="badge info">manual</span>' },
+    { k: 'p', h: 'STP', v: s => s.data?.stp?.protocol || '' },
+    { k: 'bp', h: 'Bridge prio', v: s => inst(s, id)?.bridgePrio, html: s => R.sw?.id === s.id ? `<b style="color:var(--amber)">${inst(s, id)?.bridgePrio ?? '?'} ROOT</b>` : esc(inst(s, id)?.bridgePrio ?? '') },
+    { k: 'tc', h: 'TC count', v: s => inst(s, id)?.tcCount, html: s => { const n = inst(s, id)?.tcCount; return n == null ? '' : `<span style="color:${n >= 10000 ? 'var(--red)' : n >= 1000 ? 'var(--amber)' : 'inherit'}">${fmtN(n)}</span>`; } },
+    ...(APP ? [{ k: 'pg', h: 'Ping', v: s => s.ip && PING[s.ip] ? PING[s.ip].ms : null, html: s => { const p = s.ip && PING[s.ip]; return !p ? '' : p.ms >= 0 ? `<span class="flag ok">${p.ms} ms</span>` : '<span class="flag crit">no reply</span>'; } }] : []),
+    { k: 'ck', h: 'Clock deviation', v: s => s.data?.time?.driftSec ?? null, html: s => { const d = driftInfo(s); return !d ? '' : `<span class="flag ${d.bad ? 'crit' : d.warn ? 'warn' : 'ok'}">${d.bad ? '⚑ ' : ''}${d.sec > 0 ? '+' : d.sec < 0 ? '−' : '±'}${fmtSec(d.sec).trim()}</span>`; } },
+    { k: 'ntp', h: 'NTP', v: s => s.data?.time?.ntp?.synced, html: s => { const n = s.data?.time?.ntp; if (!n) return ''; return !n.servers?.length ? '<span class="flag warn">none</span>' : n.synced === true ? '<span class="flag ok">synced</span>' : n.synced === false ? '<span class="flag warn">not synced</span>' : '<span class="dim">configured</span>'; } },
+    { k: 'cf', h: 'Config', v: s => ({ diff: 0, unknown: 1, same: 2, '': 3 })[cfgState(s)], html: s => { const st = cfgState(s); if (!st) return '';
+      return `${st === 'diff' ? '<a href="#" data-cfgdiff="' + s.id + '"><span class="flag crit" title="running-config ≠ startup-config: write memory">⚑ not saved</span></a>' : st === 'same' ? '<span class="flag ok">saved</span>' : '<span class="flag">not checked</span>'}${s.data?.cfgId ? ` <a href="#" data-cfgv="${s.id}" title="View running-config">view</a> · <a href="#" data-cfgd="${s.id}" title="Download running-config">⤓</a>` : ''}`; } },
+    { k: 'c', h: 'Collected', v: s => s.data?.collected || s.importedAt || '', html: s => esc((s.data?.collected || s.importedAt || '').slice(0, 16).replace('T', ' ')) },
+    { k: 'a', h: '', v: () => '', html: s => `<a href="#" data-goto="${s.id}" title="Show on topology">◎</a> &nbsp;<a href="#" data-del="${s.id}" title="Remove" style="color:var(--red)">✕</a>` },
+  ];
+  pg.innerHTML = `<h2>Devices · ${esc(site().name)}</h2><p class="lead">Switches, routers, firewalls and access points in this site. Edit names, management IPs, type and vendor here – collecting, SSH and the SecureCRT export use this list. “LLDP discovered” devices were seen as neighbours but not collected yet.</p>
+    <div class="row" style="margin-bottom:10px"><input type="text" id="swFilter" placeholder="Filter…" value="${esc(ui.filter)}" style="width:220px">
+    <button class="btn primary" onclick="addSwitchDialog()">＋ Add device</button><button class="btn" id="bulkAdd">Paste list…</button>
+    <span class="muted" style="margin-left:auto">${rows.length} device(s) · ${rows.filter(s => s.ip).length} with IP</span></div>
+    <div id="bulkBar" class="bulkbar" style="${rows.some(r => ui.multi.has(r.id)) ? '' : 'display:none'}"><b id="bulkN"></b>
+      <button class="btn sm" id="bkEdit">✎ Edit…</button>${APP ? '<button class="btn sm" id="bkCollect">⟳ Collect</button><button class="btn sm" id="bkLogin">🔑 Login…</button>' : ''}
+      <button class="btn sm" id="bkShow">◎ Show in topology</button><button class="btn sm danger" id="bkDel">✕ Remove</button><button class="btn ghost sm" id="bkClear">Clear selection</button></div>
+    ${tableHtml('sw', cols, rows)}`;
+  bindSort(pg, () => renderSwitches(pg)); bindGoto(pg);
+  const picked = () => rows.filter(r => ui.multi.has(r.id));
+  const syncBar = () => { const n = picked().length; $('#bulkBar').style.display = n ? '' : 'none'; $('#bulkN').textContent = `${n} selected`; const all = $('#swAll'); all.checked = n > 0 && n === rows.length; all.indeterminate = n > 0 && n < rows.length; };
+  $('#swAll').onclick = e => { e.stopPropagation(); rows.forEach(r => e.target.checked ? ui.multi.add(r.id) : ui.multi.delete(r.id)); $$('[data-pick]', pg).forEach(c => c.checked = e.target.checked); syncBar(); };
+  $$('[data-pick]', pg).forEach(c => c.onchange = () => { c.checked ? ui.multi.add(c.dataset.pick) : ui.multi.delete(c.dataset.pick); syncBar(); });
+  $('#bkEdit').onclick = () => bulkEditDialog(picked());
+  if ($('#bkCollect')) $('#bkCollect').onclick = () => startCollect(picked().filter(s => s.ip));
+  if ($('#bkLogin')) $('#bkLogin').onclick = () => bulkLoginDialog(picked());
+  $('#bkDel').onclick = () => deleteDevices(picked().map(s => s.id));
+  $('#bkClear').onclick = () => { ui.multi.clear(); renderSwitches(pg); };
+  $('#bkShow').onclick = () => { selectIds(picked().map(s => s.id), false); go('topology'); };
+  syncBar();
+  $('#swFilter').oninput = e => { ui.filter = e.target.value; renderSwitches(pg); const f = $('#swFilter'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); };
+  $$('[data-f]', pg).forEach(inp => inp.onchange = () => { const s = swById(inp.dataset.id); if (inp.dataset.f === 'ip') { if (!setIpByHand(s, inp.value)) { inp.value = s.ip || ''; return; } } else s[inp.dataset.f] = inp.value.trim(); if (inp.dataset.f === 'ip' || inp.dataset.f === 'vendor') { if (s.stub && s.ip) { /* keep stub until collected */ } } save(); renderSites(); });
+  $$('[data-cfgv]', pg).forEach(a => a.onclick = e => { e.preventDefault(); showConfig(swById(a.dataset.cfgv)); });
+  $$('[data-cfgd]', pg).forEach(a => a.onclick = e => { e.preventDefault(); downloadConfig(swById(a.dataset.cfgd)); });
+  $$('[data-cfgdiff]', pg).forEach(a => a.onclick = e => { e.preventDefault(); showCfgDiff(swById(a.dataset.cfgdiff)); });
+  $$('[data-del]', pg).forEach(a => a.onclick = e => { e.preventDefault(); deleteSwitch(a.dataset.del).then(() => {}); });
+  $$('[data-login]', pg).forEach(a => a.onclick = e => { e.preventDefault(); loginDialog(swById(a.dataset.login), () => renderSwitches(pg)); });
+  $('#bulkAdd').onclick = () => modal({ title: 'Paste switches', width: 640, body: `<p class="muted" style="margin-top:0">One per line: <code>hostname, ip, vendor</code> (vendor: cisco, aruba, arubacx, fortinet). Columns may also be separated by tabs or semicolons – pasting from Excel works.</p><textarea id="bulkTa" rows="12" placeholder="SW-CORE-01, 10.10.0.1, arubacx&#10;SW-ACC-01, 10.10.0.11, aruba"></textarea>`,
+    buttons: [{ label: 'Cancel' }, { label: 'Add', cls: 'primary', onClick: bg => {
+      const lines = $('#bulkTa', bg).value.split(/\n/).map(l => l.split(/[,;\t]/).map(x => x.trim())).filter(x => x[0]);
+      const csv = 'hostname,ip,vendor\n' + lines.map(([h, ip, v]) => [h, ip || (isIp(h) ? h : ''), (v || '').toLowerCase()].map(x => `"${x}"`).join(',')).join('\n');
+      const r = importHostsCsv(csv); save(); render(); toast(`${r.added} added, ${r.updated} updated`);
+    } }] });
+}
+
+/* ---------- Spanning-Tree ---------- */
+function renderStp(pg) {
+  const id = curInst(); const R = rootInfo(); const { depth } = depthMap();
+  const sws = siteSw().filter(s => inst(s, id) || s.stub);
+  const tcs = sws.map(s => inst(s, id)?.tcCount).filter(v => v != null);
+  const recent = sws.filter(s => inst(s, id)?.tcLastSec != null).sort((a, b) => inst(a, id).tcLastSec - inst(b, id).tcLastSec)[0];
+  const top = sws.filter(s => inst(s, id)?.tcCount != null).sort((a, b) => inst(b, id).tcCount - inst(a, id).tcCount)[0];
+  const blockedAll = sws.flatMap(s => Object.values(inst(s, id)?.ports || {}).filter(p => ['Alternate', 'Backup'].includes(p.role)).map(p => ({ s, p })));
+  const protos = [...new Set(sws.map(s => s.data?.stp?.protocol).filter(Boolean))];
+  const regions = [...new Set(sws.map(s => s.data?.region?.region ? `${s.data.region.region} r${s.data.region.revision ?? '?'}` : '').filter(Boolean))];
+  const cols = [
+    { k: 'h', h: 'Switch', v: s => s.hostname, html: s => swLink(s) + (R.sw?.id === s.id ? ' <span class="badge warn">ROOT</span>' : '') + (s.stub ? ' <span class="badge">LLDP discovered</span>' : '') },
+    { k: 'd', h: 'Hops', v: s => depth[s.id] },
+    { k: 'bp', h: 'Prio', v: s => inst(s, id)?.bridgePrio },
+    { k: 'mac', h: 'Bridge MAC', v: s => inst(s, id)?.bridgeMac, html: s => `<span class="mono">${esc(inst(s, id)?.bridgeMac || '')}</span>` },
+    { k: 'rp', h: 'Root port → upstream', v: s => inst(s, id)?.rootPort, html: s => { const I = inst(s, id); if (!I) return ''; if (R.sw?.id === s.id) return '<span class="muted">root</span>'; const u = upstreamOf(s, id); return `<span class="mono">${esc(I.rootPort || '?')}</span>${u?.name ? ' → ' + (u.sw ? swLink(u.sw) : esc(u.name)) : ''}`; } },
+    { k: 'rc', h: 'Root cost', v: s => inst(s, id)?.rootCost, html: s => fmtN(inst(s, id)?.rootCost) },
+    { k: 'rm', h: 'Sees root', v: s => inst(s, id)?.rootMac, html: s => { const m = inst(s, id)?.rootMac; return m ? `<span class="mono" style="color:${m !== R.mac ? 'var(--red)' : 'inherit'}">${esc(m)}</span>` : ''; } },
+    { k: 'tc', h: 'TC count', v: s => inst(s, id)?.tcCount, html: s => { const n = inst(s, id)?.tcCount; return n == null ? '' : `<b style="color:${n >= 10000 ? 'var(--red)' : n >= 1000 ? 'var(--amber)' : 'inherit'}">${fmtN(n)}</b>`; } },
+    { k: 'tr', h: 'TC/day', v: s => tcRate(s, id), html: s => { const r = tcRate(s, id); return r == null ? '<span class="dim">–</span>' : fmtN(Math.round(r)); } },
+    { k: 'tl', h: 'Last TC', v: s => inst(s, id)?.tcLastSec, html: s => { const I = inst(s, id); return I ? (I.tcLastSec != null ? fmtAgo(I.tcLastSec) + ' ago' : esc(I.tcLast || '')) : ''; } },
+    { k: 'tf', h: 'TCs come from', v: s => tcSourcePort(s, id)?.port, html: s => { const t = tcSourcePort(s, id); if (!t) return ''; const l = findLink(s.siteId, s.id, t.port); const o = l && swById(l.a.sw === s.id ? l.b.sw : l.a.sw); return `<span class="mono">${esc(t.port)}</span>${o ? ' → ' + swLink(o) : ' <span class="badge warn">host port</span>'}`; } },
+    { k: 'bl', h: 'Blocking', v: s => Object.values(inst(s, id)?.ports || {}).filter(p => ['Alternate', 'Backup'].includes(p.role)).length, html: s => Object.values(inst(s, id)?.ports || {}).filter(p => ['Alternate', 'Backup'].includes(p.role)).map(p => `<span class="mono" style="color:var(--red)">${esc(p.port)}</span>`).join(' ') },
+    { k: 'ne', h: 'Host ports not edge', v: s => hostPortsNotEdge(s, id).length, html: s => { const n = hostPortsNotEdge(s, id).length; return n ? `<span style="color:var(--amber)">${n}</span>` : '<span class="dim">0</span>'; } },
+  ];
+  const trailStart = R.sw?.data ? R.sw : top;
+  const trail = trailStart ? traceTc(trailStart, id) : [];
+  pg.innerHTML = `<div id="stpView"></div>
+    <h2 style="margin-top:22px">All switches · ${esc(id)}</h2>
+    <p class="lead">Topology changes (TCs) flush MAC address tables across the tree. The counters are since boot; “TCs come from” is the port that received the most topology-change notifications (or the last TC on Cisco) – follow it hop by hop to the source.</p>
+    <div class="kpis">
+      <div class="kpi"><div class="l">Root bridge</div><div class="v" style="font-size:16px">${R.sw ? swLink(R.sw) : R.mac ? '<span class="mono" style="font-size:13px">' + esc(R.mac) + '</span>' : '–'}</div><div class="s">priority ${R.prio ?? '?'}${R.guess ? ' · derived' : ''}${R.macs.length > 1 ? ` · <span style="color:var(--red)">${R.macs.length} roots seen!</span>` : ''}</div></div>
+      <div class="kpi"><div class="l">Protocol / region</div><div class="v" style="font-size:16px">${esc(protos.join(', ') || '–')}</div><div class="s">${esc(regions.join(' | ') || 'no MST region')}</div></div>
+      <div class="kpi"><div class="l">Topology changes</div><div class="v">${fmtN(tcs.reduce((a, b) => a + b, 0) || null)}</div><div class="s">${top ? 'highest: ' + esc(top.hostname) + ' (' + fmtK(inst(top, id).tcCount) + ')' : ''}</div></div>
+      <div class="kpi"><div class="l">Most recent TC</div><div class="v">${recent ? fmtAgo(inst(recent, id).tcLastSec) : '–'}</div><div class="s">${recent ? 'on ' + esc(recent.hostname) + ' (at collection time)' : ''}</div></div>
+      <div class="kpi"><div class="l">Blocking ports</div><div class="v">${blockedAll.length}</div><div class="s">${blockedAll.slice(0, 3).map(x => esc(x.s.hostname + ' ' + x.p.port)).join(', ')}</div></div>
+      <div class="kpi"><div class="l">Diameter</div><div class="v">${Math.max(0, ...Object.values(depth)) || '–'}</div><div class="s">hops from the root (≤ 7 recommended)</div></div>
+    </div>
+    ${trail.some(t => t.port) ? `<div class="card" style="margin-bottom:14px"><h3>Topology-change trail</h3><div class="row" style="gap:6px">${trail.map((t, i) => `<span class="chip" data-goto="${t.sw.id}">${esc(t.sw.hostname)}</span>${t.port ? `<span class="muted">— <span class="mono">${esc(t.port)}</span>${t.n != null ? ' (' + fmtK(t.n) + ')' : ''} →</span>` : ''}`).join('')}
+      ${(() => { const l = trail[trail.length - 1]; return l.end === 'edge' ? `<span class="badge crit">source: ${esc(l.port)}${l.sw && stpPort(l.sw, l.port, id)?.desc ? ' – ' + esc(stpPort(l.sw, l.port, id).desc) : ''}</span>` : l.end === 'not-collected' ? '<span class="badge warn">collect this switch next</span>' : ''; })()}</div></div>` : ''}
+    ${tableHtml('stp', cols, sws)}`;
+  bindSort(pg, () => renderStp(pg)); bindGoto(pg);
+  try { renderStpView($('#stpView', pg)); } catch (e) { console.error(e); $('#stpView', pg).innerHTML = `<p class="muted">The tree view could not be drawn: ${esc(e.message)}</p>`; }
+}
+
+/* ---------- LLDP ---------- */
+function renderLldp(pg) {
+  const rows = [];
+  for (const s of siteSw()) for (const n of s.data?.lldp || []) {
+    const t = findSwitchFor(s.siteId, n, s.id);
+    rows.push({ s, n, t, sw: looksLikeSwitchNeighbor(s, n) });
+  }
+  const f = (ui.lfilter || '').toLowerCase();
+  const show = rows.filter(r => (!ui.lonlySw || r.sw || r.t) && (!f || [r.s.hostname, r.n.local, r.n.sysName, r.n.chassis, r.n.portId, r.n.mgmt].join(' ').toLowerCase().includes(f)));
+  const cols = [
+    { k: 'l', h: 'Local port', v: r => r.n.local, html: r => `<span class="mono">${esc(r.n.local)}</span>` },
+    { k: 'n', h: 'Neighbour', v: r => r.n.sysName || r.n.chassis, html: r => r.t ? swLink(r.t) + (r.t.stub ? ' <span class="badge">LLDP discovered</span>' : '') : esc(r.n.sysName || r.n.chassis || '') },
+    { k: 'p', h: 'Neighbour port', v: r => r.n.portId, html: r => `<span class="mono">${esc(r.n.portId || '')}</span>${r.n.portDesc && r.n.portDesc !== r.n.portId ? ' <span class="muted">' + esc(r.n.portDesc) + '</span>' : ''}` },
+    { k: 'ip', h: 'Mgmt IP', v: r => r.n.mgmt, html: r => `<span class="mono">${esc(r.n.mgmt || '')}</span>` },
+    { k: 'mv', h: 'MAC vendor', v: r => macVendor(r.n.chassisMac || r.n.chassis)?.name || '', html: r => { const m = r.n.chassisMac || normMac(r.n.chassis); return m ? `<span class="mono" style="font-size:11.5px">${esc(m)}</span><br>${macVendorHtml(m)}` : ''; } },
+    { k: 'c', h: 'Type', v: r => r.sw ? 'switch' : 'endpoint', html: r => r.sw ? '<span class="badge info">switch</span>' : `<span class="muted">${esc(r.n.caps || r.n.platform || 'endpoint')}</span>` },
+    { k: 'd', h: 'Port description', v: r => r.s.data.ports?.[r.n.key]?.desc || '' },
+    { k: 'a', h: '', v: () => '', html: r => !r.t && r.sw ? `<button class="btn sm" data-addn="${esc(JSON.stringify({ h: r.n.sysName || r.n.chassis, ip: r.n.mgmt || '' }))}">Add</button>` : (r.t?.stub && r.n.mgmt && !r.t.ip ? `<button class="btn sm" data-setip="${r.t.id}" data-ip="${esc(r.n.mgmt)}">Use IP</button>` : '') },
+  ];
+  // one closed block per switch, like the Interfaces page - open a switch to see its LLDP ports
+  const groups = []; const by = {};
+  for (const r of show) (by[r.s.id] ||= []).push(r);
+  for (const s of siteSw()) if (by[s.id] || (!f && !ui.lonlySw && s.data?.lldp)) groups.push({ s, rows: by[s.id] || [] });
+  groups.sort((a, b) => a.s.hostname.localeCompare(b.s.hostname, undefined, { numeric: true }));
+  ui.lOpen ||= {};
+  const unknownSw = rows.filter(r => r.sw && !r.t);
+  const nSw = rows.filter(r => r.sw || r.t).length;
+  pg.innerHTML = `<h2>LLDP neighbours · ${esc(site().name)}</h2><p class="lead">Every neighbour seen in the collected LLDP/CDP output, per switch – open a switch to see its LLDP ports. Switch neighbours that are not in the inventory can be added in one click.</p>
+    <div class="kpis"><div class="kpi"><div class="l">Switches with LLDP</div><div class="v">${siteSw().filter(s => s.data?.lldp?.length).length}</div></div><div class="kpi"><div class="l">Neighbours</div><div class="v">${rows.length}</div></div>
+      <div class="kpi"><div class="l">Switch neighbours</div><div class="v">${nSw}</div></div><div class="kpi"><div class="l">Not in inventory</div><div class="v" style="color:${unknownSw.length ? 'var(--amber)' : 'inherit'}">${unknownSw.length}</div></div></div>
+    <div class="row" style="margin-bottom:10px"><input type="search" id="lFilter" placeholder="Filter switch, port, neighbour, IP…" value="${esc(ui.lfilter || '')}" style="width:300px">
+      <label class="chk"><input type="checkbox" id="lOnly" ${ui.lonlySw ? 'checked' : ''}>Switches only</label>
+      ${unknownSw.length ? `<button class="btn" id="addAllN">Add ${unknownSw.length} unknown switch neighbour(s)</button>` : ''}
+      <button class="btn sm" id="lReview" title="Show the window for switches found via LLDP outside your scan subnets again">Review unknown switches…</button>
+      <button class="btn sm" id="lOpenAll" style="margin-left:auto">Open all</button><button class="btn sm" id="lCloseAll">Close all</button>
+      <span class="muted">${show.length} of ${rows.length} neighbours · ${groups.length} switch(es)</span></div>
+    <div id="lGroups">${groups.map(g => {
+      const sws = g.rows.filter(r => r.sw || r.t).length, unk = g.rows.filter(r => r.sw && !r.t).length;
+      return `<details class="igrp" data-lg="${g.s.id}" ${ui.lOpen[g.s.id] ? 'open' : ''}><summary>
+        <svg width="22" height="18" viewBox="0 0 28 28">${nodeIcon(g.s.kind || 'switch', VCOLOR[g.s.vendor || ''])}</svg>
+        <a href="#" data-goto="${g.s.id}" title="Show in the drawing">${esc(g.s.hostname)}</a><span class="muted" style="font-weight:400;font-size:12px">${esc(g.s.ip || '')}${modelName(g.s) ? ' · ' + esc(modelName(g.s)) : ''} · ${g.rows.length} neighbour${g.rows.length === 1 ? '' : 's'}</span>
+        <span class="cnt">${sws ? `<span class="badge info">${sws} switch${sws > 1 ? 'es' : ''}</span>` : ''}${unk ? `<span class="badge warn">${unk} not in inventory</span>` : ''}</span></summary>
+        <div class="ibody" data-lbody="${g.s.id}"></div></details>`; }).join('') || '<p class="muted">No LLDP neighbours match.</p>'}</div>`;
+  const fill = (g, body) => {
+    const list = sortRows('lldp', g.rows, cols);
+    body.innerHTML = list.length ? tableHtml('lldp', cols, list) : '<p class="muted" style="margin:6px 0">No neighbours with the current filter.</p>';
+    bindSort(body, () => renderLldp(pg)); bindGoto(body);
+    $$('[data-addn]', body).forEach(b => b.onclick = () => { const x = JSON.parse(b.dataset.addn); importHostsCsv(`hostname,ip\n"${x.h}","${x.ip}"`); relink(); save(); renderLldp(pg); renderSites(); });
+    $$('[data-setip]', body).forEach(b => b.onclick = () => { swById(b.dataset.setip).ip = b.dataset.ip; save(); renderLldp(pg); });
+  };
+  for (const g of groups) {
+    const d = $(`details[data-lg="${g.s.id}"]`, pg), body = $('.ibody', d);
+    if (d.open) fill(g, body);
+    d.ontoggle = () => { ui.lOpen[g.s.id] = d.open; if (d.open && !body.innerHTML) fill(g, body); else if (!d.open) body.innerHTML = ''; };
+  }
+  bindGoto(pg);
+  $('#lFilter').oninput = e => { ui.lfilter = e.target.value; renderLldp(pg); const el = $('#lFilter'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); };
+  $('#lOnly').onchange = e => { ui.lonlySw = e.target.checked; renderLldp(pg); };
+  $('#lReview').onclick = () => { ROGUE_LATER.clear(); PENDING.length = 0; relink(site().id); if (!PENDING.length) toast(site().subnets?.trim() ? 'No unknown switches are waiting for a decision.' : 'Unknown switches are only asked about when the site has scan subnets (Collect page) – without them they are added to the drawing directly.'); else showPendingRogue(); };
+  $('#lOpenAll').onclick = () => { for (const g of groups) ui.lOpen[g.s.id] = true; renderLldp(pg); };
+  $('#lCloseAll').onclick = () => { ui.lOpen = {}; renderLldp(pg); };
+  if ($('#addAllN')) $('#addAllN').onclick = () => {
+    for (const r of unknownSw) { const n = r.n; if (!findSwitchFor(site().id, n, r.s.id)) createStub(site().id, n, r.s); }
+    relink(); save(); renderLldp(pg); renderSites(); toast('Added as “LLDP discovered” switches. Fill in missing IPs on the Devices tab.');
+  };
+}
+
+/* ---------- Insights ---------- */
+function renderInsights(pg) {
+  const all = analyze(); ALL_INS = all; const id = curInst();
+  const f = ui.insFilter;
+  const list = all.filter(x => f === 'all' || x.sev === f);
+  const cnt = s => all.filter(x => x.sev === s).length;
+  const SEV = { crit: 'CRITICAL', warn: 'WARNING', info: 'INFO', ok: 'OK' }, RANK = { crit: 0, warn: 1, info: 2, ok: 3 };
+  ui.insOpen ||= {};
+  const item = (x, sw) => `<div class="ins ${x.sev}"><div class="tt"><span class="badge ${x.sev}">${SEV[x.sev]}</span>${esc(sw ? insTitle(x, sw) : x.title)}</div>
+      <div class="dd">${esc(x.detail)}</div>
+      ${insBody(x)}
+      ${fixBtn(x, ALL_INS.indexOf(x))}
+      ${!sw && x.who?.length ? `<div class="who">${x.who.slice(0, 30).map(i => swById(i)).filter(Boolean).map(s => `<span class="chip" data-goto="${s.id}">${esc(s.hostname)}</span>`).join('')}</div>` : ''}</div>`;
+  // one group per device; findings that involve several devices are site-wide
+  const groups = new Map(); const siteWide = [];
+  for (const x of list) {
+    const sw = x.who?.length === 1 ? swById(x.who[0]) : null;
+    if (sw) { if (!groups.has(sw.id)) groups.set(sw.id, { sw, items: [] }); groups.get(sw.id).items.push(x); } else siteWide.push(x);
+  }
+  const worst = items => Math.min(...items.map(x => RANK[x.sev]));
+  const gl = [...groups.values()].sort((a, b) => worst(a.items) - worst(b.items) || a.sw.hostname.localeCompare(b.sw.hostname));
+  const counts = items => ['crit', 'warn', 'info', 'ok'].map(k => { const n = items.filter(x => x.sev === k).length; return n ? `<span class="badge ${k}">${n} ${{ crit: 'critical', warn: 'warning', info: 'info', ok: 'ok' }[k]}</span>` : ''; }).join('');
+  const grp = (key, head, items, sw) => { const open = ui.insOpen[key] ?? false;
+    return `<details class="igrp" data-ig="${esc(key)}" ${open ? 'open' : ''}><summary>${head}<span class="cnt">${counts(items)}</span></summary><div class="ibody">${items.map(x => item(x, sw)).join('')}</div></details>`; };
+  pg.innerHTML = `<h2>Insights · ${esc(site().name)} · ${esc(id)}</h2>
+    <p class="lead">Automatic checks per device: spanning tree, interfaces, time/NTP and reachability. Findings that involve several devices are under <b>Site-wide</b>. Configuration snippets are suggestions – review them before applying.</p>
+    <div class="row" style="margin-bottom:12px">${[['all', 'All', all.length], ['crit', 'Critical', cnt('crit')], ['warn', 'Warnings', cnt('warn')], ['info', 'Info', cnt('info')], ['ok', 'OK', cnt('ok')]].map(([k, l, n]) => `<button class="btn sm ${f === k ? 'on' : ''}" data-if="${k}">${l} <span class="badge ${k === 'all' ? '' : k}">${n}</span></button>`).join('')}
+    <button class="btn sm" style="margin-left:auto" id="insExpand">Expand all</button><button class="btn sm" id="insCollapse">Collapse all</button>
+    <button class="btn sm" id="insMd">Export report (.md)</button></div>
+    ${siteWide.length ? grp('_site', '<span>🌐</span> Site-wide', siteWide, null) : ''}
+    ${gl.map(g => grp(g.sw.id, `<svg width="22" height="18" viewBox="0 0 28 28">${nodeIcon(g.sw.kind || 'switch', (!g.sw.kind || g.sw.kind === 'switch') ? VCOLOR[g.sw.vendor || ''] : null)}</svg><a href="#" data-goto="${g.sw.id}" title="Show in the drawing">${esc(g.sw.hostname)}</a><span class="muted" style="font-weight:400;font-size:12px">${esc(g.sw.ip || '')}${modelName(g.sw) ? ' · ' + esc(modelName(g.sw)) : ''}</span>`, g.items, g.sw)).join('')}
+    ${!list.length ? '<p class="muted">Nothing in this category.</p>' : ''}`;
+  $$('[data-if]', pg).forEach(b => b.onclick = () => { ui.insFilter = b.dataset.if; renderInsights(pg); });
+  $$('details.igrp', pg).forEach(d => d.ontoggle = () => { ui.insOpen[d.dataset.ig] = d.open; });
+  $('#insExpand').onclick = () => $$('details.igrp', pg).forEach(d => d.open = true);
+  $('#insCollapse').onclick = () => $$('details.igrp', pg).forEach(d => d.open = false);
+  bindGoto(pg);
+  $('#insMd').onclick = () => download(`${safeName(site().name)}-insights.md`, insightsMarkdown(all), 'text/markdown');
+}
+function insightsMarkdown(all) {
+  const id = curInst(); const R = rootInfo();
+  const SEV = { crit: 'CRITICAL', warn: 'WARNING', info: 'INFO', ok: 'OK' };
+  let md = `# Network review – ${site().name}\n\nProject: ${P.name}  \nInstance: ${id}  \nGenerated: ${new Date().toLocaleString()} by NETCOLLECT  \nDevices: ${siteSw().length} (${siteSw().filter(s => s.data).length} collected)  \nRoot bridge: ${R.sw ? R.sw.hostname : R.mac || 'unknown'} (priority ${R.prio ?? '?'})\n\n`;
+  const one = (x, sw, h) => { let o = `${h} ${SEV[x.sev]} – ${sw ? insTitle(x, sw) : x.title}\n\n${x.detail}\n\n`; if (x.list) o += '```\n' + x.list + '\n```\n\n'; if (x.fix) o += 'Suggested configuration:\n\n```\n' + x.fix + '\n```\n\n'; if (!sw && x.who?.length) o += 'Devices: ' + x.who.map(i => swById(i)?.hostname).filter(Boolean).join(', ') + '\n\n'; return o; };
+  const site_ = all.filter(x => !(x.who?.length === 1 && swById(x.who[0])));
+  if (site_.length) { md += '## Site-wide\n\n'; for (const x of site_) md += one(x, null, '###'); }
+  const by = {}; for (const x of all) if (x.who?.length === 1 && swById(x.who[0])) (by[x.who[0]] ||= []).push(x);
+  for (const [sid, items] of Object.entries(by).sort((a, b) => swById(a[0]).hostname.localeCompare(swById(b[0]).hostname))) {
+    const sw = swById(sid); md += `## ${sw.hostname}${sw.ip ? ' (' + sw.ip + ')' : ''}\n\n`; for (const x of items) md += one(x, sw, '###');
+  }
+  return md;
+}
+
+/* ---------- Import & Scan ---------- */
+function renderImport(pg) {
+  const s = site();
+  const nested = APP && pg.id === 'impBox';
+  pg.innerHTML = `${nested ? '' : `<h2>Collect · ${esc(s.name)}</h2>`}
+    <p class="lead">Drop the text files written by the SecureCRT collector (one per switch). The page detects the vendor, reads spanning-tree and LLDP, and draws cables between switches automatically. Everything is processed in this browser – nothing is uploaded.</p>
+    <div class="grid2">
+      <div class="card"><h3>1 · Collected switch output</h3>
+        <div class="drop" id="drop"><b>Drop .txt / .log files here</b><br><span style="font-size:12px">or click to choose · also accepts a scan / host-list .csv</span></div>
+        <div class="row" style="margin-top:10px"><label class="chk"><input type="checkbox" id="useHdrSite" ${ui.useHdrSite ? 'checked' : ''}>Put switches in the site named in the file (#STPCOLLECT site=) – creates missing sites</label></div>
+        <details style="margin-top:10px"><summary class="muted" style="cursor:pointer">…or paste a session log</summary>
+          <textarea id="pasteTa" rows="8" placeholder="Paste the output of show run / show spanning-tree / show lldp … including the prompt lines"></textarea>
+          <button class="btn sm" id="pasteBtn" style="margin-top:6px">Parse pasted text</button></details>
+        <div class="import-log" id="importLog">${ui.importLog || ''}</div>
+      </div>
+      ${APP ? `<div class="card"><h3>2 · Previous collections</h3><div id="runsList" class="muted">Loading…</div></div>` : ''}
+      <div class="card" ${APP ? 'style="display:none"' : ''}><h3>2 · Find switches on the network</h3>
+        <p class="muted" style="margin-top:0">A web page cannot open network connections itself, so the scan runs as a small PowerShell script on your PC: it sweeps the subnets for SSH, reads SSH banners, ARP/MAC vendor and (optionally) SNMP sysName/sysDescr, and writes a CSV you drop in the box on the left.</p>
+        <div class="form">
+          <label>Subnets / ranges</label><textarea id="scanNets" rows="3" style="font-family:var(--mono)" placeholder="10.10.0.0/24&#10;10.10.0.1-60">${esc(s.subnets || '')}</textarea>
+          <label>SNMP v2c community</label><input type="password" id="scanComm" placeholder="optional – read-only community" autocomplete="off">
+        </div>
+        <div class="row" style="margin-top:10px"><button class="btn primary" id="scanBtn">Scan network – get script</button></div>
+        <ol class="steps" style="margin-top:14px;font-size:12.5px">
+          <li>Run it: <code>powershell -ExecutionPolicy Bypass -File .\\Scan-Switches.ps1</code></li>
+          <li>Drop the resulting <code>scan-….csv</code> on the left – switches appear with IP and vendor.</li>
+          <li>Go to <a href="#" onclick="go('export');return false">Export</a> → create SecureCRT sessions and the collector for this site.</li>
+          <li>Run the collector in SecureCRT, then drop its output files here.</li>
+        </ol>
+        <p class="muted" style="font-size:12px;margin-bottom:0">Tip: after the first collection, the LLDP tab lists neighbour switches with their management IPs – add them with one click to grow the inventory without scanning.</p>
+      </div>
+    </div>`;
+  if (APP) loadRuns($('#runsList'));
+  const drop = $('#drop');
+  drop.onclick = () => $('#fileLogs').click();
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); handleFiles([...e.dataTransfer.files]); };
+  $('#useHdrSite').onchange = e => { ui.useHdrSite = e.target.checked; };
+  $('#pasteBtn').onclick = () => { const t = $('#pasteTa').value; if (!t.trim()) return; const r = importText(t, 'pasted.txt', { useHeaderSite: ui.useHdrSite }); logImport([[ 'pasted text', r ]]); save(); render(); };
+  $('#scanNets').onchange = e => { s.subnets = e.target.value; save(); };
+  $('#scanBtn').onclick = () => {
+    s.subnets = $('#scanNets').value; save();
+    const nets = s.subnets.split(/[\s,;]+/).filter(Boolean);
+    if (!nets.length) return toast('Enter at least one subnet, e.g. 10.0.0.0/24', { err: true });
+    showFile('Scan-Switches.ps1', scanScript(nets, $('#scanComm').value), 'Save and run on a Windows PC that can reach the management network. Read-only: TCP connect to port 22 and two SNMP GETs.');
+  };
+}
+async function handleFiles(files) {
+  const res = []; const emptyBefore = new Set(P.sites.filter(s => !siteSw(s.id).length).map(s => s.id));
+  for (const f of files) {
+    const text = await f.text();
+    try {
+      if (/\.csv$/i.test(f.name)) { const r = importHostsCsv(text); res.push([f.name, { csv: r }]); }
+      else res.push([f.name, importText(text, f.name, { useHeaderSite: ui.useHdrSite })]);
+    } catch (e) { res.push([f.name, { err: e.message }]); console.error(e); }
+  }
+  for (const s of P.sites) relink(s.id);
+  setTimeout(showPendingRogue, 300);
+  // a site that was empty before gets a tree layout straight away
+  for (const sid of emptyBefore) if (siteSw(sid).some(s => s.data)) { const cur = P.activeSiteId; P.activeSiteId = sid; autoLayout(true); site()._fitted = false; P.activeSiteId = cur; }
+  logImport(res); save(); render();
+}
+function logImport(res) {
+  ui.importLog = `<table class="ptbl" style="margin-top:6px"><tr><th>File</th><th>Result</th></tr>${res.map(([n, r]) => `<tr><td class="desc" style="max-width:180px" title="${esc(n)}">${esc(n)}</td><td>${r.err ? `<span style="color:var(--red)">${esc(r.err)}</span>` : r.csv ? `CSV: ${r.csv.added} added, ${r.csv.updated} updated` :
+    `${r.isNew ? '<span class="badge ok">new</span>' : '<span class="badge info">updated</span>'} <b>${esc(r.sw.hostname)}</b> · ${esc(VENDORS[r.d.vendor] || r.d.vendor)} · ${Object.keys(r.d.stp.instances).length} STP inst · ${r.d.lldp.length} LLDP${r.sid !== site().id ? ' · site ' + esc(P.sites.find(s => s.id === r.sid)?.name) : ''}${!Object.keys(r.d.stp.instances).length ? ' <span style="color:var(--amber)">no STP output found</span>' : ''}`}</td></tr>`).join('')}</table>`;
+  const n = res.filter(r => r[1].sw).length;
+  if (n) toast(`Imported ${n} switch file(s). Cables were drawn from LLDP.`, { action: 'Show topology', onAction: () => { site()._fitted = false; go('topology'); } });
+}
+
+/* ---------- Export ---------- */
+const pyStr = s => JSON.stringify(String(s ?? ''));
+function hostsPy(list, siteName) { return list.map(s => `    (${pyStr(siteName)}, ${pyStr(s.hostname)}, ${pyStr(s.ip)}, ${pyStr(s.vendor && s.vendor !== 'unknown' ? s.vendor : '')}),`).join('\n'); }
+const TITLES = { auto: 'Auto-detect vendor', cisco: 'Cisco IOS / IOS-XE', aruba: 'Aruba ProVision (ArubaOS-Switch)', arubacx: 'Aruba AOS-CX', fortinet: 'FortiSwitch' };
+function collectorScript(vendor, list) {
+  const s = site();
+  list = list || siteSw().filter(x => x.ip && (vendor === 'auto' || x.vendor === vendor));
+  return TPL.core.replace('%%TITLE%%', () => TITLES[vendor] + ' – site ' + s.name).replace('%%VENDOR%%', () => vendor).replace('%%SITE%%', () => s.name.replace(/"/g, ''))
+    .replace('%%HOSTS%%', () => hostsPy(list, s.name) || '    # no hosts with an IP address in this site yet').replace(/\n/g, '\r\n');
+}
+function sessionsScript(root, user) {
+  const s = site(); const list = siteSw().filter(x => x.ip);
+  return TPL.sessions.replace('%%ROOT%%', () => root.replace(/"/g, '')).replace('%%USER%%', () => user.replace(/"/g, '')).replace('%%HOSTS%%', () => hostsPy(list, s.name)).replace(/\n/g, '\r\n');
+}
+function scanScript(nets, comm) {
+  const s = site(); const psq = x => "'" + String(x).replace(/'/g, "''") + "'";
+  return TPL.scan.replace(/%%SITE%%/g, () => s.name.replace(/["`$]/g, '')).replace('%%SUBNETS%%', () => nets.map(n => `"${n.replace(/"/g, '')}"`).join(','))
+    .replace('%%COMMUNITY%%', () => String(comm || '').replace(/["`$]/g, '')).replace('%%SITEFILE%%', () => psq(safeName(s.name))).replace(/\n/g, '\r\n');
+}
+function exportSingle(id) { const sw = swById(id); if (!sw.ip) return toast('Set a management IP first.', { err: true }); showFile(`STP-Collect-${safeName(sw.hostname)}.py`, collectorScript(sw.vendor && sw.vendor !== 'unknown' ? sw.vendor : 'auto', [sw])); }
+function hostsCsv(all) {
+  const rows = (all ? P.switches : siteSw()).filter(s => s.ip);
+  return 'site,hostname,ip,vendor,model,role\r\n' + rows.map(s => [P.sites.find(x => x.id === s.siteId)?.name, s.hostname, s.ip, s.vendor, s.model, s.role].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+}
+function renderExport(pg) {
+  const s = site(); const sws = siteSw(); const withIp = sws.filter(x => x.ip);
+  const byV = v => withIp.filter(x => x.vendor === v).length;
+  pg.innerHTML = `<h2>Export · ${esc(s.name)}</h2><p class="lead">SecureCRT scripts are generated with this site's switches and IPs built in. In SecureCRT: <b>Script → Run…</b> and pick the .py file (Python 3 scripting, SecureCRT 9.x).</p>
+    <div class="grid2">
+      <div class="card"><h3>SecureCRT · collect STP & LLDP</h3>
+        <p class="muted" style="margin-top:0">${withIp.length} of ${sws.length} switches have an IP. Each script also offers “saved sessions in a folder” and “host list CSV” when you run it.</p>
+        <div class="stack">
+          <div class="row"><button class="btn primary" data-col="auto">All vendors (auto per switch) · ${withIp.length}</button></div>
+          <div class="row">${['cisco', 'aruba', 'arubacx', 'fortinet'].map(v => `<button class="btn" data-col="${v}"><span style="width:8px;height:8px;border-radius:2px;background:${VCOLOR[v]}"></span>${VENDORS[v]} · ${byV(v)}</button>`).join('')}</div>
+        </div>
+        <h3>SecureCRT · create saved sessions</h3>
+        <div class="form"><label>Session folder</label><input type="text" id="sessRoot" value="${esc(ui.sessRoot || 'Customers/' + s.name)}"><label>Username</label><input type="text" id="sessUser" value="${esc(ui.sessUser || '')}" placeholder="optional"></div>
+        <div class="row" style="margin-top:10px"><button class="btn" id="sessBtn">Session creator script</button><button class="btn" id="csvBtn">Host list CSV (this site)</button><button class="btn ghost" id="csvAllBtn">…all sites</button></div>
+        <p class="muted" style="font-size:12px;margin-bottom:0">Creates SSH2 sessions as <code>${esc(ui.sessRoot || 'Customers/' + s.name)}/&lt;hostname&gt;</code> based on your Default session. Passwords are never stored by this page.</p>
+      </div>
+      <div class="card"><h3>Project</h3>
+        <p class="muted" style="margin-top:0">The project autosaves in this browser. Save a file to back it up, move it to another PC or share it with a colleague.</p>
+        <div class="row"><button class="btn primary" id="projSave">Save project (.json)</button><button class="btn" id="projOpen">Open project…</button><button class="btn" id="siteSave">Export this site only</button></div>
+        <h3>Diagram & reports</h3>
+        <div class="row"><button class="btn" onclick="ui.tab='topology';render();setTimeout(()=>exportImage('png'),60)">Topology PNG</button><button class="btn" onclick="ui.tab='topology';render();setTimeout(()=>exportImage('svg'),60)">Topology SVG</button>
+          <button class="btn" id="mdBtn">Insights report (.md)</button><button class="btn" id="swCsv">Switch inventory (.csv)</button><button class="btn" id="lkCsv">Cable list (.csv)</button></div>
+        <h3>Danger zone</h3>
+        <div class="row"><button class="btn danger" id="clrData">Clear collected data in this site</button><button class="btn danger" id="resetAll">Reset everything</button></div>
+      </div>
+    </div>`;
+  $$('[data-col]', pg).forEach(b => b.onclick = () => {
+    const v = b.dataset.col;
+    showFile(v === 'auto' ? `STP-Collect-${safeName(s.name)}.py` : `STP-Collect-${safeName(s.name)}-${v}.py`, collectorScript(v),
+      'Run in SecureCRT (Script → Run…). It asks for username/password once, connects to each switch in a new tab, runs the show commands and writes one file per switch to Documents\\STP-Collect\\&lt;date&gt;\\&lt;site&gt;. Drop those files on the Import tab.');
+  });
+  const keep = () => { ui.sessRoot = $('#sessRoot').value; ui.sessUser = $('#sessUser').value; };
+  $('#sessBtn').onclick = () => { keep(); showFile(`Create-Sessions-${safeName(s.name)}.py`, sessionsScript(ui.sessRoot, ui.sessUser), 'Run once in SecureCRT (Script → Run…). Existing sessions with the same name are skipped.'); };
+  $('#csvBtn').onclick = () => download(`hosts-${safeName(s.name)}.csv`, hostsCsv(false), 'text/csv');
+  $('#csvAllBtn').onclick = () => download(`hosts-all-sites.csv`, hostsCsv(true), 'text/csv');
+  $('#projSave').onclick = saveProjectFile;
+  $('#projOpen').onclick = () => $('#fileProject').click();
+  $('#siteSave').onclick = () => { const sub = { version: 1, name: P.name, activeSiteId: s.id, sites: [s], switches: siteSw(), links: siteLinks() }; download(`${safeName(s.name)}-site.json`, JSON.stringify(sub, null, 1), 'application/json'); };
+  $('#mdBtn').onclick = () => download(`${safeName(s.name)}-stp-insights.md`, insightsMarkdown(analyze()), 'text/markdown');
+  $('#swCsv').onclick = () => { const id = curInst(); download(`${safeName(s.name)}-switches.csv`, 'hostname,ip,vendor,model,role,stp,bridge_prio,bridge_mac,root_port,root_cost,tc_count,last_tc_sec\r\n' + sws.map(x => { const I = inst(x, id) || {}; return [x.hostname, x.ip, x.vendor, x.model, x.role, x.data?.stp?.protocol, I.bridgePrio, I.bridgeMac, I.rootPort, I.rootCost, I.tcCount, I.tcLastSec].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','); }).join('\r\n'), 'text/csv'); };
+  $('#lkCsv').onclick = () => { const id = curInst(); download(`${safeName(s.name)}-cables.csv`, 'switch_a,port_a,role_a,switch_b,port_b,role_b,media,label,source\r\n' + siteLinks().map(l => { const A = swById(l.a.sw), B = swById(l.b.sw); return [A?.hostname, l.a.port, stpPort(A, l.a.port, id)?.role, B?.hostname, l.b.port, stpPort(B, l.b.port, id)?.role, l.media, l.label, l.src].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','); }).join('\r\n'), 'text/csv'); };
+  $('#clrData').onclick = async () => { if (!await confirmBox('Clear collected data', `Remove imported STP/LLDP data, LLDP-discovered switches and LLDP cables in <b>${esc(s.name)}</b>? Manually added switches, positions, hand-drawn cables and the map stay.`, 'Clear', true)) return;
+    const stubIds = new Set(sws.filter(x => x.stub).map(x => x.id)); P.switches = P.switches.filter(x => !stubIds.has(x.id)); for (const x of siteSw()) { delete x.data; delete x.importedAt; }
+    P.links = P.links.filter(l => l.siteId !== s.id || l.src === 'manual'); save(); render(); };
+  $('#resetAll').onclick = async () => { if (!await confirmBox('Reset everything', 'Delete all sites, switches, cables and maps from this browser? Save a project file first if you may need it.', 'Reset', true)) return; P = newProject(); ui.sel = null; save(true); render(); };
+}
+function saveProjectFile() { download(`${safeName(P.name)}-${new Date().toISOString().slice(0, 10)}.stp-topology.json`, JSON.stringify(P, null, 1), 'application/json'); }
+async function openProjectFile(file) {
+  let d; try { d = JSON.parse(await file.text()); } catch (e) { return toast('Not a valid project file.', { err: true }); }
+  if (!d || !Array.isArray(d.sites)) return toast('Not a valid project file.', { err: true });
+  const choice = await new Promise(res => modal({ title: 'Open project', body: `<p style="margin-top:0"><b>${esc(d.name || file.name)}</b> – ${d.sites.length} site(s), ${(d.switches || []).length} switches.</p><p class="muted">Replace the current project, or add its sites to the current one?</p>`,
+    buttons: [{ label: 'Cancel', onClick: () => res(null) }, { label: 'Add sites', onClick: () => res('merge') }, { label: 'Replace', cls: 'primary', onClick: () => res('replace') }] }));
+  if (!choice) return;
+  if (choice === 'replace') P = { version: 1, name: d.name || 'Project', activeSiteId: d.activeSiteId || d.sites[0].id, sites: d.sites, switches: d.switches || [], links: d.links || [] };
+  else {
+    const map = {};
+    for (const s of d.sites) { const n = { ...s, id: uid() }; map[s.id] = n.id; if (P.sites.some(x => x.name === n.name)) n.name += ' (imported)'; P.sites.push(n); }
+    const swMap = {};
+    for (const s of d.switches || []) { const n = { ...s, id: uid(), siteId: map[s.siteId] }; swMap[s.id] = n.id; P.switches.push(n); }
+    for (const l of d.links || []) P.links.push({ ...l, id: uid(), siteId: map[l.siteId], a: { ...l.a, sw: swMap[l.a.sw] }, b: { ...l.b, sw: swMap[l.b.sw] } });
+    P.activeSiteId = map[d.sites[0].id];
+    for (const s of P.switches) if (Object.values(swMap).includes(s.id)) s.uuid = newUuid();
+  }
+  for (const s of P.sites) s._fitted = false;
+  ui.sel = null; ui.multi.clear(); normalizeProject(); snapAll(); save(); render(); toast('Project loaded.');
+}
+
+/* ============================== global wiring ============================== */
+document.addEventListener('click', e => {
+  const st = e.target.closest('[data-site]');
+  if (st) { if (P.activeSiteId !== st.dataset.site) { P.activeSiteId = st.dataset.site; siteChanged(); save(); render(); } return; }
+  if (e.target.closest('#addSite')) return addSite();
+  const tb = e.target.closest('[data-tab]');
+  if (tb) { ui.tab = tb.dataset.tab; render(); return; }
+  if (e.target.closest('#siteSettings')) return siteSettings();
+});
+document.addEventListener('dblclick', e => { if (e.target.closest('[data-site]')) siteSettings(); });
+document.addEventListener('change', e => { if (e.target.id === 'instSel') { site().inst = e.target.value; TICK = null; save(); render(); } });
+document.addEventListener('keydown', e => {
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || $('.modal-bg')) return;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    const k = e.key.toLowerCase();
+    if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); return; }
+    if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); redo(); return; }
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && ['topology', 'switches'].includes(ui.tab)) { e.preventDefault(); selectIds(siteSw().map(s => s.id), false); if (ui.tab === 'topology') { drawTopo(); renderPanel(); } else renderMain(); return; }
+  if (e.key === 'Escape' && ui.multi.size) { ui.sel = null; ui.multi.clear(); if (ui.tab === 'topology') { drawTopo(); renderPanel(); } else renderMain(); return; }
+  if (e.key === 'Escape') { if (ui.linkMode || ui.bgEdit) { ui.linkMode = false; ui.linkFrom = null; ui.bgEdit = false; render(); } else if (ui.sel) { ui.sel = null; drawTopo(); renderPanel(); } }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && ui.sel && ui.tab === 'topology') {
+    if (ui.sel.type === 'multi') deleteDevices(multiList().map(s => s.id));
+    else if (ui.sel.type === 'sw') deleteSwitch(ui.sel.id);
+    else { const l = P.links.find(x => x.id === ui.sel.id); if (l) { P.links = P.links.filter(x => x !== l); ui.sel = null; save(); drawTopo(); renderPanel(); toast('Cable deleted.'); } }
+  }
+  if (e.key.toLowerCase() === 'f' && (e.ctrlKey || e.metaKey) && ui.tab === 'topology' && $('#tbFind')) { e.preventDefault(); $('#tbFind').focus(); $('#tbFind').select(); return; }
+  if (e.key === 'f' && ui.tab === 'topology') fit();
+});
+$('#fileProject').onchange = e => { const f = e.target.files[0]; if (f) openProjectFile(f); e.target.value = ''; };
+$('#fileBg').onchange = e => { const f = e.target.files[0]; if (f) loadBgFile(f); e.target.value = ''; };
+$('#fileLogs').onchange = e => { const fs = [...e.target.files]; if (fs.length) handleFiles(fs); e.target.value = ''; };
+window.addEventListener('resize', () => { if (ui.tab === 'topology') drawTopo(); });
+// drop files anywhere on the page
+document.addEventListener('dragover', e => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
+document.addEventListener('drop', e => {
+  if (e.target.closest('#drop')) return;
+  const fs = [...(e.dataTransfer?.files || [])]; if (!fs.length) return; e.preventDefault();
+  if (fs.length === 1 && /^image\//.test(fs[0].type)) return loadBgFile(fs[0]);
+  if (fs.length === 1 && /\.json$/i.test(fs[0].name)) return openProjectFile(fs[0]);
+  handleFiles(fs);
+});
+async function init() {
+  if (APP) {
+    try {
+      const r = await fetch('/api/state', { headers: { 'X-STP-Token': APP.token } });
+      const d = await r.json();
+      if (d && Array.isArray(d.sites) && d.sites.length) P = d;
+    } catch (e) { console.error(e); }
+    APP.ready = true;
+    try { learnModelNames(); } catch (e) { }
+    appChrome();
+  }
+  normalizeProject();
+  snapAll();
+  applyTheme();
+  render();
+  save(true);
+}
+init();

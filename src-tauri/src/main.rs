@@ -1,0 +1,158 @@
+//! NETCOLLECT Desktop - the Tauri window, tray icon and the `nc://` protocol that serves the page and its API.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::borrow::Cow;
+
+use tauri::http::{Request, Response};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
+
+const SCHEME: &str = "nc";
+
+fn page_url() -> tauri::Url {
+    // WebView2 (Windows) and WebKitGTK/Android serve custom protocols differently
+    let u = if cfg!(any(windows, target_os = "android")) { format!("http://{SCHEME}.localhost/") } else { format!("{SCHEME}://localhost/") };
+    u.parse().unwrap()
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// answers one request of the page: the page itself, its icon, or an /api/ call (on a worker thread)
+fn serve(app: &AppHandle, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let uri = req.uri().clone();
+    let path = uri.path().to_string();
+    let method = req.method().as_str().to_uppercase();
+    let reply = |status: u16, ctype: &str, body: Vec<u8>| {
+        Response::builder()
+            .status(status)
+            .header("Content-Type", ctype)
+            .header("Cache-Control", "no-store")
+            .header("X-Content-Type-Options", "nosniff")
+            .body(Cow::Owned(body))
+            .unwrap()
+    };
+    if method == "GET" && (path == "/" || path == "/index.html") {
+        let html = app
+            .asset_resolver()
+            .get("index.html".into())
+            .map(|a| String::from_utf8_lossy(&a.bytes).into_owned())
+            .unwrap_or_else(|| "<h1>index.html missing - reinstall</h1>".into());
+        return reply(200, "text/html; charset=utf-8", ncore::api::inject_config(&html).into_bytes());
+    }
+    if method == "GET" && path == "/favicon.ico" {
+        return reply(200, "image/x-icon", include_bytes!("../icons/icon.ico").to_vec());
+    }
+    let q = ncore::api::parse_query(uri.query().unwrap_or(""));
+    let tok = req.headers().get("X-STP-Token").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let r = ncore::api::handle(&method, &path, &q, tok.as_deref(), req.body());
+    reply(r.status, r.ctype, r.body)
+}
+
+fn tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open NETCOLLECT", true, None::<&str>)?;
+    let data = MenuItem::with_id(app, "data", "Open data folder", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let exit = MenuItem::with_id(app, "exit", "Exit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &data, &sep, &exit])?;
+    TrayIconBuilder::with_id("tray")
+        .icon(app.default_window_icon().cloned().expect("icon"))
+        .tooltip("NETCOLLECT Desktop")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "open" => show_main(app),
+            "data" => ncore::sys::open_folder(&ncore::app().data_dir),
+            "exit" => {
+                // same checks as the Quit button (unsaved layout, running job); the page then asks the program to quit
+                show_main(app);
+                let asked = app.get_webview_window("main").map(|w| w.eval("window.__ncQuit ? window.__ncQuit() : fetch('/api/quit',{method:'POST',headers:{'X-STP-Token':(window.__APP__||{}).token}})").is_ok());
+                if asked != Some(true) { ncore::api::quit(); }
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|t, ev| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } = ev {
+                show_main(t.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+fn main() {
+    // started by ssh as SSH_ASKPASS (double-click SSH with a saved login): print the password and leave
+    if let Some(code) = ncore::terminal::askpass_main() {
+        std::process::exit(code);
+    }
+    let background = std::env::args().any(|a| a == "--background");
+
+    tauri::Builder::default()
+        // a second start opens the window of the running copy
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol(SCHEME, |ctx, req, responder| {
+            let app = ctx.app_handle().clone();
+            std::thread::spawn(move || responder.respond(serve(&app, req)));
+        })
+        .setup(move |app| {
+            let (data, local) = ncore::default_dirs();
+            ncore::init(data, local);
+            let h = app.handle().clone();
+            let h2 = app.handle().clone();
+            ncore::set_hooks(ncore::Hooks {
+                quit: Box::new(move || {
+                    let h = h.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        h.exit(0);
+                    });
+                    // never leave a copy behind
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        std::process::exit(0);
+                    });
+                }),
+                save_dialog: Box::new(move |name| {
+                    let mut d = h2.dialog().file().set_file_name(name);
+                    if let Some(ext) = std::path::Path::new(name).extension().and_then(|e| e.to_str()) {
+                        d = d.add_filter(ext.to_uppercase(), &[ext]).add_filter("All files", &["*"]);
+                    }
+                    if let Some(w) = h2.get_webview_window("main") {
+                        d = d.set_parent(&w);
+                    }
+                    d.blocking_save_file().and_then(|p| p.into_path().ok())
+                }),
+            });
+            tray(app.handle())?;
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::CustomProtocol(page_url()))
+                .title("NETCOLLECT")
+                .inner_size(1560.0, 980.0)
+                .min_inner_size(900.0, 600.0)
+                .center()
+                .visible(!background)
+                .build()?;
+            Ok(())
+        })
+        .on_window_event(|w, ev| {
+            // closing the window keeps the program in the tray (schedules keep running); Quit or the tray's Exit stops it
+            if let WindowEvent::CloseRequested { api, .. } = ev {
+                api.prevent_close();
+                let _ = w.hide();
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building NETCOLLECT Desktop")
+        .run(|_app, ev| {
+            if let RunEvent::ExitRequested { api, code: None, .. } = ev {
+                api.prevent_exit();
+            }
+        });
+}

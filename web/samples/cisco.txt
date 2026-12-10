@@ -1,0 +1,72 @@
+#STPCOLLECT vendor=cisco
+SW-CORE#show running-config
+hostname SW-CORE
+spanning-tree mode rapid-pvst
+spanning-tree portfast edge bpduguard default
+interface GigabitEthernet1/0/1
+ description PC
+ switchport access vlan 10
+ spanning-tree portfast edge
+interface GigabitEthernet1/0/49
+ description uplink SW-ACC1
+ switchport mode trunk
+interface Vlan10
+ ip address 10.0.10.1 255.255.255.0
+SW-CORE#show spanning-tree
+
+VLAN0001
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    24577
+             Address     0011.2233.4455
+             This bridge is the root
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    24577  (priority 24576 sys-id-ext 1)
+             Address     0011.2233.4455
+             Hello Time   2 sec  Max Age 20 sec  Forward Delay 15 sec
+             Aging Time  300 sec
+
+Interface           Role Sts Cost      Prio.Nbr Type
+------------------- ---- --- --------- -------- --------------------------------
+Gi1/0/1             Desg FWD 4         128.1    P2p Edge
+Gi1/0/49            Desg FWD 4         128.49   P2p
+Gi1/0/50            Altn BLK 4         128.50   P2p
+
+VLAN0010
+  Spanning tree enabled protocol rstp
+  Root ID    Priority    24586
+             Address     0011.2233.4455
+             This bridge is the root
+  Bridge ID  Priority    24586  (priority 24576 sys-id-ext 10)
+             Address     0011.2233.4455
+Interface           Role Sts Cost      Prio.Nbr Type
+------------------- ---- --- --------- -------- --------------------------------
+Gi1/0/49            Desg FWD 4         128.49   P2p
+SW-CORE#show spanning-tree detail
+ VLAN0001 is executing the rstp compatible Spanning Tree protocol
+  Bridge Identifier has priority 24576, sysid 1, address 0011.2233.4455
+  Number of topology changes 57 last change occurred 1d02h ago
+          from GigabitEthernet1/0/49
+ Port 49 (GigabitEthernet1/0/49) of VLAN0001 is designated forwarding
+SW-CORE#show lldp neighbors detail
+------------------------------------------------
+Local Intf: Gi1/0/49
+Chassis id: aabb.cc00.0100
+Port id: Gi1/0/52
+Port Description: uplink
+System Name: SW-ACC1.corp.local
+
+System Capabilities: B,R
+Enabled Capabilities: B
+
+Management Addresses:
+    IP: 10.0.10.11
+------------------------------------------------
+SW-CORE#show cdp neighbors detail
+-------------------------
+Device ID: SW-ACC1.corp.local
+Entry address(es):
+  IP address: 10.0.10.11
+Platform: cisco C9200L-48P-4X,  Capabilities: Switch IGMP
+Interface: GigabitEthernet1/0/49,  Port ID (outgoing port): GigabitEthernet1/0/52
+SW-CORE#

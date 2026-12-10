@@ -1,0 +1,49 @@
+HP-2930F# show running-config
+
+Running configuration:
+
+; JL256A Configuration Editor; Created on release #WC.16.10.0012
+hostname "HP-2930F"
+interface 1
+   name "Printer"
+   exit
+vlan 102
+   ip address 10.10.0.50 255.255.255.0
+   exit
+spanning-tree
+spanning-tree 1-24 admin-edge-port
+spanning-tree 1-24 bpdu-protection
+spanning-tree config-name "REGION1"
+spanning-tree config-revision 1
+HP-2930F# show spanning-tree
+
+ Multiple Spanning Trees (MST) Information
+
+  STP Enabled   : Yes
+  Force Version : MSTP-operation
+  Switch MAC Address : e0071b-a4f100
+  Switch Priority    : 32768
+  Topology Change Count  : 2347
+  Time Since Last Change : 3 hours
+
+  CST Root MAC Address : 001122-3344aa
+  CST Root Priority      : 0
+  CST Root Path Cost     : 40000
+  CST Root Port          : 26
+
+  IST Regional Root MAC Address : 001122-3344aa
+
+  Port  Type      Cost      Priority Role       State      Designated Bridge Hello Time PtP Edge
+  ----- --------- --------- -------- ---------- ---------- ----------------- ---------- --- ----
+  1     100/1000T 20000     128      Designated Forwarding e0071b-a4f100     2          Yes Yes
+  25    100/1000T 20000     128      Root       Forwarding 001122-3344bb     2          Yes No
+  26    SFP+SR    2000      128      Alternate  Blocking   001122-3344aa     2          Yes No
+HP-2930F# show lldp info remote-device
+
+ LLDP Remote Devices Information
+
+  LocalPort | ChassisId                 PortId PortDescr SysName
+  --------- + ------------------------- ------ --------- ----------------------
+  25        | 7c a8 ec 41 22 c0         1/1/25 1/1/25    SW-ACC-049-23X1
+  26        | 68 cc ae d7 71 c4         1/1/1  1/1/1     CORE-1
+HP-2930F#

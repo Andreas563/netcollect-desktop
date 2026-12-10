@@ -1,0 +1,15 @@
+/build/
+/dist/
+# never commit collected or customer data
+project.json
+credentials.json
+schedule*.json
+known_hosts
+*.log
+/collected/
+/scans/
+/backups/
+/web/oui-data.js
+/node_modules/
+/src-tauri/target/
+/src-tauri/gen/
