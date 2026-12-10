@@ -181,3 +181,53 @@ impl CliSession for ConPty {
 impl Drop for ConPty {
     fn drop(&mut self) { self.dispose(); }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn wait_for(s: &ConPty, what: &str, secs: u64) -> String {
+        let t = Instant::now();
+        loop {
+            let out = s.text_from(0);
+            if out.contains(what) || t.elapsed() > Duration::from_secs(secs) { return out; }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn conpty_runs_and_reads() {
+        let cmd = std::path::PathBuf::from(std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()));
+        let mut s = ConPty::new(&cmd, &["/d".into(), "/k".into(), "prompt".into(), "NCTEST$G".into()], 1000, 60).expect("start");
+        let out = wait_for(&s, "NCTEST>", 15);
+        assert!(out.contains("NCTEST>"), "no prompt, got: {:?}", out);
+        s.write_raw("echo hello-conpty\r").unwrap();
+        let t = Instant::now();
+        while s.text_from(0).matches("hello-conpty").count() < 2 && t.elapsed() < Duration::from_secs(15) { std::thread::sleep(Duration::from_millis(50)); }
+        let out = s.text_from(0);
+        assert!(out.matches("hello-conpty").count() >= 2, "no echo, got: {:?}", out);
+        // many lines in a row (a long show command) must all arrive
+        s.write_raw("for /L %i in (1,1,500) do @echo line-%i\r").unwrap();
+        let out = wait_for(&s, "line-500", 30);
+        assert!(out.contains("line-500"), "lines missing, got tail: {:?}", &out[out.len().saturating_sub(400)..]);
+        assert!(!s.exited());
+        let t = Instant::now();
+        drop(s);
+        assert!(t.elapsed() < Duration::from_secs(8), "dispose took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn conpty_many_at_once() {
+        let cmd = std::path::PathBuf::from(std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()));
+        let hs: Vec<_> = (0..24).map(|i| {
+            let cmd = cmd.clone();
+            std::thread::spawn(move || {
+                let s = ConPty::new(&cmd, &["/d".into(), "/c".into(), "echo".into(), format!("done-{i}")], 1000, 60).expect("start");
+                let out = wait_for(&s, &format!("done-{i}"), 20);
+                assert!(out.contains(&format!("done-{i}")), "{i}: {:?}", out);
+            })
+        }).collect();
+        for h in hs { h.join().unwrap(); }
+    }
+}

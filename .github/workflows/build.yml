@@ -63,6 +63,7 @@ jobs:
 
       - name: Backend unit tests + compatibility with NETCOLLECT 3.x vault data
         shell: pwsh
+        timeout-minutes: 15
         run: |
           $env:NC_COMPAT_FILE = "$env:RUNNER_TEMP\nc-compat.json"
           # Windows PowerShell 5.1 = .NET Framework 4.8, the same runtime NETCOLLECT 3.x runs on
