@@ -590,7 +590,8 @@ function panelOrder() {
   // v3: Interfaces moved above Spanning-tree ports
   if (!setting('panelOrderV3', false) && o.indexOf('ports') >= 0 && o.indexOf('ifaces') > o.indexOf('ports')) { o = o.filter(k => k !== 'ifaces'); o.splice(o.indexOf('ports'), 0, 'ifaces'); P.settings ||= {}; P.settings.panelOrder = o; P.settings.panelOrderV3 = true; }
    return [...o.filter(k => PANEL_SECTIONS.includes(k)), ...PANEL_SECTIONS.filter(k => !o.includes(k))]; }
-function secOpen(key, def) { const id = ui.sel?.id; return !(ui.pcl && ui.pcl.id === id && ui.pcl.keys.has(key)); }
+// every section starts collapsed when a device is selected; ui.pcl holds the ones opened for that device
+function secOpen(key, def) { const id = ui.sel?.id; return !!(ui.pcl && ui.pcl.id === id && ui.pcl.keys.has(key)); }
 function secHtml(key, okey, title, badge, body, def) {
   const open = secOpen(okey, def);
   return `<div class="psec" data-psec="${key}" style="--sc:${SEC_COLOR[key]}">
@@ -716,7 +717,7 @@ function bindPanelChrome(el) {
   $$('[data-ptoggle]', el).forEach(h => h.onclick = e => {
     if (e.target.closest('input,label,a,button')) return;
     const k = h.dataset.ptoggle, id = ui.sel?.id; if (!ui.pcl || ui.pcl.id !== id) ui.pcl = { id, keys: new Set() };
-    if (h.closest('.psec').querySelector('.psec-b')) ui.pcl.keys.add(k); else ui.pcl.keys.delete(k); renderPanel();
+    if (h.closest('.psec').querySelector('.psec-b')) ui.pcl.keys.delete(k); else ui.pcl.keys.add(k); renderPanel();
   });
   let dragKey = null;
   $$('.psec-h', el).forEach(h => {
