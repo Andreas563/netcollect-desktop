@@ -1,0 +1,24 @@
+C9300-1#show running-config
+hostname C9300-1
+ip routing
+interface Vlan40
+ ip address 10.40.0.2 255.255.255.0
+ vrrp 4 ip 10.40.0.1
+ vrrp 4 priority 120
+ vrrp 4 preempt
+interface Vlan50
+ ip address 10.50.0.2 255.255.255.0
+ standby version 2
+ standby 50 ip 10.50.0.1
+ standby 50 priority 90
+ standby 50 preempt
+end
+C9300-1#show standby brief
+                     P indicates configured to preempt.
+                     |
+Interface   Grp  Pri P State   Active          Standby         Virtual IP
+Vl50        50   90  P Init    unknown         unknown         10.50.0.1
+C9300-1#show vrrp brief
+Interface          Grp Pri Time  Own Pre State   Master addr     Group addr
+Vl40               4   120 3531       Y  Master  10.40.0.2       10.40.0.1
+C9300-1#

@@ -3,7 +3,7 @@ const fs = require('fs'), path = require('path'), assert = require('assert');
 const P = require('./parser.js');
 const dir = path.join(__dirname, 'samples');
 let n = 0;
-for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.txt') && !/routes/.test(f))) {
+for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.txt') && !/routes|^l3-/.test(f))) {
   const d = P.parse(fs.readFileSync(path.join(dir, f), 'utf8'), f);
   assert(d.vendor && d.vendor !== 'unknown', f + ': vendor not detected');
   assert(d.hostname, f + ': no hostname');
@@ -16,6 +16,17 @@ assert.deepStrictEqual(t.time.ntp.servers, ['10.0.0.5']);
 assert.strictEqual(t.bpduTimer.sec, 120);
 assert(t.ports['1'].bpduGuard);
 console.log(`ok - ${n} sample files + clock/NTP/BPDU checks`);
+// HSRP / VRRP: NX-OS "hsrp N" blocks, IOS one-liners, and the state tagged by the command that reported it
+{ const rd = f => P.parse(fs.readFileSync(path.join(dir, f), 'utf8'), f).l3;
+  const nx = rd('l3-nxos.txt'), v10 = nx.ifs.find(x => x.name === 'Vlan10');
+  assert.deepStrictEqual(v10.fhrp.map(f => [f.type, f.group, f.vip, f.prio, f.ver]), [['HSRP', '10', '10.10.0.1', 110, '2']]);
+  assert.deepStrictEqual(v10.helpers, ['10.99.0.10']);
+  assert(nx.routing, 'NX-OS routes with feature interface-vlan');
+  assert.deepStrictEqual(nx.fhrpState.map(s => [s.type, s.group, s.state, s.vip]), [['HSRP', '10', 'Active', '10.10.0.1'], ['HSRP', '20', 'Standby', '10.20.0.1']]);
+  const ios = rd('l3-ios.txt');
+  assert.deepStrictEqual(ios.ifs.map(x => x.fhrp.map(f => f.type + f.group + ' ' + f.vip + ' ' + f.prio)), [['VRRP4 10.40.0.1 120'], ['HSRP50 10.50.0.1 90']]);
+  assert.deepStrictEqual(ios.fhrpState.map(s => s.type + ' ' + s.state), ['HSRP Init', 'VRRP Master']);
+  console.log('ok - HSRP / VRRP detection (NX-OS, IOS)'); }
 // identity rules (devices.js) are exercised in the browser tests; here only the MAC vendor generator format
 const gen = require('child_process').spawnSync('python3', [require('path').join(__dirname, '..', 'tools', 'gen_oui.py'), require('os').tmpdir() + '/oui-test.js', require('path').join(__dirname, 'samples', 'oui-sample.csv')], { env: { ...process.env, OUI_MIN: '1' }, encoding: 'utf8' });
 if (gen.status === 0) { const t = fs.readFileSync(require('os').tmpdir() + '/oui-test.js', 'utf8'); assert(/HPE Aruba\tnetwork\t/.test(t) && !/Canonical/.test(t), 'OUI generator'); console.log('ok - MAC vendor generator'); }

@@ -60,7 +60,7 @@ pub fn commands(vendor: &str) -> Option<&'static [&'static str]> {
             "show version", "show running-config", "show startup-config", "show spanning-tree", "show spanning-tree detail", "show spanning-tree summary",
             "show lldp neighbors detail", "show cdp neighbors detail", "show etherchannel summary", "show interfaces status",
             "show ip interface brief", "show ip route", "show interfaces", "show interfaces transceiver", "show clock", "show ntp status", "show switch",
-            "show ip ospf neighbor", "show ip bgp summary", "show standby brief", "show vrrp brief",
+            "show ip ospf neighbor", "show ip bgp summary", "show standby brief", "show hsrp brief", "show vrrp brief",
         ],
         "aruba" => &[
             "show system", "show running-config", "show config", "show spanning-tree", "show spanning-tree detail", "show spanning-tree mst-config",

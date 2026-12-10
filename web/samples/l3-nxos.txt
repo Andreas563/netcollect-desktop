@@ -1,0 +1,43 @@
+N9K-A# show running-config
+!Command: show running-config
+!Running configuration last done at: Thu Dec 10 10:00:00 2026
+version 9.3(8) Bios:version 05.45
+hostname N9K-A
+feature interface-vlan
+feature hsrp
+feature signature-verification
+interface Vlan10
+  description USERS
+  no shutdown
+  ip address 10.10.0.2/24
+  hsrp version 2
+  hsrp 10
+    preempt
+    priority 110
+    ip 10.10.0.1
+  ip dhcp relay address 10.99.0.10
+interface Vlan20
+  no shutdown
+  ip address 10.20.0.2/24
+  hsrp 20
+    ip 10.20.0.1
+interface Vlan30
+  no shutdown
+  ip address 10.30.0.2/24
+interface mgmt0
+  vrf member management
+  ip address 192.168.1.10/24
+N9K-A# show standby brief
+                     ^
+% Invalid command at '^' marker.
+N9K-A# show hsrp brief
+*:IPv6 group   #:group belongs to a bundle
+                     P indicates configured to preempt.
+                     |
+ Interface   Grp  Prio P State    Active addr      Standby addr     Group addr
+  Vlan10      10   110  P Active   local            10.10.0.3        10.10.0.1       (conf)
+  Vlan20      20   100    Standby  10.20.0.3        local            10.20.0.1       (conf)
+N9K-A# show vrrp brief
+                     ^
+% Invalid command at '^' marker.
+N9K-A#
