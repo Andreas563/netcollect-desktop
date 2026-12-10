@@ -1142,6 +1142,19 @@ async function downloadConfig(sw, startup) {
   download(`${(sw.hostname || sw.ip || 'switch').replace(/[^\w.\-]+/g, '_')}_${startup ? 'startup' : 'running'}-config_${day}.txt`, text);
   toast('Downloaded as a normal (unencrypted) text file – it contains the switch configuration with its secrets.');
 }
+/** once after the ignore rules change: compare the stored running/startup-config again,
+    so a switch flagged only because of ignored lines (e.g. certificate chains) is cleared without a new collect */
+async function recheckCfgDiffs() {
+  let n = 0;
+  for (const sw of P.switches) {
+    const d = sw.data, c = d?.cfgDiff;
+    if (!c?.checked || c.same || !d.cfgId || (c.rules || 1) >= Parser.CFG_RULES) continue;
+    const run = await cfgStore.get(d.cfgId), start = await cfgStore.get(d.cfgId + '-s');
+    if (run == null || start == null) continue;
+    d.cfgDiff = { ...Parser.cfgCompare(run.split('\n'), start.split('\n')), rules: Parser.CFG_RULES }; n++;
+  }
+  if (n) { render(); save(true); }
+}
 function showCfgDiff(sw) {
   const c = sw.data?.cfgDiff; if (!c?.checked) return;
   const lines = [...c.onlyRun.map(l => ['+', l]), ...c.onlyStart.map(l => ['−', l])];

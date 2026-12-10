@@ -886,11 +886,17 @@ const Parser = (() => {
   const CFG_NOISE = [/^(building configuration|current configuration|running configuration|startup configuration|using \d+ out of \d+ bytes)/i,
     /^!\s*(last configuration change|nvram config last updated|no configuration change|time:|version |export-password)/i, /^!\s*$/, /^;.*(configuration editor|created on release)/i,
     /^ntp clock-period/i, /^\s*$/, /^--more--/i, /^\s*\^\s*$/, /^(end|exit)$/i];
+  const CFG_RULES = 2;   // raise when the ignore rules change, so stored results are compared again
+  const CFG_SKIP_BLOCK = /^crypto pki certificate chain\b/i;
   // indented lines carry their block (interface / vlan …) so a difference shows where it is
   function cfgNorm(lines) {
-    let parent = ''; const out = [];
+    let parent = '', skip = false; const out = [];
     for (const raw of lines) {
-      const l = raw.replace(/\s+$/, ''); if (CFG_NOISE.some(r => r.test(l.trim()))) continue;
+      const l = raw.replace(/\s+$/, '');
+      // certificate chains (hex dump) are left out of the comparison, with every indented line under them
+      if (/^\S/.test(l)) skip = CFG_SKIP_BLOCK.test(l);
+      if (skip) continue;
+      if (CFG_NOISE.some(r => r.test(l.trim()))) continue;
       if (/^\S/.test(l)) { parent = l; out.push(l); } else out.push((parent ? parent + ' › ' : '') + l.trim());
     }
     return out;
@@ -947,7 +953,7 @@ const Parser = (() => {
       out.cfgText = runSec.lines.join('\n');        // kept outside the project file (see cfgStore)
       out.cfgInfo = cfgInfo(runSec.lines, vendor);
       const startSec = pick(secs, /^show (startup-config|config)$/).pop();
-      if (startSec) { out.startText = startSec.lines.join('\n'); out.cfgDiff = cfgCompare(runSec.lines, startSec.lines); }
+      if (startSec) { out.startText = startSec.lines.join('\n'); out.cfgDiff = { ...cfgCompare(runSec.lines, startSec.lines), rules: CFG_RULES }; }
       else if (vendor === 'fortinet') out.cfgDiff = { checked: false, reason: 'FortiSwitch saves every change at once' };
     }
     if (cfg) { out.ports = cfg.ports; out.model = cfg.model; out.version = cfg.version; out.location = cfg.location; Object.assign(out.region, { region: cfg.stp.region, revision: cfg.stp.revision }); out.stpMode = cfg.stp.mode || ''; out.stpForce = cfg.stp.forceVersion || ''; out.stpCfgOn = cfg.stp.enabledCfg ? true : cfg.stp.disabledCfg ? false : null; out.prioCfg = cfg.stp.prioCfg; }
@@ -1026,6 +1032,6 @@ const Parser = (() => {
     return out;
   }
 
-  return { parse, normPort, normMac, shortName, parseDur, isIp, sections };
+  return { parse, cfgCompare, CFG_RULES, normPort, normMac, shortName, parseDur, isIp, sections };
 })();
 if (typeof module !== 'undefined') module.exports = Parser;

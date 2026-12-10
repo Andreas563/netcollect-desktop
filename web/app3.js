@@ -466,5 +466,6 @@ async function init() {
   applyTheme();
   render();
   save(true);
+  recheckCfgDiffs().catch(e => console.error(e));
 }
 init();
