@@ -23,7 +23,7 @@ function pushScript(p, rb, saveAfter) {
   L.push('! 2 · Save the current configuration', x.save);
   if (rb) L.push(`! 3 · Arm the automatic rollback (${rb} min)`, ...x.arm(rb));
   else L.push('! 3 · Automatic rollback: OFF');
-  L.push('! 4 · The change', ...p.cmds);
+  L.push('! 4 · The change. Ports, now → after (existing VLANs stay):', ...p.ports.map(x => `!     ${x.ifName}: ${x.now || '?'}  →  tagged ${x.after}`), ...p.cmds);
   L.push('! 5 · Validate: log in again, check the new VLAN, that every port kept its old VLANs, LLDP neighbours + STP root');
   L.push(rb ? '! 6 · Only if every check passes – cancel the automatic rollback' + (saveAfter ? ' and save' : '') : '! 6 · Only if every check passes' + (saveAfter ? ' – save' : ''));
   if (rb) L.push(...x.ok);
@@ -73,6 +73,27 @@ function pushNeighbours(S, d) {
 }
 
 /** the plan for one switch: which ports get the VLANs, and the exact commands. d = parsed data (collected or fresh). */
+/** VLAN list as ranges: [1,10,11,12,20] -> "1,10-12,20" */
+function pushRanges(list) {
+  const v = [...new Set(list.map(Number).filter(n => n > 0))].sort((a, b) => a - b), out = [];
+  for (let i = 0; i < v.length; i++) { let j = i; while (j + 1 < v.length && v[j + 1] === v[j] + 1) j++; out.push(j > i ? `${v[i]}-${v[j]}` : `${v[i]}`); i = j; }
+  return out.join(',');
+}
+/** the tagged / allowed VLANs a port carries now (numbers) */
+function pushCarriedTagged(vendor, c) {
+  if (!c) return [];
+  const txt = vendor === 'aruba' ? (c.tagged || []).join(',') : (c.allowed || '');
+  const out = [];
+  for (const t of String(txt).split(/[,\s]+/)) { const m = t.match(/^(\d+)(?:-(\d+))?$/); if (m) for (let v = +m[1]; v <= +(m[2] || m[1]) && v <= 4094; v++) out.push(v); }
+  return out;
+}
+/** what the port carries now, as text: "tagged 10,20 · untagged 1" */
+function pushNow(vendor, c) {
+  if (!c) return '';
+  const unt = vendor === 'aruba' ? (c.untagged || []).join(',') : (c.mode === 'trunk' || c.allowed ? (c.native || '1') : c.access);
+  const tag = vendor === 'aruba' ? pushRanges(pushCarriedTagged(vendor, c)) : (c.mode === 'trunk' || c.allowed ? (/^(all|none)$/i.test(c.allowed || 'all') ? (c.allowed || 'all') : pushRanges(pushCarriedTagged(vendor, c))) : '');
+  return [tag ? `tagged ${tag}` : vendor === 'aruba' ? 'tagged –' : '', unt ? `${vendor === 'aruba' ? 'untagged' : (c.mode === 'trunk' || c.allowed ? 'native' : 'access')} ${unt}` : ''].filter(Boolean).join(' · ');
+}
 function pushPlanFor(S, d, vlans, opts) {
   const vendor = S.vendor, os = pushOs(S), excl = opts.excl || {};
   const r = { S, vendor, os, ports: [], skipped: [], warn: [], block: [], cmds: [] };
@@ -97,7 +118,7 @@ function pushPlanFor(S, d, vlans, opts) {
     let c = d.ports[n.key], ifKey = n.key, ifName = c?.name || n.port, via = '';
     if (c?.lag) { const L = pushLag(vendor, os, d, c.lag); if (L) { ifKey = L.key; ifName = L.name; c = d.ports[L.key] || { name: L.name, tagged: [], allowed: '', mode: 'trunk' }; via = ` (member ${n.port})`; } }
     if (seen.has(ifKey)) continue; seen.add(ifKey);
-    const item = { key: ifKey, ifName, nb: n.nb, kind: n.kind, why: n.why + via, vlans: [] };
+    const item = { key: ifKey, ifName, nb: n.nb, kind: n.kind, why: n.why + via, vlans: [], now: pushNow(vendor, c) };
     if (excl[S.id + '|' + ifKey]) { r.skipped.push({ ...item, reason: 'unticked by you' }); continue; }
     if (!c) { r.skipped.push({ ...item, reason: 'port not found in the configuration' }); continue; }
     if (c.shutdown) { r.skipped.push({ ...item, reason: 'port is shut down' }); continue; }
@@ -113,6 +134,7 @@ function pushPlanFor(S, d, vlans, opts) {
       item.vlans = vlans.filter(v => !vlanSpecHas(c.allowed, v.id)).map(v => v.id);
     }
     if (!item.vlans.length) { r.skipped.push({ ...item, reason: 'already carries the VLAN(s)' }); continue; }
+    item.after = pushRanges([...pushCarriedTagged(vendor, c), ...item.vlans]);
     r.ports.push(item);
   }
   if (!create.length && !r.ports.length && !r.block.length) r.block.push('nothing to do');
@@ -204,8 +226,8 @@ function renderPush(pg) {
       return `<tr${R?.state === 'failed' ? ' style="background:color-mix(in srgb,var(--red) 9%,transparent)"' : R?.state === 'done' ? ' style="background:color-mix(in srgb,var(--green) 7%,transparent)"' : ''}>
         <td><input type="checkbox" style="width:auto" data-psel="${S.id}" ${st.sel[S.id] && can ? 'checked' : ''} ${!can || running ? 'disabled' : ''}></td><td>${i + 1}</td>
         <td>${swLink(S)} <span class="mono muted">${esc(S.ip || '')}</span></td><td>${esc(p.os === 'nxos' ? 'Cisco NX-OS' : VENDORS[S.vendor] || S.vendor || '')}</td>
-        <td>${p.ports.map(x => `<div style="white-space:nowrap" title="${esc(x.why)}"><label style="cursor:pointer"><input type="checkbox" data-pport="${S.id}|${x.key}" checked ${running ? 'disabled' : ''} style="vertical-align:middle;width:auto;margin:0 4px 0 0"> <span class="mono">${esc(x.ifName)}</span> → ${esc(x.nb || '')} ${x.kind === 'ap' ? pbadge('AP', 'info') : ''} <span class="muted">+${x.vlans.join(',')} · ${esc(x.why)}</span></label></div>`).join('') || '<span class="muted">–</span>'}</td>
-        <td style="font-size:12px">${p.skipped.map(x => `<div>${x.reason === 'unticked by you' ? `<label style="cursor:pointer"><input type="checkbox" data-pport="${S.id}|${x.key}" ${running ? 'disabled' : ''} style="vertical-align:middle;width:auto;margin:0 4px 0 0"> ` : ''}<span class="mono">${esc(x.ifName)}</span> → ${esc(x.nb || '')}: <span class="muted">${esc(x.reason)}</span>${x.reason === 'unticked by you' ? '</label>' : ''}</div>`).join('') || '<span class="muted">–</span>'}</td>
+        <td>${p.ports.map(x => `<div style="white-space:nowrap" title="${esc(x.why)}"><label style="cursor:pointer"><input type="checkbox" data-pport="${S.id}|${x.key}" checked ${running ? 'disabled' : ''} style="vertical-align:middle;width:auto;margin:0 4px 0 0"> <span class="mono">${esc(x.ifName)}</span> → ${esc(x.nb || '')} ${x.kind === 'ap' ? pbadge('AP', 'info') : ''} <span class="muted">· ${esc(x.why)}</span></label><div class="mono" style="font-size:12px;margin:0 0 4px 22px;white-space:normal"><span class="muted">now:</span> ${esc(x.now || '?')} <span class="muted">→ adds</span> <b style="color:var(--green)">${x.vlans.join(',')}</b> <span class="muted">→ tagged</span> ${esc(x.after)}</div></div>`).join('') || '<span class="muted">–</span>'}</td>
+        <td style="font-size:12px">${p.skipped.map(x => `<div>${x.reason === 'unticked by you' ? `<label style="cursor:pointer"><input type="checkbox" data-pport="${S.id}|${x.key}" ${running ? 'disabled' : ''} style="vertical-align:middle;width:auto;margin:0 4px 0 0"> ` : ''}<span class="mono">${esc(x.ifName)}</span> → ${esc(x.nb || '')}: <span class="muted">${esc(x.reason)}${x.now ? ` (now: ${esc(x.now)})` : ''}</span>${x.reason === 'unticked by you' ? '</label>' : ''}</div>`).join('') || '<span class="muted">–</span>'}</td>
         <td style="font-size:12px">${p.block.map(b => `<div>${pbadge('cannot push', 'warn')} ${esc(b)}</div>`).join('')}${p.warn.map(w => `<div style="color:var(--amber)">⚠ ${esc(w)}</div>`).join('')}${R ? `<div><b>${esc(stepTxt(R.state === 'running' ? R.step : R.state))}</b>${R.msg ? ' – ' + esc(R.msg) : ''}</div>` : ''}</td>
         <td style="white-space:nowrap">${can && !running ? `<button class="btn sm" data-pone="${S.id}">Push…</button> <button class="btn sm ghost" data-pdry="${S.id}">Dry run</button>` : ''} <button class="btn sm ghost" data-pcmd="${S.id}">Commands</button></td></tr>
         ${st.open[S.id] ? `<tr><td></td><td colspan="7"><pre class="cli" style="max-height:none;white-space:pre-wrap">${pushScriptHtml(pushScript(p, +st.rollback, st.saveAfter))}</pre></td></tr>` : ''}`; }).join('') || '<tr><td colspan="8" class="muted">No collected switches in this site.</td></tr>'}
@@ -264,7 +286,7 @@ function pushReview(plans, vlans, dry, pg) {
     <p style="margin-top:0">VLAN${vlans.length > 1 ? 's' : ''}: <b>${vlans.map(v => v.id + (v.name ? ' ' + esc(v.name) : '')).join(', ')}</b>${dry ? '' : ` · rollback ${rb ? rb + ' min' : '<b style="color:var(--red)">off</b>'} · save after success: ${st.saveAfter ? 'yes' : 'no'}`}. Order: ${plans.map(p => esc(p.S.hostname)).join(' → ')}${n > 1 ? ' (stops at the first problem)' : ''}.</p>
     ${plans.map(p => `<h4 style="margin:12px 0 4px">${esc(p.S.hostname)} <span class="mono muted">${esc(p.S.ip)}</span> <span class="muted">${esc(p.os === 'nxos' ? 'NX-OS' : VENDORS[p.S.vendor])}</span></h4>
       ${p.warn.map(w => `<div style="color:var(--amber)">⚠ ${esc(w)}</div>`).join('')}
-      <pre class="cli" style="max-height:none;white-space:pre-wrap">${pushScriptHtml(dry ? ['! Pre-check (read only): ' + PUSH_PRE[p.S.vendor].join(', '), '! Dry run: the commands below are only shown – nothing is saved, armed or changed', ...p.cmds] : pushScript(p, rb, st.saveAfter))}</pre>`).join('')}
+      <pre class="cli" style="max-height:none;white-space:pre-wrap">${pushScriptHtml(dry ? ['! Pre-check (read only): ' + PUSH_PRE[p.S.vendor].join(', '), '! Dry run: the commands below are only shown – nothing is saved, armed or changed', '! Ports, now → after (existing VLANs stay):', ...p.ports.map(x => `!     ${x.ifName}: ${x.now || '?'}  →  tagged ${x.after}`), ...p.cmds] : pushScript(p, rb, st.saveAfter))}</pre>`).join('')}
     ${dry ? '<p class="muted">A dry run logs in, reads the switches and checks the plan against what it finds. Nothing is saved or changed.</p>' : `
     <label class="chk" style="margin-top:10px"><input type="checkbox" id="rvRead"> I have read the commands for all ${n} switch${n > 1 ? 'es' : ''}</label>
     <div style="margin-top:8px">Type <b>${n}</b> (the number of switches) to approve: <input type="text" id="rvN" style="width:60px"></div>`}`,
