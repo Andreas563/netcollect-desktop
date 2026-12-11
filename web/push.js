@@ -10,12 +10,28 @@ const PUSH_PRE = {
   arubacx: ['show running-config', 'show startup-config', 'show vlan', 'show lldp neighbor-info', 'show spanning-tree'],
   aruba: ['show running-config', 'show config', 'show vlans', 'show lldp info remote-device', 'show spanning-tree'],
 };
-const PUSH_STEPS = {   // what the program sends besides the approved commands (shown in the review)
-  ios: { save: 'write memory', arm: m => `reload in ${m}   (answers [confirm]; checked with 'show reload')`, ok: 'reload cancel   (checked with \'show reload\')', revert: m => `not confirmed: the switch reloads after ${m} min with the config saved before the change` },
-  nxos: { save: 'copy running-config startup-config', arm: () => 'checkpoint netcollect-<id>   (NX-OS has no timed rollback)', ok: '(nothing to cancel)', revert: () => 'a failed check rolls back to the checkpoint while still connected; a lost connection needs manual action (console / out-of-band)' },
-  arubacx: { save: 'write memory', arm: m => `checkpoint auto ${m}`, ok: 'checkpoint auto confirm', revert: m => `not confirmed: the switch restores the checkpoint after ${m} min` },
-  aruba: { save: 'write memory', arm: m => `reload after ${m}   (answers y)`, ok: 'no reload', revert: m => `not confirmed: the switch reloads after ${m} min with the config saved before the change` },
+const PUSH_STEPS = {   // what the program sends besides the approved commands (shown in the review and under "Commands")
+  ios: { save: 'write memory', arm: m => [`reload in ${m}`, "!   (answers [confirm]; checked with 'show reload')"], ok: ['reload cancel', "!   (checked with 'show reload' – the reload must be gone)"], revert: m => `the reload is NOT cancelled – the switch reloads after ${m} min with the config saved before the change` },
+  nxos: { save: 'copy running-config startup-config', arm: () => ['checkpoint netcollect-<id>', '!   (NX-OS has no timed rollback)'], ok: ['!   (nothing to cancel on NX-OS)'], revert: () => 'rollback running-config checkpoint netcollect-<id> while still connected; a lost connection needs manual action (console / out-of-band)' },
+  arubacx: { save: 'write memory', arm: m => [`checkpoint auto ${m}`], ok: ['checkpoint auto confirm'], revert: m => `the checkpoint is NOT confirmed – the switch restores it after ${m} min` },
+  aruba: { save: 'write memory', arm: m => [`reload after ${m}`, '!   (answers y)'], ok: ['no reload'], revert: m => `the reload is NOT cancelled – the switch reloads after ${m} min with the config saved before the change` },
 };
+/** every line the program sends to one switch, in order. Lines starting with '!' explain; they are not sent. */
+function pushScript(p, rb, saveAfter) {
+  const x = PUSH_STEPS[p.os], L = [];
+  L.push(`! 1 · Pre-check (read only): ${PUSH_PRE[p.S.vendor].join(', ')}`, '!     compare with this plan – stop if anything differs');
+  L.push('! 2 · Save the current configuration', x.save);
+  if (rb) L.push(`! 3 · Arm the automatic rollback (${rb} min)`, ...x.arm(rb));
+  else L.push('! 3 · Automatic rollback: OFF');
+  L.push('! 4 · The change', ...p.cmds);
+  L.push('! 5 · Validate: log in again, check the new VLAN, that every port kept its old VLANs, LLDP neighbours + STP root');
+  L.push(rb ? '! 6 · Only if every check passes – cancel the automatic rollback' + (saveAfter ? ' and save' : '') : '! 6 · Only if every check passes' + (saveAfter ? ' – save' : ''));
+  if (rb) L.push(...x.ok);
+  if (saveAfter) L.push(x.save); else if (!rb) L.push('!   (nothing – saving after success is off)');
+  L.push(rb ? `! If a check fails or the connection is lost: ${x.revert(rb)}` : '! If a check fails: the run stops; nothing is undone automatically');
+  return L;
+}
+const pushScriptHtml = L => L.map(l => l.startsWith('!') ? `<span style="color:var(--muted)">${esc(l)}</span>` : esc(l)).join('\n');
 const pushOs = S => S.vendor === 'cisco' ? (/nx-?os|nexus|^n\dk|^n[3579]\d{3}/i.test([S.data?.version, S.model, S.data?.model].join(' ')) ? 'nxos' : 'ios') : S.vendor;
 function vlanSpecHas(spec, v) {
   if (!spec) return false;
@@ -177,7 +193,11 @@ function renderPush(pg) {
       </div>
     </div>
     <h3 class="tch">3 · Switches <span class="muted" style="font-weight:400">(in push order: edge first)</span></h3>
-    <div class="row" style="margin-bottom:8px;gap:6px">${!running ? `<button class="btn sm" id="pAll">Select all that can be pushed</button><button class="btn sm ghost" id="pNone">None</button>` : ''}
+    <div class="row" style="margin-bottom:8px;gap:8px;flex-wrap:wrap;align-items:center">
+      ${running ? `<button class="btn danger" id="pStop">Stop after the current switch</button>` : `<button class="btn" id="pDry" ${selPlans.length ? '' : 'disabled'}>Dry run selected (${selPlans.length})</button><button class="btn primary" id="pGo" ${selPlans.length ? '' : 'disabled'}>Review and push selected (${selPlans.length})…</button>`}
+      <button class="btn ghost" id="pLogs">Change logs</button>
+      <span style="flex:1"></span>
+      ${!running ? `<button class="btn sm" id="pAll">Select all that can be pushed</button><button class="btn sm ghost" id="pNone">None</button>` : ''}
       <span class="muted">${selPlans.length} selected</span></div>
     <div class="tbl-wrap" style="max-height:none"><table class="t"><thead><tr><th></th><th>#</th><th>Switch</th><th>Type</th><th>Ports that get the VLAN(s)</th><th>Not changed</th><th>Status</th><th></th></tr></thead><tbody>
     ${plans.map((p, i) => { const S = p.S, R = rs(S.id), can = !p.block.length && !errs.length && vlans.length;
@@ -188,19 +208,26 @@ function renderPush(pg) {
         <td style="font-size:12px">${p.skipped.map(x => `<div>${x.reason === 'unticked by you' ? `<label style="cursor:pointer"><input type="checkbox" data-pport="${S.id}|${x.key}" ${running ? 'disabled' : ''} style="vertical-align:middle;width:auto;margin:0 4px 0 0"> ` : ''}<span class="mono">${esc(x.ifName)}</span> → ${esc(x.nb || '')}: <span class="muted">${esc(x.reason)}</span>${x.reason === 'unticked by you' ? '</label>' : ''}</div>`).join('') || '<span class="muted">–</span>'}</td>
         <td style="font-size:12px">${p.block.map(b => `<div>${pbadge('cannot push', 'warn')} ${esc(b)}</div>`).join('')}${p.warn.map(w => `<div style="color:var(--amber)">⚠ ${esc(w)}</div>`).join('')}${R ? `<div><b>${esc(stepTxt(R.state === 'running' ? R.step : R.state))}</b>${R.msg ? ' – ' + esc(R.msg) : ''}</div>` : ''}</td>
         <td style="white-space:nowrap">${can && !running ? `<button class="btn sm" data-pone="${S.id}">Push…</button> <button class="btn sm ghost" data-pdry="${S.id}">Dry run</button>` : ''} <button class="btn sm ghost" data-pcmd="${S.id}">Commands</button></td></tr>
-        ${st.open[S.id] ? `<tr><td></td><td colspan="7"><pre class="cli" style="max-height:none">${esc(p.cmds.join('\n'))}</pre></td></tr>` : ''}`; }).join('') || '<tr><td colspan="8" class="muted">No collected switches in this site.</td></tr>'}
+        ${st.open[S.id] ? `<tr><td></td><td colspan="7"><pre class="cli" style="max-height:none;white-space:pre-wrap">${pushScriptHtml(pushScript(p, +st.rollback, st.saveAfter))}</pre></td></tr>` : ''}`; }).join('') || '<tr><td colspan="8" class="muted">No collected switches in this site.</td></tr>'}
     </tbody></table></div>
-    <div class="row" style="margin:12px 0;gap:8px">
-      ${running ? `<button class="btn danger" id="pStop">Stop after the current switch</button>` : `<button class="btn" id="pDry" ${selPlans.length ? '' : 'disabled'}>Dry run selected (${selPlans.length})</button><button class="btn primary" id="pGo" ${selPlans.length ? '' : 'disabled'}>Review and push selected (${selPlans.length})…</button>`}
-      <button class="btn ghost" id="pLogs">Change logs</button></div>
     ${st.run ? `<h3 class="tch">Run log ${st.run.dry ? '(dry run)' : ''}</h3><pre class="cli" id="pLog" style="max-height:420px">${esc(st.run.log.join('\n'))}</pre>
       ${st.run.state !== 'running' && st.run.changed?.length ? `<button class="btn" id="pRecollect">Collect the changed switch(es) again</button>` : ''}` : ''}`;
 
   const re = () => renderPush(pg);
-  $$('[data-pv]', pg).forEach(i => i.onchange = () => { st.vlans[+i.dataset.pv].id = i.value.trim(); re(); });
-  $$('[data-pn]', pg).forEach(i => i.onchange = () => { st.vlans[+i.dataset.pn].name = i.value.trim(); re(); });
+  // VLAN fields: store on every keystroke, redraw after the focus has moved, then put the focus back (Tab / Shift+Tab / click)
+  const reKeep = () => setTimeout(() => {
+    const a = document.activeElement, inPg = a && pg.contains(a);
+    const key = inPg ? ['pv', 'pn', 'pdel'].find(k => a.dataset && a.dataset[k] != null) : null;
+    const sel = key ? `[data-${key}="${a.dataset[key]}"]` : inPg && a.id ? '#' + a.id : null;
+    const pos = inPg && a.type === 'text' ? [a.selectionStart, a.selectionEnd] : null;
+    re();
+    const n = sel && $(sel, pg);
+    if (n) { n.focus(); if (pos) try { n.setSelectionRange(pos[0], pos[1]); } catch (e) {} }
+  }, 0);
+  $$('[data-pv]', pg).forEach(i => { i.oninput = () => { st.vlans[+i.dataset.pv].id = i.value.trim(); }; i.onchange = reKeep; });
+  $$('[data-pn]', pg).forEach(i => { i.oninput = () => { st.vlans[+i.dataset.pn].name = i.value.trim(); }; i.onchange = reKeep; });
   $$('[data-pdel]', pg).forEach(b => b.onclick = () => { st.vlans.splice(+b.dataset.pdel, 1); re(); });
-  if ($('#pAdd', pg)) $('#pAdd', pg).onclick = () => { st.vlans.push({ id: '', name: '' }); re(); };
+  if ($('#pAdd', pg)) $('#pAdd', pg).onclick = () => { st.vlans.push({ id: '', name: '' }); re(); const f = $(`[data-pv="${st.vlans.length - 1}"]`, pg); if (f) f.focus(); };
   if ($('#pAps', pg)) $('#pAps', pg).onchange = e => { st.aps = e.target.checked; re(); };
   if ($('#pRb', pg)) $('#pRb', pg).onchange = e => { st.rollback = +e.target.value; };
   if ($('#pSave', pg)) $('#pSave', pg).onchange = e => { st.saveAfter = e.target.checked; };
@@ -232,14 +259,12 @@ function pushReview(plans, vlans, dry, pg) {
   const n = plans.length, rb = +st.rollback;
   const login = { username: site().loginUser ?? (defaultCred(site())?.user || ''), password: CRED.pw, enable: CRED.enable, loginKey: siteLoginKey(site()), legacy: appSettings().legacy };
   const hasLogin = CRED.pw || defaultCred()?.hasPassword || plans.every(p => credFor(p.S.ip)?.hasPassword);
-  const steps = p => { const x = PUSH_STEPS[p.os]; return `! before: read the switch (${PUSH_PRE[p.S.vendor].join(', ')}) and compare with this plan\n! save:   ${x.save}\n${rb ? `! arm:    ${x.arm(rb)}\n` : ''}`; };
-  const after = p => { const x = PUSH_STEPS[p.os]; return `! after:  log in again, read the switch, check VLAN + ports + LLDP neighbours + STP root\n! then:   ${rb ? x.ok + (st.saveAfter ? '\n!         ' + x.save : '') : st.saveAfter ? x.save : '(nothing)'}\n${rb ? `! if a check fails: ${x.revert(rb)}` : ''}`; };
   modal({ title: dry ? `Dry run – ${n} switch${n > 1 ? 'es' : ''} (reads only, changes nothing)` : `Review the change – ${n} switch${n > 1 ? 'es' : ''}`, width: 980, body: `
     ${!hasLogin ? '<p style="color:var(--red)">Enter the username and password on the Collect page first (or save a login per switch).</p>' : ''}
     <p style="margin-top:0">VLAN${vlans.length > 1 ? 's' : ''}: <b>${vlans.map(v => v.id + (v.name ? ' ' + esc(v.name) : '')).join(', ')}</b>${dry ? '' : ` · rollback ${rb ? rb + ' min' : '<b style="color:var(--red)">off</b>'} · save after success: ${st.saveAfter ? 'yes' : 'no'}`}. Order: ${plans.map(p => esc(p.S.hostname)).join(' → ')}${n > 1 ? ' (stops at the first problem)' : ''}.</p>
     ${plans.map(p => `<h4 style="margin:12px 0 4px">${esc(p.S.hostname)} <span class="mono muted">${esc(p.S.ip)}</span> <span class="muted">${esc(p.os === 'nxos' ? 'NX-OS' : VENDORS[p.S.vendor])}</span></h4>
       ${p.warn.map(w => `<div style="color:var(--amber)">⚠ ${esc(w)}</div>`).join('')}
-      <pre class="cli" style="max-height:none;white-space:pre-wrap">${dry ? '' : `<span style="color:var(--muted)">${esc(steps(p))}</span>`}${esc(p.cmds.join('\n'))}${dry ? '' : `\n<span style="color:var(--muted)">${esc(after(p))}</span>`}</pre>`).join('')}
+      <pre class="cli" style="max-height:none;white-space:pre-wrap">${pushScriptHtml(dry ? ['! Pre-check (read only): ' + PUSH_PRE[p.S.vendor].join(', '), '! Dry run: the commands below are only shown – nothing is saved, armed or changed', ...p.cmds] : pushScript(p, rb, st.saveAfter))}</pre>`).join('')}
     ${dry ? '<p class="muted">A dry run logs in, reads the switches and checks the plan against what it finds. Nothing is saved or changed.</p>' : `
     <label class="chk" style="margin-top:10px"><input type="checkbox" id="rvRead"> I have read the commands for all ${n} switch${n > 1 ? 'es' : ''}</label>
     <div style="margin-top:8px">Type <b>${n}</b> (the number of switches) to approve: <input type="text" id="rvN" style="width:60px"></div>`}`,
@@ -361,6 +386,17 @@ async function pushOne(id, plan, vlans, opts, dry, rb) {
 }
 
 /** before / after the change. Every problem blocks the confirmation. */
+/** every VLAN a port carries (tagged, allowed, untagged, access, native) – {all, set} */
+function pushCarried(c) {
+  const r = { all: false, set: new Set() }; if (!c) return r;
+  const txt = [...(c.tagged || []), ...(c.untagged || []), c.allowed, c.access, c.native].filter(Boolean).join(',');
+  for (const t of txt.split(/[,\s]+/)) {
+    if (/^all$/i.test(t)) r.all = true;
+    const m = t.match(/^(\d+)(?:-(\d+))?$/); if (m) for (let v = +m[1]; v <= +(m[2] || m[1]) && v <= 4094; v++) r.set.add(v);
+  }
+  return r;
+}
+const pushCompact = l => l.length > 12 ? l.slice(0, 12).join(',') + ` … (${l.length})` : l.join(',');
 function pushVerify(plan, before, after, vlans) {
   const out = [];
   const defs = after.vlanDefs || {};
@@ -371,6 +407,15 @@ function pushVerify(plan, before, after, vlans) {
       const ok = c && (plan.vendor === 'aruba' ? (c.tagged || []).map(String).includes(String(v)) : (!c.allowed || vlanSpecHas(c.allowed, v)));
       if (!ok) out.push({ t: `${p.ifName} does not carry VLAN ${v}` });
     }
+  }
+  // no VLAN that any port carried before may be gone (the change only ever adds)
+  for (const [k, b] of Object.entries(before.ports || {})) {
+    const B = pushCarried(b); if (!B.all && !B.set.size) continue;
+    const A = pushCarried(after.ports?.[k]);
+    if (!after.ports?.[k]) { out.push({ t: `${b.name || k} is missing after the change (it carried VLAN ${B.all ? 'all' : [...B.set].join(',')})` }); continue; }
+    if (A.all) continue;
+    const lost = B.all ? ['all'] : [...B.set].filter(v => !A.set.has(v));
+    if (lost.length) out.push({ t: `${b.name || k} no longer carries VLAN ${pushCompact(lost)} – existing VLANs must stay` });
   }
   // the same LLDP neighbours on the same ports
   const key = n => Parser.normPort(n.local) + '|' + String(n.sysName || n.chassis || '').toLowerCase();
