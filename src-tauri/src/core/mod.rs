@@ -5,13 +5,15 @@
 //! protocol, so no TCP port is opened at all.
 //!
 //! * READ-ONLY: every line sent to a switch passes [`guard::check`]. Only fixed show/get commands,
-//!   paging-off for the session and `enable` are allowed.
+//!   paging-off for the session and `enable` are allowed. The one exception is an approved VLAN push
+//!   ([`change`]): its own, narrower allowlist, a plan the user approved, and fixed save / rollback steps.
 //! * Logs in to switches with the OpenSSH client (ssh.exe on Windows) inside a pseudo console (ConPTY),
 //!   exactly like a person typing in a terminal; optional telnet fallback per site.
 //! * Saved logins, running-configs and collect output are sealed in a local vault
 //!   (AES-256-CBC + HMAC-SHA-512, key wrapped by Windows DPAPI or a passphrase). All data stays on this PC.
 
 pub mod api;
+pub mod change;
 pub mod cleanup;
 pub mod collector;
 pub mod conpty;

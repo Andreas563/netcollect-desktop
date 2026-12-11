@@ -30,6 +30,7 @@ NETCOLLECT 3.x (the C# + Edge version in the `netcollect` repository) is kept as
   - **scan** (`scanner.rs`): up to 254 addresses at once – ping, SSH (and telnet), banner, reverse DNS, ARP MAC vendor, SNMP v2c sysName/sysDescr.
   - **vault** (`vault.rs`, `creds.rs`, `dpapi.rs`): AES-256-CBC + HMAC-SHA-512, the key wrapped by Windows DPAPI or by a passphrase (PBKDF2-HMAC-SHA-512). Same file format as 3.x.
   - ping monitor, scheduler, clean-up and SSH console launch (SecureCRT or OpenSSH with askpass) work as in 3.x.
+  - **Push VLANs** (`change.rs`, `web/push.js`) – the only feature that changes switches. The page plans the change (new VLANs on the uplink / downlink ports from LLDP, optionally AP ports; port-channels on the channel; only ports that already are trunks; never a replaced allowed list), shows every command, and needs the number of switches typed to approve. The program then refuses anything outside a narrow allowlist (`guard::check_change`) and runs each switch, edge first, through fixed steps: connect (the hostname must match) → read and compare with the plan → save → arm the rollback (IOS `reload in`, ProVision `reload after`, AOS-CX `checkpoint auto`, NX-OS checkpoint) → apply → log in again → compare before / after (VLAN, ports, LLDP neighbours, STP root) → cancel the rollback and save. Every line is written to `<data>\changes\<date>_<site>\`.
 - `src-tauri/src/main.rs` – window, tray icon, single instance and the `nc://` protocol.
 
 ## Data

@@ -902,6 +902,28 @@ const Parser = (() => {
   }
 
   // ---------------------------------------------------------------- main
+  // ---------------------------------------------------------------- VLANs defined on the switch (for the VLAN push)
+  // running-config "vlan N" + "name X" (IOS in VTP server/client mode keeps VLANs out of the config - "show vlan brief" adds them)
+  function vlanDefs(cfgLines, showSecs) {
+    const out = {}; let cur = null;
+    const ids = spec => spec.split(',').flatMap(p => { const m = p.match(/^(\d+)-(\d+)$/); if (!m) return /^\d+$/.test(p) ? [+p] : []; const a = []; for (let i = +m[1]; i <= +m[2] && a.length < 4094; i++) a.push(i); return a; });
+    for (const raw of cfgLines || []) {
+      const line = raw.replace(/\s+$/, ''), t = line.trim(); let m;
+      if (/^\S/.test(line)) {
+        cur = null;
+        if ((m = t.match(/^vlan\s+([\d,\-]+)$/i))) { cur = ids(m[1]); for (const v of cur) out[v] ??= ''; }
+        continue;
+      }
+      if (cur && cur.length === 1 && (m = t.match(/^name\s+"?(.*?)"?$/i))) out[cur[0]] = m[1];
+    }
+    for (const sec of showSecs || []) for (const raw of sec.lines) {
+      let m;
+      if ((m = raw.match(/^\s*(\d{1,4})\s+(\S+)\s+(active|act\/\S+|suspended|sus\b|up|down)\b/i)) || (m = raw.match(/^\s*(\d{1,4})\s+(\S.*?)\s+\|/))) {
+        const v = +m[1]; if (v >= 1 && v <= 4094 && !(v in out && out[v])) out[v] = m[2].trim();
+      }
+    }
+    return out;
+  }
   // ---------------------------------------------------------------- running vs saved configuration
   const CFG_NOISE = [/^(building configuration|current configuration|running configuration|startup configuration|using \d+ out of \d+ bytes)/i,
     /^!\s*(last configuration change|nvram config last updated|no configuration change|time:|version |export-password|command:|startup config saved at|running configuration last done at)/i, /^!\s*$/, /^;.*(configuration editor|created on release)/i,
@@ -976,6 +998,8 @@ const Parser = (() => {
       if (startSec) { out.startText = startSec.lines.join('\n'); out.cfgDiff = { ...cfgCompare(runSec.lines, startSec.lines), rules: CFG_RULES }; }
       else if (vendor === 'fortinet') out.cfgDiff = { checked: false, reason: 'FortiSwitch saves every change at once' };
     }
+    if (runSec) out.vlanDefs = vlanDefs(runSec.lines, pick(secs, /^show (vlan brief|vlan|vlans)$/));
+    { const v = pick(secs, /^show vtp status$/).flatMap(s => s.lines).join('\n').match(/VTP Operating Mode\s*:\s*(\w+)/i); if (v) out.vtpMode = v[1].toLowerCase(); }
     if (cfg) { out.ports = cfg.ports; out.model = cfg.model; out.version = cfg.version; out.location = cfg.location; Object.assign(out.region, { region: cfg.stp.region, revision: cfg.stp.revision }); out.stpMode = cfg.stp.mode || ''; out.stpForce = cfg.stp.forceVersion || ''; out.stpCfgOn = cfg.stp.enabledCfg ? true : cfg.stp.disabledCfg ? false : null; out.prioCfg = cfg.stp.prioCfg; }
     for (const s of pick(secs, /^(show (version|system)|get system status)/)) {
       const sys = parseSystem(s.lines);
@@ -1053,6 +1077,6 @@ const Parser = (() => {
     return out;
   }
 
-  return { parse, cfgCompare, CFG_RULES, normPort, normMac, shortName, parseDur, isIp, sections };
+  return { parse, vlanDefs, cfgCompare, CFG_RULES, normPort, normMac, shortName, parseDur, isIp, sections };
 })();
 if (typeof module !== 'undefined') module.exports = Parser;

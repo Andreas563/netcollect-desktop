@@ -126,6 +126,14 @@ fn route(method: &str, path: &str, q: &HashMap<String, String>, body: &[u8]) -> 
         }
         "/api/scan" => scan(&b),
         "/api/collect" => collect(&b),
+        // the only endpoints that change a switch - see change.rs
+        "/api/change/approve" => {
+            if app().ssh_path.is_none() { return Err("OpenSSH client (ssh) not found".into()); }
+            let l = login_from(&b)?;
+            ok(crate::change::approve(&b, l)?)
+        }
+        "/api/change/step" => ok(crate::change::step(&b)?),
+        "/api/change/finish" => { crate::change::finish(&util::s(&b, "id")); ok(json!({ "ok": true })) }
         "/api/job" => {
             let Some(job) = jobs::get(q.get("id").map(String::as_str).unwrap_or("")) else { return Ok(Response::json(&json!({ "error": "unknown job" }), 404)) };
             let since = q.get("since").and_then(|x| x.parse().ok()).unwrap_or(0);
@@ -140,7 +148,7 @@ fn route(method: &str, path: &str, q: &HashMap<String, String>, body: &[u8]) -> 
         "/api/run/load" => ok(load_run(&util::s(&b, "path"))?),
         "/api/open" => {
             let d = &app().data_dir;
-            let mut dir = match util::s(&b, "what").as_str() { "collected" => d.join("collected"), "scans" => d.join("scans"), "logs" => d.join("logs"), _ => d.clone() };
+            let mut dir = match util::s(&b, "what").as_str() { "collected" => d.join("collected"), "scans" => d.join("scans"), "logs" => d.join("logs"), "changes" => { let c = d.join("changes"); let _ = std::fs::create_dir_all(&c); c } _ => d.clone() };
             let sub = util::s(&b, "path");
             if !sub.is_empty() {
                 if let Some(r) = rel_path(&sub) { let full = d.join("collected").join(r); if full.is_dir() { dir = full; } }

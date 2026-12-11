@@ -16,7 +16,7 @@ use crate::session::PtySession;
 use crate::util::{self, Obj};
 use crate::{app, creds, guard, log, vault, vt};
 
-enum CErr {
+pub(crate) enum CErr {
     Failed(String),
     Legacy(String),
     Cancelled,
@@ -26,6 +26,7 @@ impl From<String> for CErr {
     fn from(e: String) -> Self { CErr::Other(e) }
 }
 type R<T> = Result<T, CErr>;
+pub(crate) fn cerr(e: CErr) -> String { match e { CErr::Failed(m) | CErr::Legacy(m) | CErr::Other(m) => m, CErr::Cancelled => "cancelled".into() } }
 
 fn rx(p: &str) -> Regex { Regex::new(p).unwrap() }
 macro_rules! re { ($p:expr) => {{ static R: Lazy<Regex> = Lazy::new(|| rx($p)); &*R }}; }
@@ -52,28 +53,28 @@ pub fn legacy_args() -> Vec<String> {
     v
 }
 
-struct Collector {
-    job: Arc<Job>,
-    item: Arc<Mutex<Obj>>,
-    ip: String,
-    user: String,
-    pw: String,
-    enable_pw: String,
-    run_dir: PathBuf,
-    known_hosts: String,
-    vendor: String,
-    prompt: String,
-    legacy: bool,
-    telnet: bool,
-    telnet_fallback: bool,
-    user_prompts: u32,
-    gated: Option<Arc<Gate>>,
-    s: Option<Box<dyn CliSession>>,
+pub(crate) struct Collector {
+    pub(crate) job: Arc<Job>,
+    pub(crate) item: Arc<Mutex<Obj>>,
+    pub(crate) ip: String,
+    pub(crate) user: String,
+    pub(crate) pw: String,
+    pub(crate) enable_pw: String,
+    pub(crate) run_dir: PathBuf,
+    pub(crate) known_hosts: String,
+    pub(crate) vendor: String,
+    pub(crate) prompt: String,
+    pub(crate) legacy: bool,
+    pub(crate) telnet: bool,
+    pub(crate) telnet_fallback: bool,
+    pub(crate) user_prompts: u32,
+    pub(crate) gated: Option<Arc<Gate>>,
+    pub(crate) s: Option<Box<dyn CliSession>>,
 }
 
 fn trunc(s: &str, n: usize) -> String { util::trunc(s, n) }
 
-fn is_prompt(line: &str) -> bool {
+pub(crate) fn is_prompt(line: &str) -> bool {
     let l = line.trim();
     l.chars().count() > 1 && l.chars().count() < 100 && re!(r"^[A-Za-z0-9_.\-()/:@ ]+[#>]$").is_match(l) && !l.starts_with('#')
 }
@@ -92,11 +93,11 @@ fn ssh_unreachable(m: &str) -> bool {
 }
 
 impl Collector {
-    fn s(&mut self) -> &mut Box<dyn CliSession> { self.s.as_mut().expect("session") }
+    pub(crate) fn s(&mut self) -> &mut Box<dyn CliSession> { self.s.as_mut().expect("session") }
     fn status(&self, st: &str, msg: &str) { self.job.set(&self.item, st, msg); }
     fn check_cancel(&self) -> R<()> { if self.job.cancelled() { Err(CErr::Cancelled) } else { Ok(()) } }
 
-    fn ssh_args(&self, batch: bool) -> Vec<String> {
+    pub(crate) fn ssh_args(&self, batch: bool) -> Vec<String> {
         let mut a: Vec<String> = vec![
             "-F", "none", // ignore system/user ssh_config so nothing removes the legacy algorithms
             "-o", "StrictHostKeyChecking=accept-new",
@@ -299,14 +300,38 @@ impl Collector {
         Ok(())
     }
 
-    fn scrub(&self, t: &str) -> String {
+    /// For an approved change (change.rs): SSH only (never telnet), log in, enable, paging off. Legacy algorithms are tried once if needed.
+    pub(crate) fn open_ssh(&mut self) -> Result<(), String> {
+        for attempt in 0..2 {
+            let ssh = app().ssh_path.clone().ok_or("OpenSSH client (ssh) not found")?;
+            let args = self.ssh_args(false);
+            log::info(&format!("{}: change session: \"{}\" {}", self.ip, ssh.display(), args.join(" ")));
+            #[cfg(windows)]
+            let sess: Box<dyn CliSession> = Box::new(crate::conpty::ConPty::new(&ssh, &args, 1000, 60)?);
+            #[cfg(not(windows))]
+            let sess: Box<dyn CliSession> = Box::new(PtySession::new(&ssh, &args, &[], 1000, 60)?);
+            self.s = Some(sess);
+            match self.login() {
+                Ok(()) => break,
+                Err(CErr::Legacy(m)) if attempt == 0 && !self.legacy => { self.s = None; self.legacy = true; self.job.add_log(&format!("{}: {m} - retrying with legacy SSH algorithms", self.ip)); }
+                Err(CErr::Legacy(m)) | Err(CErr::Failed(m)) | Err(CErr::Other(m)) => { self.s = None; return Err(m); }
+                Err(CErr::Cancelled) => { self.s = None; return Err("cancelled".into()); }
+            }
+        }
+        if self.prompt.trim_end().ends_with('>') { self.enable().map_err(cerr)?; }
+        if !self.prompt.trim_end().ends_with('#') { return Err(format!("not in privileged mode (prompt '{}') - an enable password is needed", self.prompt.trim())); }
+        for c in guard::paging(&self.vendor) { self.run_cmd(c, 20000).map_err(cerr)?; }
+        Ok(())
+    }
+
+    pub(crate) fn scrub(&self, t: &str) -> String {
         let mut t = t.to_string();
         if self.pw.chars().count() >= 3 { t = t.replace(&self.pw, "********"); }
         if self.enable_pw.chars().count() >= 3 { t = t.replace(&self.enable_pw, "********"); }
         t
     }
 
-    fn login(&mut self) -> R<()> {
+    pub(crate) fn login(&mut self) -> R<()> {
         let total = Instant::now();
         let mut quiet = Instant::now();
         let (mut handled, mut last_len, mut secrets, mut pokes) = (0usize, 0usize, 0, 0);
@@ -437,7 +462,7 @@ impl Collector {
         if lines.is_empty() { "no message".into() } else { trunc(&lines[lines.len().saturating_sub(2)..].join(" / "), 220) }
     }
 
-    fn enable(&mut self) -> R<()> {
+    pub(crate) fn enable(&mut self) -> R<()> {
         self.status("enable", "");
         let start = self.s().len();
         self.s().send_command("enable")?;
@@ -477,7 +502,7 @@ impl Collector {
         Ok("cisco".into())
     }
 
-    fn run_cmd(&mut self, cmd: &str, timeout_ms: u128) -> R<String> {
+    pub(crate) fn run_cmd(&mut self, cmd: &str, timeout_ms: u128) -> R<String> {
         self.check_cancel()?;
         let start = self.s().len();
         self.s().send_command(cmd).map_err(CErr::Failed)?; // read-only guard is enforced inside
@@ -553,11 +578,10 @@ pub fn run_job(job: &Arc<Job>, hosts: Vec<Arc<Mutex<Obj>>>, l: &Login) -> Result
     Ok(())
 }
 
-fn collect_one(job: &Arc<Job>, h: &Arc<Mutex<Obj>>, l: &Login, run_dir: &Path) {
-    // per-switch login > login typed for this run > saved default login of the site
-    let ip = util::s(&h.lock().unwrap(), "ip");
+/// per-switch login > login typed for this run > saved default login of the site
+pub(crate) fn resolve_login(ip: &str, l: &Login) -> (String, String, String) {
     let (mut u, mut p, mut e) = (l.user.clone(), l.pw.clone(), l.enable.clone());
-    match creds::get(&ip) {
+    match creds::get(ip) {
         Some((hu, hp, he)) if !hp.is_empty() => { u = hu; p = hp; e = he; }
         _ => {
             if p.is_empty() {
@@ -565,6 +589,12 @@ fn collect_one(job: &Arc<Job>, h: &Arc<Mutex<Obj>>, l: &Login, run_dir: &Path) {
             }
         }
     }
+    (u, p, e)
+}
+
+fn collect_one(job: &Arc<Job>, h: &Arc<Mutex<Obj>>, l: &Login, run_dir: &Path) {
+    let ip = util::s(&h.lock().unwrap(), "ip");
+    let (u, p, e) = resolve_login(&ip, l);
     if u.is_empty() || p.is_empty() {
         job.set(h, "failed", "no login - enter one on the Collect tab or set a login for this switch");
         job.inc_done();

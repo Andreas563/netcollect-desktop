@@ -1,0 +1,445 @@
+//! Approved configuration changes: pushing new VLANs.
+//!
+//! Everything else in NETCOLLECT is read-only. This module is the only place that sends configuration, and it
+//! only does so for a plan the user approved on the Push page:
+//!
+//! * The plan (every command for every switch) is checked line by line against [`guard::check_change`] when it
+//!   is approved and again before each line is sent. Only "create VLAN / name / interface / add to trunk" exist.
+//! * Save, rollback and confirm commands are generated here, never taken from the page.
+//! * The steps per switch run in a fixed order, which is enforced here:
+//!   connect -> (page checks the fresh output) precheck-ok -> save -> arm rollback -> apply -> reconnect ->
+//!   (page compares before/after) verified -> confirm (cancel the rollback, save).
+//!   A switch that is not confirmed rolls itself back when the timer runs out (IOS / ProVision reload to the
+//!   startup-config saved before the change, AOS-CX restores its checkpoint).
+//! * The hostname in the CLI prompt must be the one in the plan - an IP that now belongs to another switch is refused.
+//! * Every configuration line and the switch's answer are written to an audit log in <data>/changes/.
+
+use once_cell::sync::Lazy;
+use regex::Regex;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::collector::{self, cerr, Collector, Login};
+use crate::util::{self, Obj};
+use crate::{app, guard, jobs, log, vt};
+
+pub const MIN_ROLLBACK: u32 = 3;
+pub const MAX_ROLLBACK: u32 = 30;
+
+#[derive(Default, Clone)]
+#[allow(dead_code)]
+struct Sw {
+    id: String,
+    ip: String,
+    hostname: String,
+    vendor: String,
+    commands: Vec<String>,
+    os: String,
+    connected: bool,
+    prechecked: bool,
+    saved: bool,
+    armed: bool,
+    arm_until: String,
+    checkpoint: String,
+    applied: bool,
+    reconnected: bool,
+    verified: bool,
+    done: bool,
+}
+
+#[allow(dead_code)]
+struct Plan {
+    id: String,
+    site: String,
+    dir: PathBuf,
+    rollback_min: u32,
+    save_after: bool,
+    dry_run: bool,
+    login: Login,
+    sws: HashMap<String, Sw>,
+    job: Arc<jobs::Job>,
+}
+
+static PLANS: Lazy<Mutex<HashMap<String, Arc<Mutex<Plan>>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+static SESS: Lazy<Mutex<HashMap<String, Arc<Mutex<Collector>>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+fn rx(p: &str) -> Regex { Regex::new(p).unwrap() }
+
+/// errors a switch prints for a configuration line
+static CLI_ERR: Lazy<Regex> = Lazy::new(|| rx(r"(?im)^\s*(%\s*\S.*|.*invalid input.*|.*incomplete command.*|.*ambiguous command.*|error\b.*|.*not allowed.*|.*\bfailed\b.*|.*unrecognized command.*|.*unknown command.*|.*cannot be .*|.*permission denied.*|.*command authorization failed.*|.*not supported.*)$"));
+
+pub fn cli_error(out: &str) -> Option<String> {
+    CLI_ERR.find(out).map(|m| m.as_str().trim().to_string())
+}
+
+fn audit(p: &Plan, host: &str, line: &str) {
+    let f = p.dir.join(format!("{}.log", util::safe_name(host)));
+    if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(&f) {
+        let _ = writeln!(fh, "{}  {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), line.replace('\n', "\n                     "));
+    }
+    p.job.add_log(&format!("{host} \u{203a} {}", line.lines().next().unwrap_or("")));
+}
+
+fn get_plan(id: &str) -> Result<Arc<Mutex<Plan>>, String> {
+    PLANS.lock().unwrap().get(id).cloned().ok_or_else(|| "unknown or expired change plan - review it again".into())
+}
+
+/// The user approved the plan on the Push page (after reading every command and typing the confirmation).
+pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
+    if !crate::vault::unlocked() { return Err("The vault is locked - unlock it with your passphrase first (Settings).".into()); }
+    let sws_in = util::l(b, "switches");
+    if sws_in.is_empty() { return Err("no switches in the plan".into()); }
+    let dry_run = util::b(b, "dryRun");
+    if !dry_run && util::s(b, "confirm").trim() != sws_in.len().to_string() {
+        return Err(format!("type {} to confirm the change", sws_in.len()));
+    }
+    let rollback_min = util::i(b, "rollbackMin", 10).max(0) as u32;
+    if rollback_min != 0 && !(MIN_ROLLBACK..=MAX_ROLLBACK).contains(&rollback_min) { return Err(format!("rollback timer must be {MIN_ROLLBACK}-{MAX_ROLLBACK} minutes or off")); }
+    let mut sws = HashMap::new();
+    for s in &sws_in {
+        let (id, ip, hostname, vendor) = (util::s(s, "id"), util::s(s, "ip").trim().to_string(), util::s(s, "hostname").trim().to_string(), util::s(s, "vendor"));
+        if id.is_empty() || hostname.is_empty() { return Err("switch without id or hostname".into()); }
+        if !util::is_ipv4(&ip) && !util::is_host(&ip) { return Err(format!("{hostname}: invalid IP '{ip}'")); }
+        if !["cisco", "arubacx", "aruba"].contains(&vendor.as_str()) { return Err(format!("{hostname}: VLAN push is not supported for '{vendor}'")); }
+        let commands: Vec<String> = s.get("commands").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|y| y.trim().to_string())).collect()).unwrap_or_default();
+        if commands.is_empty() { return Err(format!("{hostname}: no commands")); }
+        if commands.len() > 400 { return Err(format!("{hostname}: too many commands")); }
+        for c in &commands { guard::check_change(&vendor, c).map_err(|e| format!("{hostname}: {e}"))?; }
+        sws.insert(id.clone(), Sw { id, ip, hostname, vendor, commands, ..Default::default() });
+    }
+    let id = util::random_hex(6);
+    let site = util::s(b, "siteName");
+    let dir = app().data_dir.join("changes").join(format!("{}_{}{}", chrono::Local::now().format("%Y-%m-%d_%H%M%S"), util::safe_name(&site), if dry_run { "_dry-run" } else { "" }));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let plan_json = json!({
+        "id": id, "site": site, "approved": util::now_s(), "dryRun": dry_run, "rollbackMin": rollback_min, "saveAfter": util::b(b, "saveAfter"),
+        "summary": util::s(b, "summary"), "tool": format!("NETCOLLECT Desktop {}", crate::VERSION),
+        "switches": sws_in.iter().map(|s| json!({ "hostname": util::s(s, "hostname"), "ip": util::s(s, "ip"), "vendor": util::s(s, "vendor"), "commands": s.get("commands") })).collect::<Vec<_>>(),
+    });
+    std::fs::write(dir.join("plan.json"), serde_json::to_string_pretty(&plan_json).unwrap()).map_err(|e| e.to_string())?;
+    let job = jobs::create("change", &util::s(b, "siteId"), &site);
+    let plan = Plan { id: id.clone(), site, dir: dir.clone(), rollback_min, save_after: util::b(b, "saveAfter"), dry_run, login, sws, job };
+    log::info(&format!("change {id} approved{}: {} switch(es), rollback {} min, audit log {}", if dry_run { " (dry run)" } else { "" }, plan.sws.len(), rollback_min, dir.display()));
+    PLANS.lock().unwrap().insert(id.clone(), Arc::new(Mutex::new(plan)));
+    Ok(json!({ "id": id, "dir": dir.display().to_string() }))
+}
+
+fn base_host(prompt: &str) -> String {
+    rx(r"\s*(\([^)]*\))?\s*[#>]\s*$").replace(prompt.trim(), "").trim().to_string()
+}
+
+/// Send one configuration line and wait for any prompt of this switch (exec or config mode).
+/// `answers`: questions the switch may ask for this command and what to answer.
+fn run_cfg(c: &mut Collector, cmd: &str, answers: &[(&Regex, &str)], timeout_ms: u128) -> Result<String, String> {
+    let host = base_host(&c.prompt);
+    let prx = rx(&format!(r"^{}(\([^)]*\))?\s*[#>]$", regex::escape(&host)));
+    let start = c.s().len();
+    let nl = c.s().newline();
+    c.s().write_raw(&format!("{cmd}{nl}"))?;
+    let w = Instant::now();
+    let mut answered: Vec<usize> = vec![];
+    let mut handled = start;
+    loop {
+        std::thread::sleep(Duration::from_millis(40));
+        let fresh = vt::clean(&c.s().text_from(handled));
+        let last = vt::last_line(&fresh);
+        if let Some((i, (_, a))) = answers.iter().enumerate().find(|(i, (r, _))| !answered.contains(i) && r.is_match(&last)) {
+            answered.push(i);
+            c.s().write_raw(a)?;
+            handled = c.s().len();
+            continue;
+        }
+        let all = vt::clean(&c.s().text_from(start));
+        let lines: Vec<&str> = all.split('\n').map(str::trim_end).collect();
+        if let Some(li) = lines.iter().rposition(|l| !l.trim().is_empty()) {
+            if li > 0 && prx.is_match(lines[li].trim()) {
+                c.prompt = lines[li].trim().to_string();
+                return Ok(lines[1..li].join("\n"));
+            }
+        }
+        if c.s().exited() { return Err(format!("connection closed during '{cmd}'")); }
+        if w.elapsed().as_millis() > timeout_ms { return Err(format!("no prompt after '{cmd}' within {} s (last: {})", timeout_ms / 1000, util::trunc(&last, 80))); }
+    }
+}
+
+fn session(key: &str) -> Result<Arc<Mutex<Collector>>, String> {
+    SESS.lock().unwrap().get(key).cloned().ok_or_else(|| "not connected".into())
+}
+
+fn os_of(vendor: &str, show_version: &str) -> String {
+    let v = show_version.to_lowercase();
+    match vendor {
+        "cisco" if v.contains("nx-os") || v.contains("nexus") => "nxos".into(),
+        "cisco" => "ios".into(),
+        x => x.into(),
+    }
+}
+
+fn save_cmd(os: &str) -> &'static str { if os == "nxos" { "copy running-config startup-config" } else { "write memory" } }
+
+/// one step for one switch, in the enforced order
+pub fn step(b: &Obj) -> Result<Value, String> {
+    let plan = get_plan(&util::s(b, "id"))?;
+    let sw_id = util::s(b, "sw");
+    let step = util::s(b, "step");
+    let key = format!("{}|{sw_id}", util::s(b, "id"));
+    let (mut sw, login, rollback_min, save_after, dry_run, job) = {
+        let p = plan.lock().unwrap();
+        let sw = p.sws.get(&sw_id).cloned().ok_or("switch is not in the approved plan")?;
+        (sw, Login { user: p.login.user.clone(), pw: p.login.pw.clone(), enable: p.login.enable.clone(), legacy: p.login.legacy, parallel: 1, site_key: p.login.site_key.clone(), telnet: false }, p.rollback_min, p.save_after, p.dry_run, p.job.clone())
+    };
+    let host = sw.hostname.clone();
+    let aud = |line: &str| { let p = plan.lock().unwrap(); audit(&p, &host, line); };
+    let mutating = ["save", "arm", "apply", "confirm", "revert"].contains(&step.as_str());
+    if mutating && dry_run { return Err("dry run: nothing is changed on the switches".into()); }
+    if sw.done && step != "disconnect" { return Err("this switch is finished".into()); }
+
+    let out: Value = match step.as_str() {
+        "connect" => {
+            SESS.lock().unwrap().remove(&key); // a new connection replaces an old one
+            let (u, p, e) = collector::resolve_login(&sw.ip, &login);
+            if u.is_empty() || p.is_empty() { return Err("no login for this switch".into()); }
+            let item = job.add_item(crate::obj! { "ip" => sw.ip.clone(), "hostname" => host.clone(), "vendor" => sw.vendor.clone(), "status" => "connecting", "msg" => "" });
+            let mut c = Collector {
+                job: job.clone(), item, ip: sw.ip.clone(), user: u, pw: p, enable_pw: e, run_dir: plan.lock().unwrap().dir.clone(),
+                known_hosts: collector::known_hosts_path(), vendor: sw.vendor.clone(), prompt: String::new(), legacy: login.legacy, telnet: false,
+                telnet_fallback: false, user_prompts: 0, gated: None, s: None,
+            };
+            let t = Instant::now();
+            c.open_ssh()?;
+            let prompt_host = base_host(&c.prompt);
+            // the device must be the one that was reviewed: same hostname in the prompt (ProVision may shorten long names)
+            let (a, h) = (prompt_host.to_lowercase(), host.to_lowercase());
+            if !(a == h || (a.len() >= 10 && h.starts_with(&a))) {
+                aud(&format!("REFUSED: {} answers as '{prompt_host}', the plan is for '{host}'", sw.ip));
+                return Err(format!("{} answers as '{prompt_host}', not '{host}' - wrong device, nothing was changed", sw.ip));
+            }
+            let ver = c.run_cmd(if sw.vendor == "aruba" { "show system" } else { "show version" }, 60000).map_err(cerr)?;
+            sw.os = os_of(&sw.vendor, &ver);
+            if sw.applied { sw.reconnected = true; }
+            sw.connected = true;
+            aud(&format!("connected to {} as {} ({}, {} ms){}", sw.ip, c.user, sw.os, t.elapsed().as_millis(), if sw.applied { " - reconnect after the change" } else { "" }));
+            let prompt = c.prompt.clone();
+            SESS.lock().unwrap().insert(key.clone(), Arc::new(Mutex::new(c)));
+            json!({ "prompt": prompt, "os": sw.os, "ms": t.elapsed().as_millis() as u64 })
+        }
+        "show" => {
+            let s = session(&key)?;
+            let mut c = s.lock().unwrap();
+            let mut text = format!("#STPCOLLECT vendor={}\n#STPCOLLECT hostname={host}\n#STPCOLLECT target={}\n#STPCOLLECT collected={}\n\n", sw.vendor, sw.ip, util::now_s());
+            let cmds: Vec<String> = b.get("cmds").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            for cmd in cmds.iter().take(40) {
+                guard::check(cmd)?; // read-only
+                match c.run_cmd(cmd, 150000) {
+                    Ok(o) => text.push_str(&format!("{} {cmd}\n{o}\n", c.prompt.trim_end())),
+                    Err(e) => { let e = cerr(e); text.push_str(&format!("{} {cmd}\n[collector: {e}]\n", c.prompt.trim_end())); if c.s.as_mut().map(|x| x.exited()).unwrap_or(true) { return Err(e); } }
+                }
+            }
+            let text = c.scrub(&text);
+            aud(&format!("read: {}", cmds.join(", ")));
+            json!({ "text": text })
+        }
+        "precheck-ok" => {
+            if !sw.connected || sw.applied { return Err("pre-check out of order".into()); }
+            sw.prechecked = true;
+            aud(&format!("pre-check passed{}", { let n = util::s(b, "note"); if n.is_empty() { String::new() } else { format!(": {n}") } }));
+            json!({ "ok": true })
+        }
+        "save" => {
+            if !sw.prechecked || sw.applied { return Err("save is only done after the pre-check and before the change".into()); }
+            let s = session(&key)?;
+            let mut c = s.lock().unwrap();
+            let cmd = save_cmd(&sw.os);
+            let o = run_cfg(&mut c, cmd, &[], 180000)?;
+            aud(&format!("{cmd}\n{o}"));
+            if let Some(e) = cli_error(&o) { return Err(format!("saving failed: {e}")); }
+            if sw.os == "ios" && !o.contains("[OK]") { return Err(format!("saving was not confirmed by the switch ([OK] missing): {}", util::trunc(o.trim(), 160))); }
+            if sw.os == "nxos" && !o.to_lowercase().contains("copy complete") { return Err(format!("saving was not confirmed by the switch: {}", util::trunc(o.trim(), 160))); }
+            sw.saved = true;
+            json!({ "ok": true, "output": o })
+        }
+        "arm" => {
+            if !sw.saved || sw.applied { return Err("the rollback is armed after saving and before the change".into()); }
+            if rollback_min == 0 { return Err("rollback is off for this change".into()); }
+            let s = session(&key)?;
+            let mut c = s.lock().unwrap();
+            let until = (chrono::Local::now() + chrono::Duration::minutes(rollback_min as i64)).format("%H:%M").to_string();
+            let note: String;
+            match sw.os.as_str() {
+                "ios" => {
+                    let (save_q, confirm_q) = (rx(r"(?i)save\?\s*\[yes/no\]:?\s*$"), rx(r"(?i)\[confirm\]\s*$"));
+                    let o = run_cfg(&mut c, &format!("reload in {rollback_min}"), &[(&save_q, "no\r"), (&confirm_q, "\r")], 30000)?;
+                    aud(&format!("reload in {rollback_min}\n{o}"));
+                    if let Some(e) = cli_error(&o) { return Err(format!("could not schedule the rollback reload: {e}")); }
+                    let chk = run_cfg(&mut c, "show reload", &[], 20000).unwrap_or_else(|e| e);
+                    aud(&format!("show reload\n{chk}"));
+                    if !rx(r"(?i)reload scheduled").is_match(&chk) {
+                        let o = run_cfg(&mut c, "reload cancel", &[], 30000).unwrap_or_else(|e| e);
+                        aud(&format!("reload cancel\n{o}"));
+                        return Err(format!("the rollback reload is not scheduled ('show reload': {}) - cancelled it and stopped before changing anything", util::trunc(chk.trim(), 120)));
+                    }
+                    note = format!("reload scheduled at {until} (back to the saved config unless confirmed)");
+                }
+                "aruba" => {
+                    let (yn, save_q) = (rx(r"(?i)continue.*\[y/n\]\??\s*$|\(y/n\)\??\s*$|\[y/n\]\??\s*$"), rx(r"(?i)save.*\[y/n(/\^c)?\]\??\s*$"));
+                    let o = run_cfg(&mut c, &format!("reload after {rollback_min}"), &[(&save_q, "n\r"), (&yn, "y\r")], 30000)?;
+                    aud(&format!("reload after {rollback_min}\n{o}"));
+                    if let Some(e) = cli_error(&o) {
+                        let x = run_cfg(&mut c, "no reload", &[], 30000).unwrap_or_else(|e| e);
+                        aud(&format!("no reload\n{x}"));
+                        return Err(format!("could not schedule the rollback reload: {e} - stopped before changing anything"));
+                    }
+                    note = format!("reload scheduled at {until} (back to the saved config unless confirmed)");
+                }
+                "arubacx" => {
+                    let o = run_cfg(&mut c, &format!("checkpoint auto {rollback_min}"), &[], 30000)?;
+                    aud(&format!("checkpoint auto {rollback_min}\n{o}"));
+                    if let Some(e) = cli_error(&o) { return Err(format!("could not start the automatic rollback: {e}")); }
+                    note = format!("auto-checkpoint: the switch restores the current config at {until} unless confirmed");
+                }
+                "nxos" => {
+                    let name = format!("netcollect-{}", plan.lock().unwrap().id);
+                    let o = run_cfg(&mut c, &format!("checkpoint {name}"), &[], 120000)?;
+                    aud(&format!("checkpoint {name}\n{o}"));
+                    if let Some(e) = cli_error(&o) { return Err(format!("could not create the checkpoint: {e}")); }
+                    sw.checkpoint = name.clone();
+                    note = format!("NX-OS has no timed rollback: checkpoint '{name}' was created - if the check fails, NETCOLLECT rolls back to it while connected");
+                }
+                x => return Err(format!("no rollback for '{x}'")),
+            }
+            sw.armed = sw.os != "nxos";
+            sw.arm_until = until;
+            json!({ "ok": true, "note": note, "auto": sw.armed })
+        }
+        "disarm" => {
+            if !sw.armed || sw.applied { return Err("nothing to disarm".into()); }
+            let s = session(&key)?;
+            let mut c = s.lock().unwrap();
+            let cmd = match sw.os.as_str() { "ios" => "reload cancel", "aruba" => "no reload", "arubacx" => "checkpoint auto confirm", _ => return Err("nothing to disarm".into()) };
+            let o = run_cfg(&mut c, cmd, &[], 60000)?;
+            aud(&format!("{cmd}   (nothing was changed - the rollback is no longer needed)\n{o}"));
+            if let Some(e) = cli_error(&o) { return Err(format!("could not cancel the rollback ({e}) - run '{cmd}' on the switch before {}", sw.arm_until)); }
+            if sw.os == "ios" {
+                let chk = run_cfg(&mut c, "show reload", &[], 20000)?;
+                if rx(r"(?i)reload scheduled").is_match(&chk) { return Err(format!("the reload is still scheduled - run 'reload cancel' on the switch before {}", sw.arm_until)); }
+            }
+            sw.armed = false;
+            json!({ "ok": true })
+        }
+        "apply" => {
+            if !sw.saved || sw.applied { return Err("apply is only possible once, after saving".into()); }
+            if rollback_min > 0 && !sw.armed && sw.checkpoint.is_empty() { return Err("the rollback is not armed".into()); }
+            let s = session(&key)?;
+            let mut c = s.lock().unwrap();
+            let exec_prompt = c.prompt.clone();
+            let mut log_out = vec![];
+            sw.applied = true; // from here on the switch counts as changed, even if a line fails
+            let mut failed: Option<String> = None;
+            for cmd in &sw.commands {
+                guard::check_change(&sw.vendor, cmd)?;
+                let at = c.prompt.clone();
+                let o = match run_cfg(&mut c, cmd, &[], 60000) { Ok(o) => o, Err(e) => { failed = Some(e); break; } };
+                aud(&format!("{} {cmd}{}", at.trim_end(), if o.trim().is_empty() { String::new() } else { format!("\n{o}") }));
+                log_out.push(json!({ "cmd": cmd, "out": o }));
+                if let Some(e) = cli_error(&o) { failed = Some(format!("'{cmd}': {e}")); break; }
+            }
+            // always leave configuration mode
+            if c.prompt.trim() != exec_prompt.trim() { let _ = run_cfg(&mut c, "end", &[], 20000); }
+            if let Some(f) = &failed { aud(&format!("STOPPED: {f}")); }
+            json!({ "ok": failed.is_none(), "error": failed, "lines": log_out })
+        }
+        "disconnect" => {
+            SESS.lock().unwrap().remove(&key);
+            sw.connected = false;
+            json!({ "ok": true })
+        }
+        "verified" => {
+            if !sw.applied || !sw.reconnected { return Err("verification needs a new connection after the change".into()); }
+            sw.verified = true;
+            aud(&format!("post-check passed{}", { let n = util::s(b, "note"); if n.is_empty() { String::new() } else { format!(": {n}") } }));
+            json!({ "ok": true })
+        }
+        "confirm" => {
+            if !sw.verified { return Err("confirm only after a successful post-check".into()); }
+            let s = session(&key)?;
+            let mut c = s.lock().unwrap();
+            let mut notes = vec![];
+            if sw.armed {
+                match sw.os.as_str() {
+                    "ios" => {
+                        let o = run_cfg(&mut c, "reload cancel", &[], 30000)?;
+                        aud(&format!("reload cancel\n{o}"));
+                        std::thread::sleep(Duration::from_millis(1500));
+                        let chk = run_cfg(&mut c, "show reload", &[], 20000)?;
+                        aud(&format!("show reload\n{chk}"));
+                        if rx(r"(?i)reload scheduled").is_match(&chk) { return Err(format!("the scheduled reload is still active - cancel it on the switch NOW with 'reload cancel' (it reloads at {})", sw.arm_until)); }
+                    }
+                    "aruba" => {
+                        let o = run_cfg(&mut c, "no reload", &[], 30000)?;
+                        aud(&format!("no reload\n{o}"));
+                        if let Some(e) = cli_error(&o) { return Err(format!("cancelling the scheduled reload failed ({e}) - cancel it on the switch NOW with 'no reload' (it reloads at {})", sw.arm_until)); }
+                    }
+                    "arubacx" => {
+                        let o = run_cfg(&mut c, "checkpoint auto confirm", &[], 60000)?;
+                        aud(&format!("checkpoint auto confirm\n{o}"));
+                        if let Some(e) = cli_error(&o) { return Err(format!("confirming the auto-checkpoint failed ({e}) - confirm it on the switch NOW with 'checkpoint auto confirm' (it rolls back at {})", sw.arm_until)); }
+                    }
+                    _ => {}
+                }
+                notes.push("rollback cancelled".to_string());
+            }
+            if save_after {
+                let cmd = save_cmd(&sw.os);
+                let o = run_cfg(&mut c, cmd, &[], 180000)?;
+                aud(&format!("{cmd}\n{o}"));
+                if let Some(e) = cli_error(&o) { return Err(format!("the change works but saving it failed: {e}")); }
+                notes.push("saved".into());
+            }
+            sw.done = true;
+            aud("DONE");
+            json!({ "ok": true, "notes": notes })
+        }
+        "revert" => {
+            // NX-OS only (no timed rollback): go back to the checkpoint taken before the change
+            if sw.os != "nxos" || sw.checkpoint.is_empty() || !sw.applied { return Err("nothing to revert here - the rollback timer restores the switch".into()); }
+            let s = session(&key)?;
+            let mut c = s.lock().unwrap();
+            let cmd = format!("rollback running-config checkpoint {}", sw.checkpoint);
+            let o = run_cfg(&mut c, &cmd, &[], 300000)?;
+            aud(&format!("{cmd}\n{o}"));
+            if let Some(e) = cli_error(&o) { return Err(format!("rollback failed: {e}")); }
+            sw.done = true;
+            json!({ "ok": true, "output": o })
+        }
+        "note" => { aud(&util::s(b, "note")); json!({ "ok": true }) }
+        _ => return Err("unknown step".into()),
+    };
+    plan.lock().unwrap().sws.insert(sw_id, sw);
+    Ok(out)
+}
+
+/// end of a run: close every connection of the plan
+pub fn finish(id: &str) {
+    SESS.lock().unwrap().retain(|k, _| !k.starts_with(&format!("{id}|")));
+    if let Some(p) = PLANS.lock().unwrap().get(id) { let p = p.lock().unwrap(); p.job.set_state("done"); log::info(&format!("change {id} finished, audit log {}", p.dir.display())); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn errors_are_seen() {
+        assert!(cli_error("% Invalid input detected at '^' marker.").is_some());
+        assert!(cli_error("Invalid input: foo").is_some());
+        assert!(cli_error("Error: VLAN 4095 is reserved").is_some());
+        assert!(cli_error("Building configuration...\n[OK]").is_none());
+        assert!(cli_error("").is_none());
+        assert!(cli_error("[########################################] 100%\nCopy complete.").is_none());
+        assert_eq!(base_host("SW-CORE-1(config-if)#"), "SW-CORE-1");
+        assert_eq!(base_host("HP-2930F(vlan-20)# "), "HP-2930F");
+    }
+}
