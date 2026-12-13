@@ -222,6 +222,7 @@ fn save_file(b: &Obj) -> Result<Response, String> {
 
 fn save_state(body: &str) -> Result<(), String> {
     if !body.trim_start().starts_with('{') { return Err("not a project".into()); }
+    if body.len() > 512 * 1024 * 1024 { return Err(format!("project too large to save ({} MB)", body.len() / 1024 / 1024)); }
     let _g = SAVE_LOCK.lock().unwrap();
     let pf = project_file();
     util::write_atomic(&pf, body.as_bytes()).map_err(|e| e.to_string())?;

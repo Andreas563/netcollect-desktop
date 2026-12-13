@@ -85,17 +85,30 @@ const ui = { tab: 'topology', sel: null, linkFrom: null, bgEdit: false, colorBy:
   sort: {}, filter: '', insFilter: 'all' };
 
 let saveTimer = null;
+// Saving in the program: the whole project is written as one file. With many collected switches that is tens of MB,
+// so only one save runs at a time (a change during a save is saved right after it), and while a collect or scan is
+// running saves are at most every 5 s. Saving never stacks up copies of the project in memory.
+const SAVE = { busy: false, again: false, last: 0 };
+function jobRunning() { try { return !!(JOB.snap && JOB.snap.state === 'running'); } catch (e) { return false; } }
+function saveNow() {
+  if (SAVE.busy) { SAVE.again = true; return; }
+  SAVE.busy = true; SAVE.again = false;
+  let body;
+  try { body = JSON.stringify(projectForSave()); }
+  catch (e) { SAVE.busy = false; setSaveState('Save failed: ' + e.message, true); return; }
+  fetch('/api/state', { method: 'POST', headers: { 'X-STP-Token': APP.token, 'Content-Type': 'application/json' }, body })
+    .then(r => { if (!r.ok) throw new Error(r.statusText); setSaveState('Saved to data folder'); })
+    .catch(e => setSaveState('Save failed: ' + e.message, true))
+    .finally(() => { body = null; SAVE.busy = false; SAVE.last = Date.now(); if (SAVE.again) save(); });
+}
 function save(now) {
   clearTimeout(saveTimer);
   try { histCommit(); } catch (e) { console.error(e); }
   if (APP) {
     if (!APP.ready) return;
     setSaveState('Saving…');
-    saveTimer = setTimeout(() => {
-      fetch('/api/state', { method: 'POST', headers: { 'X-STP-Token': APP.token, 'Content-Type': 'application/json' }, body: JSON.stringify(projectForSave()) })
-        .then(r => { if (!r.ok) throw new Error(r.statusText); setSaveState('Saved to data folder'); })
-        .catch(e => setSaveState('Save failed: ' + e.message, true));
-    }, now ? 0 : 700);
+    const wait = now ? 0 : jobRunning() ? Math.max(700, 5000 - (Date.now() - SAVE.last)) : 700;
+    saveTimer = setTimeout(saveNow, wait);
     return;
   }
   const doit = () => {
@@ -155,7 +168,13 @@ function lagOf(sw, port) { return sw?.data?.ports?.[normPort(port)]?.lag || sw?.
 /** STP runs on the trunk, not on its member ports: a cable on port 49 of Trk10 has the STP state of Trk10 */
 function stpPort(sw, port, id) { const I = inst(sw, id); if (!I) return null; const k = normPort(port); if (I.ports[k]) return I.ports[k]; const lg = lagOf(sw, port); return lg ? I.ports[normPort(lg)] || null : null; }
 function lldpOn(sw, port) { return (sw.data?.lldp || []).find(n => n.key === normPort(port)) || null; }
+// during one relink every device's MACs are worked out once (they were rebuilt for every LLDP entry of every switch)
+let MAC_MEMO = null;
 function swMacs(sw) {
+  if (MAC_MEMO) { let m = MAC_MEMO.get(sw); if (!m) { m = swMacsCalc(sw); MAC_MEMO.set(sw, m); } return m; }
+  return swMacsCalc(sw);
+}
+function swMacsCalc(sw) {
   const m = new Set();
   if (sw.data?.baseMac) m.add(sw.data.baseMac);
   for (const I of Object.values(sw.data?.stp?.instances || {})) if (I.bridgeMac) m.add(I.bridgeMac);
@@ -182,12 +201,12 @@ function findSwitchFor(sid, n, exceptId) {
   if (byMac) return byMac;
   if (me && n.local) {
     const withMac = list.find(t => (t.data?.lldp || []).some(m => { const mm = m.chassisMac || normMac(m.chassis); return mm && myMacs.has(mm) && portsCross(m); }));
-    if (withMac) { if (mac && !swMacs(withMac).has(mac)) withMac.altMacs = [...new Set([...(withMac.altMacs || []), mac])]; return withMac; }
+    if (withMac) { if (mac && !swMacs(withMac).has(mac)) { withMac.altMacs = [...new Set([...(withMac.altMacs || []), mac])]; MAC_MEMO?.delete(withMac); } return withMac; }
     // the interfaces alone, when exactly one collected device fits: the neighbour sends no MAC, or one no device
     // is known by yet (its LLDP chassis MAC is then remembered for that device, so it is not added a second time)
     if (!mac || !siteSw(sid).some(s => swMacs(s).has(mac))) {
       const c = list.filter(t => (t.data?.lldp || []).some(portsCross));
-      if (c.length === 1) { if (mac) c[0].altMacs = [...new Set([...(c[0].altMacs || []), mac])]; return c[0]; }
+      if (c.length === 1) { if (mac) { c[0].altMacs = [...new Set([...(c[0].altMacs || []), mac])]; MAC_MEMO?.delete(c[0]); } return c[0]; }
     }
   }
   const cid = String(n.chassis || '').trim().toLowerCase();
@@ -225,8 +244,8 @@ function upsertLink(sid, aId, aPort, bId, bPort, src) {
   return l;
 }
 function relink(sid = site().id) {
-  FS_IDX = fsIndex(sid);
-  try { return relinkInner(sid); } finally { FS_IDX = null; for (const x of siteSw(sid)) delete x._apN; }
+  FS_IDX = fsIndex(sid); MAC_MEMO = new WeakMap();
+  try { return relinkInner(sid); } finally { FS_IDX = null; MAC_MEMO = null; for (const x of siteSw(sid)) delete x._apN; }
 }
 function relinkInner(sid) {
   const sws = siteSw(sid).filter(s => s.data);
@@ -387,6 +406,7 @@ function createStub(sid, n, near) {
 /* ---------- import ---------- */
 function importText(text, fileName, opts = {}) {
   TICK = null;
+  if (text && text.length > 64 * 1024 * 1024) throw new Error(`${fileName} is ${Math.round(text.length / 1048576)} MB – too large to import (max 64 MB per switch)`);
   const d = Parser.parse(text, fileName);
   let sid = opts.siteId && P.sites.some(s => s.id === opts.siteId) ? opts.siteId : site().id;
   if (opts.useHeaderSite && d.siteHint) {
@@ -416,11 +436,11 @@ function importText(text, fileName, opts = {}) {
   cfgKeep(sw, d);
   sw.data = d;
   sw.importedAt = new Date().toISOString();
-  relink(sid);
+  if (!opts.noRelink) relink(sid);
   try { scanLearn(sw); } catch (e) { }
-  const merged = dedupeDevices(sid);
+  const merged = opts.noRelink ? 0 : dedupeDevices(sid);
   if (merged && !P.switches.includes(sw)) sw = siteSw(sid).find(s => s.data === d) || sw;
-  try { learnModelNames(); } catch (e) { }
+  if (!opts.noRelink) try { learnModelNames(); } catch (e) { }
   return { sw, isNew: isNew && !merged, d, sid };
 }
 function guessRole(h) {

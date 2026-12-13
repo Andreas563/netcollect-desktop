@@ -62,10 +62,20 @@ impl Job {
     pub fn snapshot(&self, out_since: usize, log_since: usize) -> Value {
         let (items, d) = {
             let d = self.d.lock().unwrap();
+            // collected texts are handed out in portions (at most ~6 MB, at least one), so one poll never
+            // builds a huge reply when many big switches finish at once; "more" tells the page to ask again
+            let (mut outs, mut size) = (Vec::new(), 0usize);
+            for o in d.outputs.iter().skip(out_since) {
+                let n = o.get("text").and_then(|t| t.as_str()).map(|t| t.len()).unwrap_or(0);
+                if !outs.is_empty() && size + n > OUT_PORTION { break; }
+                size += n;
+                outs.push(o);
+            }
+            let next = out_since.min(d.outputs.len()) + outs.len();
             (d.items.clone(), json!({
                 "state": d.state, "total": d.total, "done": d.done,
                 "log": d.log.iter().skip(log_since).collect::<Vec<_>>(), "logCount": d.log.len(),
-                "outputs": d.outputs.iter().skip(out_since).collect::<Vec<_>>(), "outCount": d.outputs.len(),
+                "outputs": outs, "outCount": next, "more": next < d.outputs.len(),
                 "resultFile": d.result_file,
             }))
         };
@@ -77,6 +87,8 @@ impl Job {
         Value::Object(o)
     }
 }
+
+const OUT_PORTION: usize = 6 * 1024 * 1024;
 
 /// counting semaphore (SemaphoreSlim)
 pub struct Gate {

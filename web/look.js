@@ -537,7 +537,7 @@ function cloneSite(s) {
   const ns = JSON.parse(JSON.stringify({ ...s, bg: null })); ns.bg = s.bg ? { ...s.bg } : null;
   ns.id = uid(); ns.name = s.name + ' (copy)'; delete ns.removed; ns.loginKey = 'site-' + ns.id;   // a copy starts without a login
   const map = {};
-  for (const d of siteSw(s.id)) { const c = JSON.parse(JSON.stringify(d)); c.id = newUuid(); c.uuid = c.id; c.siteId = ns.id; map[d.id] = c.id; P.switches.push(c); }
+  for (const d of siteSw(s.id)) { const c = JSON.parse(JSON.stringify(d)); if (c.data) Parser.linkStp(c.data); c.id = newUuid(); c.uuid = c.id; c.siteId = ns.id; map[d.id] = c.id; P.switches.push(c); }
   const lmap = {};
   for (const l of P.links.filter(l => l.siteId === s.id)) { const c = JSON.parse(JSON.stringify(l)); c.id = uid(); lmap[l.id] = c.id; c.siteId = ns.id; c.a.sw = map[c.a.sw]; c.b.sw = map[c.b.sw]; P.links.push(c); }
   for (const L of Object.values(ns.layouts || {})) {

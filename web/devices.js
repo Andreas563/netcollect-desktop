@@ -110,6 +110,7 @@ function dedupeDevices(sid) {
 }
 /** run after loading or opening a project */
 function normalizeProject() {
+  for (const d of P.switches) if (d.data) try { Parser.linkStp(d.data); } catch (e) { console.error(e); }   // shared spanning-tree port info (memory)
   ensureIdentity();
   const n = dedupeDevices();
   if (n) setTimeout(() => toast(`${n} duplicate device(s) merged (same serial number, MAC or collected IP).`), 600);

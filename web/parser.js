@@ -720,7 +720,7 @@ const Parser = (() => {
   }
 
   // ---------------------------------------------------------------- stacking / VSF and MC-LAG / VSX
-  function cfgLines(secs) { const o = []; for (const s of secs) if (/^(show running-config|show run|show)$/.test(s.cmd)) o.push(...s.lines); return o; }
+  function cfgLines(secs) { const o = []; for (const s of secs) if (/^(show running-config|show run|show)$/.test(s.cmd)) for (const l of s.lines) o.push(l); return o; }   // no push(...lines): a big config has more lines than a call may have arguments
   /** a stack is only reported when one switch has interfaces of more than one member: 1/1/1 + 2/1/1, 1/24 + 2/24, Gi1/0/1 + Gi2/0/1 */
   function stackInfo(secs, vendor, out) {
     const names = new Set([...Object.keys(out.ports || {}), ...Object.keys(out.ifs || {})]);
@@ -1070,13 +1070,44 @@ const Parser = (() => {
     out.location = (cfg && cfg.location) || '';
     out.mclag = mclagInfo(secs, vendor);
     out.bpduTimer = cfg && cfg.stp.bpduTimer || null;
-    // per-port derived info
-    for (const I of Object.values(out.stp.instances)) for (const p of Object.values(I.ports)) {
-      const c = out.ports[p.key]; if (c) { p.desc = c.desc; p.cfgEdge = c.edge; p.bpduGuard = c.bpduGuard; p.bpduFilter = c.bpduFilter; p.rootGuard = c.rootGuard; p.tcnGuard = c.tcnGuard; p.loopGuard = c.loopGuard; p.loopProtect = c.loopProtect; }
-    }
+    // per-port derived info (shared by all instances, see linkStp)
+    linkStp(out);
     return out;
   }
 
-  return { parse, vlanDefs, cfgCompare, CFG_RULES, normPort, normMac, shortName, parseDur, isIp, sections };
+  // ---------------------------------------------------------------- memory: spanning-tree ports
+  // A switch with 60 VLANs x 100 ports has 6000 instance-port objects. The port's configuration (description,
+  // edge, guards) and empty counters used to be copied into every one of them, which made one switch ~1 MB in
+  // memory and in the project file. They now live once per port in a shared prototype: reading p.desc,
+  // p.bpduGuard, p.bpduTx … works as before, JSON (project file) only holds what differs per instance.
+  // Run on every parse and on every project that is loaded (older files hold the copies: they are dropped).
+  const STP_NULLS = ['role', 'state', 'cost', 'prio', 'type', 'edge', 'bound', 'bpduTx', 'bpduRx', 'tcnTx', 'tcnRx'];
+  const STP_CFG = ['desc', 'cfgEdge', 'bpduGuard', 'bpduFilter', 'rootGuard', 'tcnGuard', 'loopGuard', 'loopProtect'];
+  function linkStp(d) {
+    const inst = d && d.stp && d.stp.instances; if (!inst) return d;
+    const protos = {};
+    const protoFor = key => {
+      if (protos[key]) return protos[key];
+      const o = {}; for (const k of STP_NULLS) o[k] = null;
+      const c = d.ports && d.ports[key];
+      if (c) { o.desc = c.desc; o.cfgEdge = c.edge; o.bpduGuard = c.bpduGuard; o.bpduFilter = c.bpduFilter; o.rootGuard = c.rootGuard; o.tcnGuard = c.tcnGuard; o.loopGuard = c.loopGuard; o.loopProtect = c.loopProtect; }
+      return (protos[key] = o);
+    };
+    for (const I of Object.values(inst)) {
+      if (!I || !I.ports) continue;
+      for (const [k, p] of Object.entries(I.ports)) {
+        if (!p || typeof p !== 'object') continue;
+        const key = p.key || k, pr = protoFor(key);
+        if (Object.getPrototypeOf(p) !== pr) Object.setPrototypeOf(p, pr);
+        for (const f of STP_NULLS) if (Object.prototype.hasOwnProperty.call(p, f) && p[f] === null) delete p[f];
+        for (const f of STP_CFG) if (Object.prototype.hasOwnProperty.call(p, f) && (f in pr) && p[f] === pr[f]) delete p[f];
+        if (p.key === k) delete p.key;
+        if (p.key === undefined) Object.defineProperty(p, 'key', { value: k, enumerable: false, writable: true, configurable: true });
+      }
+    }
+    return d;
+  }
+
+  return { parse, linkStp, vlanDefs, cfgCompare, CFG_RULES, normPort, normMac, shortName, parseDur, isIp, sections };
 })();
 if (typeof module !== 'undefined') module.exports = Parser;

@@ -301,7 +301,7 @@ async function pollJob() {
   let r;
   try { r = await api(`/api/job?id=${cur.id}&since=${JOB.outSeen}&logSince=${JOB.logSeen}`); }
   catch (e) { JOB.log.push('poll error: ' + e.message); setTimeout(pollJob, 2500); return; }
-  JOB.snap = r; JOB.log.push(...r.log); JOB.logSeen = r.logCount;
+  JOB.snap = r; for (const l of r.log || []) JOB.log.push(l); JOB.logSeen = r.logCount;
   // scan results grow live: during a scan, and during scan & collect (its scan runs as a second job)
   const liveScan = async () => {
     let sr = null;
@@ -324,21 +324,29 @@ async function pollJob() {
   await liveScan();
   const st = P.sites.find(s => s.id === cur.siteId);
   if (st) {
-    st.collectLog ||= []; st.collectLog.push(...r.log); if (st.collectLog.length > 4000) st.collectLog.splice(0, st.collectLog.length - 4000);
+    st.collectLog ||= []; for (const l of r.log || []) st.collectLog.push(l); if (st.collectLog.length > 4000) st.collectLog.splice(0, st.collectLog.length - 4000);
     st.collectStatus ||= {};
     if (r.type === 'collect') for (const it of r.items || []) st.collectStatus[it.ip] = { status: it.status, msg: it.msg || '', host: it.hostname || '', at: new Date().toISOString() };
   }
   let imported = 0;
-  for (const o of r.outputs || []) {
-    try { importText(o.text, o.file, { siteId: cur.siteId }); imported++; }
+  const outs = r.outputs || []; r.outputs = null;   // the texts are not kept once imported
+  for (let i = 0; i < outs.length; i++) {
+    const o = outs[i];
+    try { importText(o.text, o.file, { siteId: cur.siteId, noRelink: true }); imported++; }
     catch (e) { JOB.log.push(`import of ${o.file} failed: ${e.message}`); console.error(e); }
+    outs[i] = null;
+    if (i + 1 < outs.length) await new Promise(res => setTimeout(res, 0));
   }
   JOB.outSeen = r.outCount;
-  if (imported) { relink(cur.siteId); save(); }
-  const done = r.state !== 'running';
+  if (imported) {
+    try { relink(cur.siteId); const dup = dedupeDevices(cur.siteId); if (dup) relink(cur.siteId); learnModelNames(); } catch (e) { console.error(e); }
+    save();
+  }
+  const done = r.state !== 'running' && !r.more;
+  if (r.more) r.state = 'running';
   if (done) finishJob(r);
   refreshLive(imported, done);
-  if (!done) setTimeout(pollJob, 900);
+  if (!done) setTimeout(pollJob, r.more ? 50 : 900);
 }
 function finishJob(r) {
   const cur = JOB.cur;
@@ -481,7 +489,7 @@ async function importPending() {
         const files = await api('/api/run/load', { path: pr.path }).catch(() => []);
         for (const f of files) { try { importText(f.text, f.file, { siteId: st.id }); } catch (e) { console.error(e); } }
         relink(st.id);
-        st.collectLog ||= []; st.collectLog.push(`=== Scheduled collection ${new Date(pr.time).toLocaleString()} ===`, ...(pr.log || []));
+        st.collectLog ||= []; st.collectLog.push(`=== Scheduled collection ${new Date(pr.time).toLocaleString()} ===`); for (const l of pr.log || []) st.collectLog.push(l); if (st.collectLog.length > 4000) st.collectLog.splice(0, st.collectLog.length - 4000);
         st.collectStatus ||= {}; for (const it of pr.items || []) st.collectStatus[it.ip] = { status: it.status, msg: it.msg || '', host: it.hostname || '', at: pr.time };
         toast(`Scheduled collection for ${esc(st.name)} imported (${files.length} switch file(s)).`);
       }
