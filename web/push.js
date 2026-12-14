@@ -41,7 +41,7 @@ const pbadge = (t, c = '') => `<span class="badge ${c}">${esc(t)}</span>`;
 const pushName = n => String(n || '').trim();
 const pushNameOk = n => /^[A-Za-z0-9_.\-]{1,32}$/.test(n);
 function pushSt() {
-  ui.push ||= { vlans: [{ id: '', name: '' }], aps: false, sel: {}, excl: {}, rollback: 10, saveAfter: true, batch: 1, open: {}, run: null };
+  ui.push ||= { vlans: [{ id: '', name: '' }], aps: false, sel: {}, excl: {}, rollback: 10, saveAfter: true, batch: 1, continueOnFail: false, open: {}, run: null };
   return ui.push;
 }
 
@@ -235,7 +235,9 @@ function renderPush(pg) {
         <label class="chk"><input type="checkbox" id="pSave" ${st.saveAfter ? 'checked' : ''} ${running ? 'disabled' : ''}> Save the configuration after a successful check</label>
         <label style="display:flex;gap:6px;align-items:center;margin-top:8px">Push
           <input type="number" id="pBatch" min="1" max="99" value="${Math.max(1, +st.batch || 1)}" style="width:56px" ${running ? 'disabled' : ''}> switch(es) at a time</label>
-        <div class="muted" style="font-size:12px;margin:2px 0 0">1 = one after another, edge first (safest). More run in parallel, still started edge first. The run stops starting new switches at the first problem; switches already running finish and are each validated or rolled back on their own.</div>
+        <div class="muted" style="font-size:12px;margin:2px 0 0">1 = one after another, edge first (safest). More run in parallel, still started edge first.</div>
+        <label class="chk" style="margin-top:8px"><input type="checkbox" id="pCont" ${st.continueOnFail ? 'checked' : ''} ${running ? 'disabled' : ''}> Continue to the next switch if one fails</label>
+        <div class="muted" style="font-size:12px;margin:2px 0 0">Off (default): the run stops starting new switches at the first problem. On: it keeps going and reports which switches failed. Either way, a switch that fails is rolled back on its own and the rest are never half-changed.</div>
       </div>
     </div>
     <h3 class="tch">3 · Switches <span class="muted" style="font-weight:400">(in push order: edge first)</span></h3>
@@ -278,6 +280,7 @@ function renderPush(pg) {
   if ($('#pRb', pg)) $('#pRb', pg).onchange = e => { st.rollback = +e.target.value; };
   if ($('#pSave', pg)) $('#pSave', pg).onchange = e => { st.saveAfter = e.target.checked; };
   if ($('#pBatch', pg)) $('#pBatch', pg).onchange = e => { st.batch = Math.max(1, Math.min(99, Math.round(+e.target.value) || 1)); e.target.value = st.batch; };
+  if ($('#pCont', pg)) $('#pCont', pg).onchange = e => { st.continueOnFail = e.target.checked; };
   $$('[data-psel]', pg).forEach(c => c.onchange = () => { st.sel[c.dataset.psel] = c.checked; re(); });
   $$('[data-pport]', pg).forEach(c => c.onchange = () => { if (c.checked) delete st.excl[c.dataset.pport]; else st.excl[c.dataset.pport] = true; re(); });
   $$('[data-pcmd]', pg).forEach(b => b.onclick = () => { st.open[b.dataset.pcmd] = !st.open[b.dataset.pcmd]; re(); });
@@ -308,7 +311,7 @@ function pushReview(plans, vlans, dry, pg) {
   const hasLogin = CRED.pw || defaultCred()?.hasPassword || plans.every(p => credFor(p.S.ip)?.hasPassword);
   modal({ title: dry ? `Dry run – ${n} switch${n > 1 ? 'es' : ''} (reads only, changes nothing)` : `Review the change – ${n} switch${n > 1 ? 'es' : ''}`, width: 980, body: `
     ${!hasLogin ? '<p style="color:var(--red)">Enter the username and password on the Collect page first (or save a login per switch).</p>' : ''}
-    <p style="margin-top:0">VLAN${vlans.length > 1 ? 's' : ''}: <b>${vlans.map(v => v.id + (v.name ? ' ' + esc(v.name) : '')).join(', ')}</b>${dry ? '' : ` · rollback ${rb ? rb + ' min' : '<b style="color:var(--red)">off</b>'} · save after success: ${st.saveAfter ? 'yes' : 'no'} · ${+st.batch > 1 ? `<b>${Math.min(+st.batch, n)} switches at a time</b>` : 'one at a time'}`}. Order: ${plans.map(p => esc(p.S.hostname)).join(' → ')}${n > 1 ? ' (started edge first; stops starting new switches at the first problem)' : ''}.</p>
+    <p style="margin-top:0">VLAN${vlans.length > 1 ? 's' : ''}: <b>${vlans.map(v => v.id + (v.name ? ' ' + esc(v.name) : '')).join(', ')}</b>${dry ? '' : ` · rollback ${rb ? rb + ' min' : '<b style="color:var(--red)">off</b>'} · save after success: ${st.saveAfter ? 'yes' : 'no'} · ${+st.batch > 1 ? `<b>${Math.min(+st.batch, n)} switches at a time</b>` : 'one at a time'}`}. Order: ${plans.map(p => esc(p.S.hostname)).join(' → ')}${n > 1 ? (st.continueOnFail ? ' (started edge first; continues to the next switch if one fails)' : ' (started edge first; stops starting new switches at the first problem)') : ''}.</p>
     ${plans.map(p => `<h4 style="margin:12px 0 4px">${esc(p.S.hostname)} <span class="mono muted">${esc(p.S.ip)}</span> <span class="muted">${esc(p.os === 'nxos' ? 'NX-OS' : VENDORS[p.S.vendor])}</span></h4>
       ${p.warn.map(w => `<div style="color:var(--amber)">⚠ ${esc(w)}</div>`).join('')}
       <pre class="cli" style="max-height:none;white-space:pre-wrap">${pushScriptHtml(dry ? ['! Pre-check (read only): ' + PUSH_PRE[p.S.vendor].join(', '), '! Dry run: the commands below are only shown – nothing is saved, armed or changed', '! Per port (existing VLANs stay):', ...p.ports.flatMap(x => [`!   ${x.ifName} → ${x.nb || ''}`, `!       ADD:            ${x.vlans.join(',')}`, `!       already tagged: ${x.tagTxt}${x.tagN ? ` (${x.tagN} VLAN${x.tagN > 1 ? 's' : ''} – all stay)` : ''}`, ...(x.unt ? [`!       ${(x.untLabel + ':').padEnd(16)}${x.unt} (not changed)`] : [])]), ...p.cmds] : pushScript(p, rb, st.saveAfter))}</pre>`).join('')}
@@ -337,24 +340,24 @@ async function pushRun(plans, vlans, dry, login, confirmN, pg) {
   const opts = { aps: st.aps, excl: { ...st.excl } };
   const n = Math.max(1, Math.min(Math.round(+st.batch) || 1, plans.length));
   if (n > 1) pushLog(`Pushing up to ${n} switches at a time, started edge first.`);
-  let ok = 0, idx = 0, failed = false;
+  let ok = 0, failN = 0, idx = 0, stopRun = false;
   const worker = async () => {
     while (true) {
-      if (st.run.stop || failed) return;
+      if (st.run.stop || stopRun) return;
       const p = plans[idx++]; if (!p) return;   // grabbing the next index is atomic (no await in between)
       const res = await pushOne(r.id, p, vlans, opts, dry, rb);
       if (res === 'done' || res === 'dry') ok++;
-      else if (!dry) { failed = true; return; }   // real push: stop starting new switches after a failure (dry run checks them all)
+      else { failN++; if (!dry && !st.continueOnFail) { stopRun = true; return; } }   // stop at the first failure unless "continue" is on (dry run checks them all)
     }
   };
   await Promise.all(Array.from({ length: n }, worker));
   for (const p of plans) {
     const q = st.run.sw[p.S.id];
-    if (q.state === 'queued') { q.state = failed ? 'skipped' : 'stopped'; q.msg = failed ? 'not started – the run stopped after a failure' : 'not started – you stopped the run'; }
+    if (q.state === 'queued') { q.state = stopRun ? 'skipped' : 'stopped'; q.msg = stopRun ? 'not started – the run stopped after a failure' : 'not started – you stopped the run'; }
   }
   try { await api('/api/change/finish', { id: r.id }); } catch (e) { }
   st.run.state = 'finished';
-  pushLog(`Finished: ${ok} of ${plans.length} switch(es) ${dry ? 'checked' : 'changed and verified'}.`);
+  pushLog(`Finished: ${ok} of ${plans.length} switch(es) ${dry ? 'checked' : 'changed and verified'}${failN ? `, ${failN} failed` : ''}.`);
   renderMain();
 }
 
@@ -433,6 +436,7 @@ async function pushOne(id, plan, vlans, opts, dry, rb) {
     set('confirm'); const cf = await step('confirm'); pushLog(`${H}: ${cf.notes.join(', ') || 'confirmed'}`);
     await close();
     R.state = 'done'; R.msg = `VLAN ${vlans.map(v => v.id).join(',')} on ${plan.ports.length} port(s)` + (cf.notes.length ? ' · ' + cf.notes.join(', ') : '');
+    try { pushApplyToData(S, after, plan, vlans); save(); } catch (e) { console.error(e); }   // the page now shows these ports already carry the VLANs
     pushLog(`${H}: DONE`);
     return 'done';
   } catch (e) {
@@ -454,6 +458,21 @@ function pushCarried(c) {
   return r;
 }
 const pushCompact = l => l.length > 12 ? l.slice(0, 12).join(',') + ` … (${l.length})` : l.join(',');
+/** after a successful push, update the switch's stored data from the fresh post-change reading, so the Push page
+    shows these ports as already carrying the new VLANs (and unticks them for a second push). */
+function pushApplyToData(S, after, plan, vlans) {
+  if (!S || !S.data) return;
+  S.data.vlanDefs = { ...(S.data.vlanDefs || {}), ...(after.vlanDefs || {}) };
+  for (const v of vlans) if (!S.data.vlanDefs[v.id]) S.data.vlanDefs[v.id] = v.name || '';
+  S.data.ports ||= {};
+  for (const p of plan.ports) {
+    const a = after.ports && after.ports[p.key]; if (!a) continue;
+    const o = S.data.ports[p.key];
+    if (!o) { S.data.ports[p.key] = a; continue; }
+    for (const f of ['allowed', 'tagged', 'untagged', 'native', 'mode', 'access']) if (f in a) o[f] = a[f];
+  }
+  S.importedAt = new Date().toISOString();
+}
 function pushVerify(plan, before, after, vlans) {
   const out = [];
   const defs = after.vlanDefs || {};
