@@ -241,13 +241,13 @@ function renderPush(pg) {
       </div>
     </div>
     <h3 class="tch">3 · Switches <span class="muted" style="font-weight:400">(in push order: edge first)</span></h3>
-    <div class="row" style="margin-bottom:8px;gap:8px;flex-wrap:wrap;align-items:center">
+    <div class="row pbar" style="gap:8px;flex-wrap:wrap;align-items:center">
       ${running ? `<button class="btn danger" id="pStop">Stop (let running switches finish)</button>` : `<button class="btn" id="pDry" ${selPlans.length ? '' : 'disabled'}>Dry run selected (${selPlans.length})</button><button class="btn primary" id="pGo" ${selPlans.length ? '' : 'disabled'}>Review and push selected (${selPlans.length})…</button>`}
       <button class="btn ghost" id="pLogs">Change logs</button>
       <span style="flex:1"></span>
       ${!running ? `<button class="btn sm" id="pAll">Select all that can be pushed</button><button class="btn sm ghost" id="pNone">None</button>` : ''}
       <span class="muted">${selPlans.length} selected</span></div>
-    <div class="tbl-wrap" style="max-height:none"><table class="t"><thead><tr><th></th><th>#</th><th>Switch</th><th>Type</th><th>Ports that get the VLAN(s)</th><th>Not changed</th><th>Status</th><th></th></tr></thead><tbody>
+    <div class="tbl-wrap" style="max-height:none;overflow:visible"><table class="t pushtbl"><thead><tr><th></th><th>#</th><th>Switch</th><th>Type</th><th>Ports that get the VLAN(s)</th><th>Not changed</th><th>Status</th><th></th></tr></thead><tbody>
     ${plans.map((p, i) => { const S = p.S, R = rs(S.id), can = !p.block.length && !errs.length && vlans.length;
       return `<tr${R?.state === 'failed' ? ' style="background:color-mix(in srgb,var(--red) 9%,transparent)"' : R?.state === 'done' ? ' style="background:color-mix(in srgb,var(--green) 7%,transparent)"' : ''}>
         <td><input type="checkbox" style="width:auto" data-psel="${S.id}" ${st.sel[S.id] && can ? 'checked' : ''} ${!can || running ? 'disabled' : ''}></td><td>${i + 1}</td>
@@ -294,6 +294,9 @@ function renderPush(pg) {
   if ($('#pStop', pg)) $('#pStop', pg).onclick = () => { st.run.stop = true; pushLog('Stop requested – the run stops after the current switch.'); };
   if ($('#pRecollect', pg)) $('#pRecollect', pg).onclick = () => { const l = st.run.changed.map(swById).filter(Boolean); startCollect(l); go('collect'); };
   bindGoto(pg);
+  // the table header sticks just below the sticky action bar: keep the offset in step with the bar's real height
+  const setBar = () => { const bar = $('.pbar', pg), tbl = $('.pushtbl', pg); if (bar && tbl) tbl.style.setProperty('--pbar', (bar.offsetHeight || 0) + 'px'); };
+  setBar(); setTimeout(setBar, 0);
   const lg = $('#pLog', pg); if (lg) lg.scrollTop = lg.scrollHeight;
 }
 

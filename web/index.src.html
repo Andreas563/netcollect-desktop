@@ -187,6 +187,9 @@ pre.cli{background:#0b1016;border:1px solid var(--border);border-radius:6px;padd
 .igrp .ibody{padding:0 14px 6px}
 /* side panel sections */
 .ptop{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin:-2px 0 10px;position:sticky;top:0;background:var(--panel);padding:6px 0 8px;z-index:3;border-bottom:1px solid var(--border)}
+/* Push VLANs: keep the action bar and the table header in view while scrolling the switch list */
+.pbar{position:sticky;top:0;z-index:5;background:var(--panel);padding:8px 0;border-bottom:1px solid var(--border)}
+.pushtbl thead th{top:var(--pbar,0px)}
 .pactions{display:flex;flex-wrap:wrap;gap:5px}
 .picon{display:inline-flex;align-items:center}
 .psec{border:1px solid var(--border);border-left:3px solid var(--sc);border-radius:8px;margin:10px 0;background:linear-gradient(90deg,color-mix(in srgb,var(--sc) 7%,transparent),transparent 40%)}
