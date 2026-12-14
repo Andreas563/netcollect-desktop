@@ -1,7 +1,7 @@
 {
   "name": "netcollect-desktop",
   "private": true,
-  "version": "4.1.8",
+  "version": "4.1.9",
   "description": "NETCOLLECT Desktop (Tauri) - read-only network collector and topology viewer",
   "scripts": {
     "build:page": "cd web && python build.py ../dist/index.html",
