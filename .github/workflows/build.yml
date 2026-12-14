@@ -72,10 +72,42 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --lib --no-default-features -- --nocapture
           if ($LASTEXITCODE) { exit 1 }
 
+      # Import the code-signing certificate, if the repository has one in its secrets.
+      # WINDOWS_CERT_BASE64 = base64 of the .pfx, WINDOWS_CERT_PASSWORD = its password.
+      # Without the secret the build still runs, just unsigned (so forks and pull requests build).
+      - name: Import code-signing certificate
+        id: signing
+        shell: pwsh
+        env:
+          WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_BASE64)) {
+            Write-Host "No signing certificate in secrets - building unsigned."
+            "thumbprint=" | Out-File -Append $env:GITHUB_OUTPUT
+          } else {
+            $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
+            $pw = ConvertTo-SecureString $env:WINDOWS_CERT_PASSWORD -AsPlainText -Force
+            $c = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw
+            Remove-Item $pfx -Force
+            Write-Host "Imported certificate $($c.Subject) [$($c.Thumbprint)]"
+            "thumbprint=$($c.Thumbprint)" | Out-File -Append $env:GITHUB_OUTPUT
+          }
+
       - name: Build the desktop app and installers (Tauri)
+        shell: pwsh
         run: |
           npm ci
-          npx tauri build
+          $tp = '${{ steps.signing.outputs.thumbprint }}'
+          if ($tp) {
+            # Tauri signs the program and both installers with this certificate (thumbprint is not a secret).
+            $cfg = @{ bundle = @{ windows = @{ certificateThumbprint = $tp; digestAlgorithm = 'sha256'; timestampUrl = 'http://timestamp.digicert.com' } } } | ConvertTo-Json -Depth 10 -Compress
+            npx tauri build --config $cfg
+          } else {
+            npx tauri build
+          }
+          if ($LASTEXITCODE) { exit 1 }
 
       - name: Collect release files
         shell: pwsh

@@ -46,6 +46,38 @@ On the very first start the project, vault key, saved logins, stored configs and
 
 Download `NETCOLLECT-Desktop-Setup-<version>.exe` (or the `.zip` with the same installer) from [Releases](../../releases) and run it. No administrator rights are needed. There is also an `.msi` and a portable zip.
 
+If antivirus or SmartScreen blocks it, see **Code signing** below.
+
+## Code signing
+
+A brand-new, unsigned Windows app has no reputation, so antivirus and SmartScreen often quarantine it. NETCOLLECT is signed with a self-signed certificate; once that certificate is **trusted on a PC**, Windows and most antivirus treat the installer and the app as a known, signed program from a trusted publisher and stop blocking them.
+
+The public certificate is published with every release as `NETCOLLECT-codesign.cer` (it holds no private key).
+
+**Trust it on one PC** — run as Administrator, in the folder with the `.cer`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\trust-netcollect-cert.ps1
+```
+
+This adds the certificate to the machine's Trusted Root and Trusted Publishers stores. `-Remove` undoes it.
+
+**Trust it across the organization (Group Policy)** — the clean way for many PCs:
+
+1. Domain Controller → **Group Policy Management** → edit a GPO linked to the relevant computers.
+2. **Computer Configuration → Policies → Windows Settings → Security Settings → Public Key Policies**.
+3. Into **Trusted Publishers**, import `NETCOLLECT-codesign.cer`. Into **Trusted Root Certification Authorities**, import the same file.
+4. The PCs trust it at the next policy refresh (`gpupdate /force` to do it now).
+
+### Set up signing in CI (one time)
+
+CI signs every build when the repository has the signing key in its secrets:
+
+- `WINDOWS_CERT_BASE64` — base64 of the `.pfx` (the certificate with its private key)
+- `WINDOWS_CERT_PASSWORD` — the `.pfx` password
+
+Without these the build still runs, just unsigned. To use your own certificate instead of the bundled one, run `tools/make-signing-cert.ps1` on Windows and follow what it prints (it keeps the private key on your machine). The build reads the certificate's thumbprint automatically.
+
 ## Build it yourself (Windows)
 
 Needs [Rust](https://rustup.rs) (stable, MSVC toolchain), the Visual Studio C++ Build Tools, [Node.js](https://nodejs.org) 20+ and Python 3.

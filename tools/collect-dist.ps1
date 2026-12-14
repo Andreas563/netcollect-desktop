@@ -21,6 +21,12 @@ Copy-Item $nsis.FullName "$dist\NETCOLLECT-Desktop-Setup-$Version.exe"
 Compress-Archive -Path "$dist\NETCOLLECT-Desktop-Setup-$Version.exe" -DestinationPath "$dist\NETCOLLECT-Desktop-Setup-$Version.zip" -Force
 if ($msi) { Copy-Item $msi.FullName "$dist\NETCOLLECT-Desktop-$Version.msi" }
 
+# the public code-signing certificate, so it can be added to Trusted Publishers on the PCs that run NETCOLLECT
+$cer = Join-Path $Root 'signing\NETCOLLECT-codesign.cer'
+if (Test-Path $cer) { Copy-Item $cer "$dist\NETCOLLECT-codesign.cer" }
+$trust = Join-Path $Root 'tools\trust-netcollect-cert.ps1'
+if (Test-Path $trust) { Copy-Item $trust "$dist\trust-netcollect-cert.ps1" }
+
 $exe = Get-ChildItem "$rel\*.exe" | Where-Object { $_.Name -like 'NETCOLLECT*' -or $_.Name -like 'netcollect-desktop*' } | Select-Object -First 1
 if (-not $exe) { throw 'program exe not found' }
 $pz = Join-Path $Root 'build\portable\NETCOLLECT-Desktop'
