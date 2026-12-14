@@ -218,7 +218,7 @@ const Parser = (() => {
       if (vendor === 'aruba' && (m = t.match(/^loop-protect\s+(\S+)/i))) { for (const p of expandPorts(m[1])) port(p).loopProtect = true; }
       if (vendor === 'aruba' && (m = t.match(/^aaa port-access authenticator\s+([A-Za-z]?\d[\w\-,\/]*)\s*$/i))) { for (const p of expandPorts(m[1])) port(p).dot1x = true; continue; }
       if (vendor === 'aruba' && (m = t.match(/^aaa port-access mac-based\s+([A-Za-z]?\d[\w\-,\/]*)\s*$/i))) { for (const p of expandPorts(m[1])) port(p).macAuth = true; continue; }
-      if (vendor === 'aruba' && curType === 'l3' && curVlan && (m = t.match(/^(untagged|tagged)\s+([A-Za-z]?\d[\w\-,\/]*)\s*$/i))) {
+      if (vendor === 'aruba' && curType === 'l3' && curVlan && (m = t.match(/^(untagged|tagged)\s+([\w\-,\/]+)\s*$/i))) {   // ports may start with a trunk name, e.g. "tagged Trk1" or "tagged 24,Trk1"
         for (const p of expandPorts(m[2])) { const o = port(p); if (/^untagged/i.test(m[1])) o.untagged.push(curVlan); else o.tagged.push(curVlan); }
         continue;
       }

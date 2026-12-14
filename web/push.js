@@ -41,7 +41,7 @@ const pbadge = (t, c = '') => `<span class="badge ${c}">${esc(t)}</span>`;
 const pushName = n => String(n || '').trim();
 const pushNameOk = n => /^[A-Za-z0-9_.\-]{1,32}$/.test(n);
 function pushSt() {
-  ui.push ||= { vlans: [{ id: '', name: '' }], aps: false, sel: {}, excl: {}, rollback: 10, saveAfter: true, open: {}, run: null };
+  ui.push ||= { vlans: [{ id: '', name: '' }], aps: false, sel: {}, excl: {}, rollback: 10, saveAfter: true, batch: 1, open: {}, run: null };
   return ui.push;
 }
 
@@ -233,11 +233,14 @@ function renderPush(pg) {
           <select id="pRb" ${running ? 'disabled' : ''}>${[0, 5, 10, 15, 20, 30].map(m => `<option value="${m}" ${+st.rollback === m ? 'selected' : ''}>${m ? m + ' min' : 'off (not recommended)'}</option>`).join('')}</select></label>
         <div class="muted" style="font-size:12px;margin:2px 0 6px">IOS / ProVision: the switch reloads with the config saved just before the change. AOS-CX: restores its checkpoint. NX-OS: no timer – a checkpoint is rolled back while connected.</div>
         <label class="chk"><input type="checkbox" id="pSave" ${st.saveAfter ? 'checked' : ''} ${running ? 'disabled' : ''}> Save the configuration after a successful check</label>
+        <label style="display:flex;gap:6px;align-items:center;margin-top:8px">Push
+          <input type="number" id="pBatch" min="1" max="99" value="${Math.max(1, +st.batch || 1)}" style="width:56px" ${running ? 'disabled' : ''}> switch(es) at a time</label>
+        <div class="muted" style="font-size:12px;margin:2px 0 0">1 = one after another, edge first (safest). More run in parallel, still started edge first. The run stops starting new switches at the first problem; switches already running finish and are each validated or rolled back on their own.</div>
       </div>
     </div>
     <h3 class="tch">3 · Switches <span class="muted" style="font-weight:400">(in push order: edge first)</span></h3>
     <div class="row" style="margin-bottom:8px;gap:8px;flex-wrap:wrap;align-items:center">
-      ${running ? `<button class="btn danger" id="pStop">Stop after the current switch</button>` : `<button class="btn" id="pDry" ${selPlans.length ? '' : 'disabled'}>Dry run selected (${selPlans.length})</button><button class="btn primary" id="pGo" ${selPlans.length ? '' : 'disabled'}>Review and push selected (${selPlans.length})…</button>`}
+      ${running ? `<button class="btn danger" id="pStop">Stop (let running switches finish)</button>` : `<button class="btn" id="pDry" ${selPlans.length ? '' : 'disabled'}>Dry run selected (${selPlans.length})</button><button class="btn primary" id="pGo" ${selPlans.length ? '' : 'disabled'}>Review and push selected (${selPlans.length})…</button>`}
       <button class="btn ghost" id="pLogs">Change logs</button>
       <span style="flex:1"></span>
       ${!running ? `<button class="btn sm" id="pAll">Select all that can be pushed</button><button class="btn sm ghost" id="pNone">None</button>` : ''}
@@ -274,6 +277,7 @@ function renderPush(pg) {
   if ($('#pAps', pg)) $('#pAps', pg).onchange = e => { st.aps = e.target.checked; re(); };
   if ($('#pRb', pg)) $('#pRb', pg).onchange = e => { st.rollback = +e.target.value; };
   if ($('#pSave', pg)) $('#pSave', pg).onchange = e => { st.saveAfter = e.target.checked; };
+  if ($('#pBatch', pg)) $('#pBatch', pg).onchange = e => { st.batch = Math.max(1, Math.min(99, Math.round(+e.target.value) || 1)); e.target.value = st.batch; };
   $$('[data-psel]', pg).forEach(c => c.onchange = () => { st.sel[c.dataset.psel] = c.checked; re(); });
   $$('[data-pport]', pg).forEach(c => c.onchange = () => { if (c.checked) delete st.excl[c.dataset.pport]; else st.excl[c.dataset.pport] = true; re(); });
   $$('[data-pcmd]', pg).forEach(b => b.onclick = () => { st.open[b.dataset.pcmd] = !st.open[b.dataset.pcmd]; re(); });
@@ -304,7 +308,7 @@ function pushReview(plans, vlans, dry, pg) {
   const hasLogin = CRED.pw || defaultCred()?.hasPassword || plans.every(p => credFor(p.S.ip)?.hasPassword);
   modal({ title: dry ? `Dry run – ${n} switch${n > 1 ? 'es' : ''} (reads only, changes nothing)` : `Review the change – ${n} switch${n > 1 ? 'es' : ''}`, width: 980, body: `
     ${!hasLogin ? '<p style="color:var(--red)">Enter the username and password on the Collect page first (or save a login per switch).</p>' : ''}
-    <p style="margin-top:0">VLAN${vlans.length > 1 ? 's' : ''}: <b>${vlans.map(v => v.id + (v.name ? ' ' + esc(v.name) : '')).join(', ')}</b>${dry ? '' : ` · rollback ${rb ? rb + ' min' : '<b style="color:var(--red)">off</b>'} · save after success: ${st.saveAfter ? 'yes' : 'no'}`}. Order: ${plans.map(p => esc(p.S.hostname)).join(' → ')}${n > 1 ? ' (stops at the first problem)' : ''}.</p>
+    <p style="margin-top:0">VLAN${vlans.length > 1 ? 's' : ''}: <b>${vlans.map(v => v.id + (v.name ? ' ' + esc(v.name) : '')).join(', ')}</b>${dry ? '' : ` · rollback ${rb ? rb + ' min' : '<b style="color:var(--red)">off</b>'} · save after success: ${st.saveAfter ? 'yes' : 'no'} · ${+st.batch > 1 ? `<b>${Math.min(+st.batch, n)} switches at a time</b>` : 'one at a time'}`}. Order: ${plans.map(p => esc(p.S.hostname)).join(' → ')}${n > 1 ? ' (started edge first; stops starting new switches at the first problem)' : ''}.</p>
     ${plans.map(p => `<h4 style="margin:12px 0 4px">${esc(p.S.hostname)} <span class="mono muted">${esc(p.S.ip)}</span> <span class="muted">${esc(p.os === 'nxos' ? 'NX-OS' : VENDORS[p.S.vendor])}</span></h4>
       ${p.warn.map(w => `<div style="color:var(--amber)">⚠ ${esc(w)}</div>`).join('')}
       <pre class="cli" style="max-height:none;white-space:pre-wrap">${pushScriptHtml(dry ? ['! Pre-check (read only): ' + PUSH_PRE[p.S.vendor].join(', '), '! Dry run: the commands below are only shown – nothing is saved, armed or changed', '! Per port (existing VLANs stay):', ...p.ports.flatMap(x => [`!   ${x.ifName} → ${x.nb || ''}`, `!       ADD:            ${x.vlans.join(',')}`, `!       already tagged: ${x.tagTxt}${x.tagN ? ` (${x.tagN} VLAN${x.tagN > 1 ? 's' : ''} – all stay)` : ''}`, ...(x.unt ? [`!       ${(x.untLabel + ':').padEnd(16)}${x.unt} (not changed)`] : [])]), ...p.cmds] : pushScript(p, rb, st.saveAfter))}</pre>`).join('')}
@@ -331,12 +335,22 @@ async function pushRun(plans, vlans, dry, login, confirmN, pg) {
   } catch (e) { pushLog('NOT STARTED: ' + e.message); st.run.state = 'failed'; renderMain(); return; }
   pushLog(`${dry ? 'Dry run' : 'Change'} approved – audit log: ${r.dir}`);
   const opts = { aps: st.aps, excl: { ...st.excl } };
-  let ok = 0;
+  const n = Math.max(1, Math.min(Math.round(+st.batch) || 1, plans.length));
+  if (n > 1) pushLog(`Pushing up to ${n} switches at a time, started edge first.`);
+  let ok = 0, idx = 0, failed = false;
+  const worker = async () => {
+    while (true) {
+      if (st.run.stop || failed) return;
+      const p = plans[idx++]; if (!p) return;   // grabbing the next index is atomic (no await in between)
+      const res = await pushOne(r.id, p, vlans, opts, dry, rb);
+      if (res === 'done' || res === 'dry') ok++;
+      else if (!dry) { failed = true; return; }   // real push: stop starting new switches after a failure (dry run checks them all)
+    }
+  };
+  await Promise.all(Array.from({ length: n }, worker));
   for (const p of plans) {
-    if (st.run.stop) { st.run.sw[p.S.id].state = 'stopped'; continue; }
-    const res = await pushOne(r.id, p, vlans, opts, dry, rb);
-    if (res === 'done' || res === 'dry') ok++;
-    else { for (const q of plans) if (st.run.sw[q.S.id].state === 'queued') { st.run.sw[q.S.id].state = 'skipped'; st.run.sw[q.S.id].msg = 'not started – the run stopped at ' + p.S.hostname; } break; }
+    const q = st.run.sw[p.S.id];
+    if (q.state === 'queued') { q.state = failed ? 'skipped' : 'stopped'; q.msg = failed ? 'not started – the run stopped after a failure' : 'not started – you stopped the run'; }
   }
   try { await api('/api/change/finish', { id: r.id }); } catch (e) { }
   st.run.state = 'finished';
@@ -474,9 +488,13 @@ function pushVerify(plan, before, after, vlans) {
 }
 
 /** a yes / no question during a run: closing the window counts as "no" */
+let pushAskChain = Promise.resolve();   // one prompt at a time, even when several switches run in parallel
 function pushAsk(title, html, okLabel) {
-  return new Promise(res => {
+  const ask = () => new Promise(res => {
     const m = modal({ title, width: 760, body: html, buttons: [{ label: 'Stop here', onClick: () => res(false) }, { label: okLabel, cls: 'danger', onClick: () => res(true) }] });
     m.el.addEventListener('mousedown', e => { if (e.target === m.el) res(false); });
   });
+  const run = pushAskChain.then(ask, ask);
+  pushAskChain = run.catch(() => {});
+  return run;
 }
