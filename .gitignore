@@ -13,3 +13,5 @@ known_hosts
 /node_modules/
 /src-tauri/target/
 /src-tauri/gen/
+*.pfx
+*.pfx.base64.txt

@@ -50,9 +50,15 @@ If antivirus or SmartScreen blocks it, see **Code signing** below.
 
 ## Code signing
 
-A brand-new, unsigned Windows app has no reputation, so antivirus and SmartScreen often quarantine it. NETCOLLECT is signed with a self-signed certificate; once that certificate is **trusted on a PC**, Windows and most antivirus treat the installer and the app as a known, signed program from a trusted publisher and stop blocking them.
+A brand-new, unsigned Windows app has no reputation, so antivirus and SmartScreen often quarantine it (Microsoft Defender flags it as a generic Trojan). The fix is a code signature from a publisher the PC trusts. With a self-signed certificate that is **trusted on a PC**, Windows and most antivirus treat the installer and the app as a known, signed program and stop blocking them on that PC.
 
-The public certificate is published with every release as `NETCOLLECT-codesign.cer` (it holds no private key).
+### One-time setup
+
+1. On Windows, run `tools/make-signing-cert.ps1`. It creates the certificate (the private key stays on your machine) and writes three files to your Desktop.
+2. Copy the `.cer` it made to `signing/NETCOLLECT-codesign.cer` in the repo and commit it (the `.cer` is public, no private key).
+3. In GitHub → repo **Settings → Secrets and variables → Actions**, add `WINDOWS_CERT_BASE64` and `WINDOWS_CERT_PASSWORD` as the script prints them.
+
+From then on every build is signed, and the `.cer` is published with each release so PCs can trust it.
 
 **Trust it on one PC** — run as Administrator, in the folder with the `.cer`:
 
@@ -69,14 +75,7 @@ This adds the certificate to the machine's Trusted Root and Trusted Publishers s
 3. Into **Trusted Publishers**, import `NETCOLLECT-codesign.cer`. Into **Trusted Root Certification Authorities**, import the same file.
 4. The PCs trust it at the next policy refresh (`gpupdate /force` to do it now).
 
-### Set up signing in CI (one time)
-
-CI signs every build when the repository has the signing key in its secrets:
-
-- `WINDOWS_CERT_BASE64` — base64 of the `.pfx` (the certificate with its private key)
-- `WINDOWS_CERT_PASSWORD` — the `.pfx` password
-
-Without these the build still runs, just unsigned. To use your own certificate instead of the bundled one, run `tools/make-signing-cert.ps1` on Windows and follow what it prints (it keeps the private key on your machine). The build reads the certificate's thumbprint automatically.
+Without the two secrets the build still runs, just unsigned (so forks and pull requests build). The build reads the certificate's thumbprint automatically, so rotating the certificate only means re-running `make-signing-cert.ps1`, replacing the `.cer`, and updating the two secrets.
 
 ## Build it yourself (Windows)
 
