@@ -135,6 +135,30 @@ static DENY_CHANGE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)[|;<>&`$\\]|\b(no|default|remove|erase|delete|reload|boot|format|debug|reset|shutdown|clear|copy|write|mode|access|native|untagged|none|all|except|replace|rollback|checkpoint)\b").unwrap()
 });
 
+// ------------------------------------------------------------------ reset statistics (counters only)
+// A tiny allowlist for the "Reset statistics" button. These commands ONLY zero counters - interface
+// statistics and spanning-tree BPDU / topology-change counters. They do not change the configuration,
+// do not touch forwarding and are not persisted. Cisco only; the exact command depends on the OS, so it
+// is generated here (never taken from the page). `clear spanning-tree detected-protocols` is deliberately
+// NOT included - that forces a protocol re-negotiation and can disrupt traffic.
+pub fn reset_stats_cmds(os: &str) -> &'static [&'static str] {
+    match os {
+        "ios" => &["clear counters", "clear spanning-tree counters"],
+        "nxos" => &["clear counters interface all", "clear spanning-tree counters"],
+        _ => &[],
+    }
+}
+
+/// A line may only be sent as a reset-statistics command if it is exactly one of the counter-clearing
+/// commands generated for this OS. Anything else (pipe, redirect, another verb, a config line) is refused.
+pub fn check_reset_stats(os: &str, cmd: &str) -> Result<(), String> {
+    let c = cmd.trim();
+    if c.is_empty() || c.len() > 60 || c.chars().any(|ch| ch.is_control()) || c.contains(['|', ';', '<', '>', '&', '`', '$', '\\']) {
+        return Err(format!("not allowed as a reset-statistics command: '{c}'"));
+    }
+    if reset_stats_cmds(os).contains(&c) { Ok(()) } else { Err(format!("not a reset-statistics command: '{c}'")) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +185,21 @@ mod tests {
                        ("arubacx", "switchport trunk allowed vlan add 120"), ("aruba", "vlan trunk allowed 120"), ("cisco", "switchport trunk allowed vlan add 1")] {
             assert!(check_change(v, c).is_err(), "{v} {c}");
         }
+    }
+    #[test]
+    fn reset_stats_only_counters() {
+        // the generated commands are accepted for their OS
+        for (os, c) in [("ios", "clear counters"), ("ios", "clear spanning-tree counters"),
+                        ("nxos", "clear counters interface all"), ("nxos", "clear spanning-tree counters")] {
+            assert!(check_reset_stats(os, c).is_ok(), "{os} {c}");
+        }
+        // anything else is refused - including the traffic-affecting detected-protocols and any config / pipe
+        for (os, c) in [("ios", "clear spanning-tree detected-protocols"), ("ios", "reload"), ("ios", "clear counters | x"),
+                        ("ios", "clear ip route *"), ("ios", "write memory"), ("ios", "clear counters interface all"),
+                        ("nxos", "clear counters"), ("other", "clear counters"), ("ios", "")] {
+            assert!(check_reset_stats(os, c).is_err(), "{os} {c}");
+        }
+        assert!(reset_stats_cmds("aruba").is_empty());
     }
     #[test]
     fn blocks_writes() {

@@ -54,6 +54,7 @@ struct Sw {
 #[allow(dead_code)]
 struct Plan {
     id: String,
+    kind: String, // "vlan" (VLAN push) or "resetstats" (zero counters only)
     site: String,
     dir: PathBuf,
     rollback_min: u32,
@@ -97,6 +98,8 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
     if !dry_run && util::s(b, "confirm").trim() != sws_in.len().to_string() {
         return Err(format!("type {} to confirm the change", sws_in.len()));
     }
+    let kind = { let k = util::s(b, "kind"); if k.is_empty() { "vlan".to_string() } else { k } };
+    if !["vlan", "resetstats"].contains(&kind.as_str()) { return Err(format!("unknown change kind '{kind}'")); }
     let rollback_min = util::i(b, "rollbackMin", 10).max(0) as u32;
     if rollback_min != 0 && !(MIN_ROLLBACK..=MAX_ROLLBACK).contains(&rollback_min) { return Err(format!("rollback timer must be {MIN_ROLLBACK}-{MAX_ROLLBACK} minutes or off")); }
     let mut sws = HashMap::new();
@@ -104,6 +107,12 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
         let (id, ip, hostname, vendor) = (util::s(s, "id"), util::s(s, "ip").trim().to_string(), util::s(s, "hostname").trim().to_string(), util::s(s, "vendor"));
         if id.is_empty() || hostname.is_empty() { return Err("switch without id or hostname".into()); }
         if !util::is_ipv4(&ip) && !util::is_host(&ip) { return Err(format!("{hostname}: invalid IP '{ip}'")); }
+        if kind == "resetstats" {
+            // no commands come from the page: they are generated per OS once connected (guard::reset_stats_cmds)
+            if vendor != "cisco" { return Err(format!("{hostname}: resetting statistics is only supported on Cisco switches")); }
+            sws.insert(id.clone(), Sw { id, ip, hostname, vendor, commands: vec![], ..Default::default() });
+            continue;
+        }
         if !["cisco", "arubacx", "aruba"].contains(&vendor.as_str()) { return Err(format!("{hostname}: VLAN push is not supported for '{vendor}'")); }
         let commands: Vec<String> = s.get("commands").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|y| y.trim().to_string())).collect()).unwrap_or_default();
         if commands.is_empty() { return Err(format!("{hostname}: no commands")); }
@@ -116,14 +125,14 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
     let dir = app().data_dir.join("changes").join(format!("{}_{}{}", chrono::Local::now().format("%Y-%m-%d_%H%M%S"), util::safe_name(&site), if dry_run { "_dry-run" } else { "" }));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let plan_json = json!({
-        "id": id, "site": site, "approved": util::now_s(), "dryRun": dry_run, "rollbackMin": rollback_min, "saveAfter": util::b(b, "saveAfter"),
+        "id": id, "kind": kind, "site": site, "approved": util::now_s(), "dryRun": dry_run, "rollbackMin": rollback_min, "saveAfter": util::b(b, "saveAfter"),
         "summary": util::s(b, "summary"), "tool": format!("NETCOLLECT Desktop {}", crate::VERSION),
         "switches": sws_in.iter().map(|s| json!({ "hostname": util::s(s, "hostname"), "ip": util::s(s, "ip"), "vendor": util::s(s, "vendor"), "commands": s.get("commands") })).collect::<Vec<_>>(),
     });
     std::fs::write(dir.join("plan.json"), serde_json::to_string_pretty(&plan_json).unwrap()).map_err(|e| e.to_string())?;
     let job = jobs::create("change", &util::s(b, "siteId"), &site);
-    let plan = Plan { id: id.clone(), site, dir: dir.clone(), rollback_min, save_after: util::b(b, "saveAfter"), dry_run, login, sws, job };
-    log::info(&format!("change {id} approved{}: {} switch(es), rollback {} min, audit log {}", if dry_run { " (dry run)" } else { "" }, plan.sws.len(), rollback_min, dir.display()));
+    let plan = Plan { id: id.clone(), kind: kind.clone(), site, dir: dir.clone(), rollback_min, save_after: util::b(b, "saveAfter"), dry_run, login, sws, job };
+    log::info(&format!("change {id} ({kind}) approved{}: {} switch(es), rollback {} min, audit log {}", if dry_run { " (dry run)" } else { "" }, plan.sws.len(), rollback_min, dir.display()));
     PLANS.lock().unwrap().insert(id.clone(), Arc::new(Mutex::new(plan)));
     Ok(json!({ "id": id, "dir": dir.display().to_string() }))
 }
@@ -194,7 +203,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
     };
     let host = sw.hostname.clone();
     let aud = |line: &str| { let p = plan.lock().unwrap(); audit(&p, &host, line); };
-    let mutating = ["save", "arm", "apply", "confirm", "revert"].contains(&step.as_str());
+    let mutating = ["save", "arm", "apply", "confirm", "revert", "clearstats"].contains(&step.as_str());
     if mutating && dry_run { return Err("dry run: nothing is changed on the switches".into()); }
     if sw.done && step != "disconnect" { return Err("this switch is finished".into()); }
 
@@ -350,6 +359,29 @@ pub fn step(b: &Obj) -> Result<Value, String> {
             // always leave configuration mode
             if c.prompt.trim() != exec_prompt.trim() { let _ = run_cfg(&mut c, "end", &[], 20000); }
             if let Some(f) = &failed { aud(&format!("STOPPED: {f}")); }
+            json!({ "ok": failed.is_none(), "error": failed, "lines": log_out })
+        }
+        "clearstats" => {
+            // Reset statistics: zero the interface and spanning-tree counters. The commands are generated
+            // here from the switch OS (never taken from the page) and each is re-checked. Nothing in the
+            // configuration changes, so there is no save, no rollback and no post-check.
+            if !sw.connected { return Err("connect first".into()); }
+            let cmds = guard::reset_stats_cmds(&sw.os);
+            if cmds.is_empty() { return Err(format!("resetting statistics is not supported on '{}'", sw.os)); }
+            let s = session(&key)?;
+            let mut c = s.lock().unwrap();
+            let confirm_q = rx(r"(?i)\[confirm\]\s*$"); // IOS asks "...on all interfaces [confirm]"
+            let mut log_out = vec![];
+            let mut failed: Option<String> = None;
+            for cmd in cmds {
+                guard::check_reset_stats(&sw.os, cmd)?;
+                let at = c.prompt.clone();
+                let o = match run_cfg(&mut c, cmd, &[(&confirm_q, "\r")], 60000) { Ok(o) => o, Err(e) => { failed = Some(e); break; } };
+                aud(&format!("{} {cmd}{}", at.trim_end(), if o.trim().is_empty() { String::new() } else { format!("\n{o}") }));
+                log_out.push(json!({ "cmd": cmd, "out": o }));
+                if let Some(e) = cli_error(&o) { failed = Some(format!("'{cmd}': {e}")); break; }
+            }
+            if let Some(f) = &failed { aud(&format!("STOPPED: {f}")); } else { sw.done = true; aud("DONE (statistics reset)"); }
             json!({ "ok": failed.is_none(), "error": failed, "lines": log_out })
         }
         "disconnect" => {

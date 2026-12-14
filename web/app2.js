@@ -602,6 +602,7 @@ function deviceActions(sw) {
   const acts = [];
   if (sw.ip) acts.push({ key: 'ssh', label: 'SSH', cls: 'primary', title: 'Open an SSH session (also: double-click)', fn: () => openSsh(sw) });
   if (APP && sw.ip && (!sw.kind || sw.kind === 'switch')) acts.push({ key: 'collect', label: 'Collect now', title: 'Read this switch again (read-only)', fn: () => { const keep = P.activeSiteId; P.activeSiteId = sw.siteId; startCollect([sw]); P.activeSiteId = keep; } });
+  if (resetStatsOk(sw)) acts.push({ key: 'resetstats', label: 'Reset statistics…', title: 'Zero the interface and spanning-tree topology-change counters for a fresh view (statistics only – no config change)', fn: () => resetStatsDialog(sw) });
   if (sw.data?.cfgId) {
     acts.push({ key: 'cfgview', label: 'Show running-config', title: 'The configuration collected from the switch (kept encrypted on this PC)', fn: () => showConfig(sw) });
     acts.push({ key: 'cfgdl', label: 'Download running-config', fn: () => downloadConfig(sw) });
