@@ -49,3 +49,4 @@ if (gen.status === 0) { const t = fs.readFileSync(require('os').tmpdir() + '/oui
   assert.strictEqual(old.fortiManaged, null, 'older collection without the mode: unknown');
   console.log('ok - FortiSwitch managed / standalone detection'); }
 require('./test-drawio.js');
+require('./test-suggest.js');
