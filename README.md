@@ -9,7 +9,7 @@ Spanning tree, LLDP, interfaces, Layer 3, running/startup-config, time/NTP and r
 
 ## What this is
 
-NETCOLLECT Desktop is NETCOLLECT 3.21.1 rebuilt as a [Tauri 2](https://tauri.app) app. It has the same features: the topology drawing with moveable devices and cables, the Spanning-Tree, Layer 3, Interfaces, LLDP, Ping and Insights pages, scan & collect, per-site and per-switch logins, the encrypted vault, scheduled collects, running- vs startup-config checks, VRRP/HSRP, and every export.
+NETCOLLECT Desktop is NETCOLLECT 3.21.1 rebuilt as a [Tauri 2](https://tauri.app) app. It has the same features: the topology drawing with moveable devices and cables, the Spanning-Tree, Layer 3, Interfaces, LLDP, Ping and Suggestions (formerly Insights) pages, scan & collect, per-site and per-switch logins, the encrypted vault, scheduled collects, running- vs startup-config checks, VRRP/HSRP, and every export.
 
 NETCOLLECT 3.x (the C# + Edge version in the `netcollect` repository) is kept as its own program and is updated separately. This repository started from its 3.21.1 page; changes are not shared automatically.
 
