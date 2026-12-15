@@ -203,7 +203,31 @@ function pushPortHtml(x) {
     ${row('already tagged', `<span class="mono" title="${esc(x.tagTxt)}">${esc(short)}</span>${x.tagN ? ` <span class="muted">(${x.tagN} VLAN${x.tagN > 1 ? 's' : ''}, all stay)</span>` : ''}`)}
     ${x.unt ? row(x.untLabel, `<span class="mono">${esc(x.unt)}</span> <span class="muted">(not changed)</span>`) : ''}</div>`;
 }
+/** the Push changes page: one place for everything that is sent to switches */
+const PUSH_MODES = [['pending', 'Pending changes'], ['vlans', 'Add VLANs'], ['stats', 'Clear statistics']];
 function renderPush(pg) {
+  const n = pendSite().length;
+  ui.pushMode ||= n ? 'pending' : 'vlans';
+  pg.innerHTML = `<h2>Push changes · ${esc(site().name)}</h2>
+    <div style="border:1px solid var(--amber);border-radius:10px;padding:10px 14px;margin:6px 0 12px;max-width:1100px">
+      <b style="color:var(--amber)">This page changes switches.</b> Nothing is sent until you have read every line for every switch, ticked that you read them and typed the number of switches.
+      Each switch runs through fixed steps: read it again and compare with what was collected → save → arm an automatic rollback → apply → log in again → check every change and that nothing else broke → cancel the rollback and save.</div>
+    <div class="row" style="gap:6px;margin-bottom:12px">${PUSH_MODES.map(([k, l]) => `<button class="btn ${ui.pushMode === k ? 'on' : ''}" data-pmode="${k}">${l}${k === 'pending' && n ? ` <span class="badge warn">${n}</span>` : ''}</button>`).join('')}</div>
+    <div id="pushBody"></div>`;
+  $$('[data-pmode]', pg).forEach(b => b.onclick = () => { ui.pushMode = b.dataset.pmode; renderMain(); });
+  const body = $('#pushBody', pg);
+  if (ui.pushMode === 'pending') return renderPending(body, pg);
+  if (ui.pushMode === 'stats') return renderStatsMode(body);
+  return renderPushVlans(body);
+}
+function renderStatsMode(el) {
+  el.innerHTML = `<div class="card" style="max-width:1100px"><h3 style="margin-top:0">Clear statistics</h3>
+    <p>Zeroes the interface and spanning-tree counters on the switches you pick, so you get a fresh view to find bad ports and rogue switches. Only counters are cleared: no configuration change, nothing is saved. Afterwards each switch is read again (read-only) to show the fresh counters.</p>
+    <p class="muted">Cisco IOS / NX-OS, ArubaOS-Switch and AOS-CX. You review the exact lines for every switch before anything runs.</p>
+    <button class="btn primary" id="stPick">Pick switches…</button></div>`;
+  $('#stPick', el).onclick = () => resetStatsDialog(null);
+}
+function renderPushVlans(pg) {
   const st = pushSt();
   const { vlans, errs } = pushVlans();
   const all = siteSw().filter(s => (!s.kind || s.kind === 'switch') && s.data && !s.stub);
@@ -213,7 +237,7 @@ function renderPush(pg) {
   const running = st.run && st.run.state === 'running';
   const stepTxt = s => ({ connect: 'connecting', pre: 'pre-check', save: 'saving', arm: 'arming rollback', apply: 'applying', reconnect: 'reconnecting', post: 'post-check', confirm: 'confirming', done: 'done', failed: 'FAILED', stopped: 'stopped', dry: 'dry run OK', skipped: 'skipped' })[s] || s || '';
   const rs = id => st.run?.sw?.[id];
-  pg.innerHTML = `<h2>Push VLANs · ${esc(site().name)}</h2>
+  pg.innerHTML = `<div style="display:none"></div>
     <div style="border:1px solid var(--amber);border-radius:10px;padding:10px 14px;margin:6px 0 14px;max-width:1100px">
       <b style="color:var(--amber)">This page changes switches.</b> Nothing is sent until you have read the commands and approved them. Each switch is done on its own, edge switches first, and the run stops at the first problem:
       read the switch again and compare with the plan → save → arm an automatic rollback → apply → log in again → compare before / after → cancel the rollback and save.
@@ -261,7 +285,7 @@ function renderPush(pg) {
     ${st.run ? `<h3 class="tch">Run log ${st.run.dry ? '(dry run)' : ''}</h3><pre class="cli" id="pLog" style="max-height:420px">${esc(st.run.log.join('\n'))}</pre>
       ${st.run.state !== 'running' && st.run.changed?.length ? `<button class="btn" id="pRecollect">Collect the changed switch(es) again</button>` : ''}` : ''}`;
 
-  const re = () => renderPush(pg);
+  const re = () => renderMain();
   // VLAN fields: store on every keystroke, redraw after the focus has moved, then put the focus back (Tab / Shift+Tab / click)
   const reKeep = () => setTimeout(() => {
     const a = document.activeElement, inPg = a && pg.contains(a);

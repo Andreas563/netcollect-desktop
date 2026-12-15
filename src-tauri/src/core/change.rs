@@ -47,6 +47,8 @@ struct Sw {
     checkpoint: String,
     applied: bool,
     reconnected: bool,
+    hostname_after: String, // config changes: the hostname the switch has after the change (empty = unchanged)
+    ip_after: String,       // config changes: the management IP after the change (empty = unchanged)
     verified: bool,
     done: bool,
 }
@@ -54,7 +56,7 @@ struct Sw {
 #[allow(dead_code)]
 struct Plan {
     id: String,
-    kind: String, // "vlan" (VLAN push) or "resetstats" (zero counters only)
+    kind: String, // "vlan" (VLAN push), "config" (Push changes) or "resetstats" (zero counters only)
     site: String,
     dir: PathBuf,
     rollback_min: u32,
@@ -99,7 +101,7 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
         return Err(format!("type {} to confirm the change", sws_in.len()));
     }
     let kind = { let k = util::s(b, "kind"); if k.is_empty() { "vlan".to_string() } else { k } };
-    if !["vlan", "resetstats"].contains(&kind.as_str()) { return Err(format!("unknown change kind '{kind}'")); }
+    if !["vlan", "resetstats", "config"].contains(&kind.as_str()) { return Err(format!("unknown change kind '{kind}'")); }
     let rollback_min = util::i(b, "rollbackMin", 10).max(0) as u32;
     if rollback_min != 0 && !(MIN_ROLLBACK..=MAX_ROLLBACK).contains(&rollback_min) { return Err(format!("rollback timer must be {MIN_ROLLBACK}-{MAX_ROLLBACK} minutes or off")); }
     let mut sws = HashMap::new();
@@ -117,6 +119,19 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
                 return Err(format!("{hostname}: the reviewed commands are not the reset-statistics commands for this switch"));
             }
             sws.insert(id.clone(), Sw { id, ip, hostname, vendor, commands, ..Default::default() });
+            continue;
+        }
+        if kind == "config" {
+            if !["cisco", "arubacx", "aruba"].contains(&vendor.as_str()) { return Err(format!("{hostname}: pushing changes is not supported for '{vendor}'")); }
+            let commands: Vec<String> = s.get("commands").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|y| y.trim().to_string())).filter(|y| !y.is_empty()).collect()).unwrap_or_default();
+            if commands.is_empty() { return Err(format!("{hostname}: no commands")); }
+            if commands.len() > 2000 { return Err(format!("{hostname}: too many commands")); }
+            for c in &commands { guard::check_config(&vendor, c).map_err(|e| format!("{hostname}: {e}"))?; }
+            let hostname_after = util::s(s, "hostnameAfter").trim().to_string();
+            if !hostname_after.is_empty() && !Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,62}$").unwrap().is_match(&hostname_after) { return Err(format!("{hostname}: invalid new hostname '{hostname_after}'")); }
+            let ip_after = util::s(s, "ipAfter").trim().to_string();
+            if !ip_after.is_empty() && !util::is_ipv4(&ip_after) { return Err(format!("{hostname}: invalid new IP '{ip_after}'")); }
+            sws.insert(id.clone(), Sw { id, ip, hostname, vendor, commands, hostname_after, ip_after, ..Default::default() });
             continue;
         }
         if !["cisco", "arubacx", "aruba"].contains(&vendor.as_str()) { return Err(format!("{hostname}: VLAN push is not supported for '{vendor}'")); }
@@ -150,8 +165,13 @@ fn base_host(prompt: &str) -> String {
 /// Send one configuration line and wait for any prompt of this switch (exec or config mode).
 /// `answers`: questions the switch may ask for this command and what to answer.
 fn run_cfg(c: &mut Collector, cmd: &str, answers: &[(&Regex, &str)], timeout_ms: u128) -> Result<String, String> {
+    run_cfg_alt(c, cmd, answers, timeout_ms, None)
+}
+/// as run_cfg, but also accepts the prompt of `alt` (the new hostname, after a "hostname" line)
+fn run_cfg_alt(c: &mut Collector, cmd: &str, answers: &[(&Regex, &str)], timeout_ms: u128, alt: Option<&str>) -> Result<String, String> {
     let host = base_host(&c.prompt);
-    let prx = rx(&format!(r"^{}(\([^)]*\))?\s*[#>]$", regex::escape(&host)));
+    let hosts = match alt { Some(a) if !a.is_empty() => format!("(?:{}|{})", regex::escape(&host), regex::escape(a)), _ => regex::escape(&host) };
+    let prx = rx(&format!(r"(?i)^{hosts}(\([^)]*\))?\s*[#>]$"));
     let start = c.s().len();
     let nl = c.s().newline();
     c.s().write_raw(&format!("{cmd}{nl}"))?;
@@ -202,10 +222,10 @@ pub fn step(b: &Obj) -> Result<Value, String> {
     let sw_id = util::s(b, "sw");
     let step = util::s(b, "step");
     let key = format!("{}|{sw_id}", util::s(b, "id"));
-    let (mut sw, login, rollback_min, save_after, dry_run, job) = {
+    let (mut sw, login, rollback_min, save_after, dry_run, job, kind) = {
         let p = plan.lock().unwrap();
         let sw = p.sws.get(&sw_id).cloned().ok_or("switch is not in the approved plan")?;
-        (sw, Login { user: p.login.user.clone(), pw: p.login.pw.clone(), enable: p.login.enable.clone(), legacy: p.login.legacy, parallel: 1, site_key: p.login.site_key.clone(), telnet: false }, p.rollback_min, p.save_after, p.dry_run, p.job.clone())
+        (sw, Login { user: p.login.user.clone(), pw: p.login.pw.clone(), enable: p.login.enable.clone(), legacy: p.login.legacy, parallel: 1, site_key: p.login.site_key.clone(), telnet: false }, p.rollback_min, p.save_after, p.dry_run, p.job.clone(), p.kind.clone())
     };
     let host = sw.hostname.clone();
     let aud = |line: &str| { let p = plan.lock().unwrap(); audit(&p, &host, line); };
@@ -216,11 +236,13 @@ pub fn step(b: &Obj) -> Result<Value, String> {
     let out: Value = match step.as_str() {
         "connect" => {
             SESS.lock().unwrap().remove(&key); // a new connection replaces an old one
-            let (u, p, e) = collector::resolve_login(&sw.ip, &login);
+            let (u, p, e) = collector::resolve_login(&sw.ip, &login); // the login saved for the old address
             if u.is_empty() || p.is_empty() { return Err("no login for this switch".into()); }
-            let item = job.add_item(crate::obj! { "ip" => sw.ip.clone(), "hostname" => host.clone(), "vendor" => sw.vendor.clone(), "status" => "connecting", "msg" => "" });
+            // after a management-IP change the switch is reached on its new address
+            let target = if sw.applied && !sw.ip_after.is_empty() { sw.ip_after.clone() } else { sw.ip.clone() };
+            let item = job.add_item(crate::obj! { "ip" => target.clone(), "hostname" => host.clone(), "vendor" => sw.vendor.clone(), "status" => "connecting", "msg" => "" });
             let mut c = Collector {
-                job: job.clone(), item, ip: sw.ip.clone(), user: u, pw: p, enable_pw: e, run_dir: plan.lock().unwrap().dir.clone(),
+                job: job.clone(), item, ip: target.clone(), user: u, pw: p, enable_pw: e, run_dir: plan.lock().unwrap().dir.clone(),
                 known_hosts: collector::known_hosts_path(), vendor: sw.vendor.clone(), prompt: String::new(), legacy: login.legacy, telnet: false,
                 telnet_fallback: false, user_prompts: 0, gated: None, s: None,
             };
@@ -228,16 +250,18 @@ pub fn step(b: &Obj) -> Result<Value, String> {
             c.open_ssh()?;
             let prompt_host = base_host(&c.prompt);
             // the device must be the one that was reviewed: same hostname in the prompt (ProVision may shorten long names)
-            let (a, h) = (prompt_host.to_lowercase(), host.to_lowercase());
-            if !(a == h || (a.len() >= 10 && h.starts_with(&a))) {
-                aud(&format!("REFUSED: {} answers as '{prompt_host}', the plan is for '{host}'", sw.ip));
-                return Err(format!("{} answers as '{prompt_host}', not '{host}' - wrong device, nothing was changed", sw.ip));
+            let a = prompt_host.to_lowercase();
+            let same = |h: &str| { let h = h.to_lowercase(); !h.is_empty() && (a == h || (a.len() >= 10 && h.starts_with(&a))) };
+            // after a hostname change the switch answers with its new name
+            if !(same(&host) || (sw.applied && same(&sw.hostname_after))) {
+                aud(&format!("REFUSED: {target} answers as '{prompt_host}', the plan is for '{host}'"));
+                return Err(format!("{target} answers as '{prompt_host}', not '{host}' - wrong device{}", if sw.applied { "" } else { ", nothing was changed" }));
             }
             let ver = c.run_cmd(if sw.vendor == "aruba" { "show system" } else { "show version" }, 60000).map_err(cerr)?;
             sw.os = os_of(&sw.vendor, &ver);
             if sw.applied { sw.reconnected = true; }
             sw.connected = true;
-            aud(&format!("connected to {} as {} ({}, {} ms){}", sw.ip, c.user, sw.os, t.elapsed().as_millis(), if sw.applied { " - reconnect after the change" } else { "" }));
+            aud(&format!("connected to {} as {} ({}, {} ms){}", target, c.user, sw.os, t.elapsed().as_millis(), if sw.applied { " - reconnect after the change" } else { "" }));
             let prompt = c.prompt.clone();
             SESS.lock().unwrap().insert(key.clone(), Arc::new(Mutex::new(c)));
             json!({ "prompt": prompt, "os": sw.os, "ms": t.elapsed().as_millis() as u64 })
@@ -354,18 +378,54 @@ pub fn step(b: &Obj) -> Result<Value, String> {
             let mut log_out = vec![];
             sw.applied = true; // from here on the switch counts as changed, even if a line fails
             let mut failed: Option<String> = None;
-            for cmd in &sw.commands {
-                guard::check_change(&sw.vendor, cmd)?;
-                let at = c.prompt.clone();
-                let o = match run_cfg(&mut c, cmd, &[], 60000) { Ok(o) => o, Err(e) => { failed = Some(e); break; } };
-                aud(&format!("{} {cmd}{}", at.trim_end(), if o.trim().is_empty() { String::new() } else { format!("\n{o}") }));
-                log_out.push(json!({ "cmd": cmd, "out": o }));
-                if let Some(e) = cli_error(&o) { failed = Some(format!("'{cmd}': {e}")); break; }
+            let mut dropped = false; // the connection went away on the management-IP line (expected)
+            if kind == "config" {
+                // the engine enters configuration mode; every line of the change must run inside it
+                let enter = if sw.vendor == "aruba" { "configure" } else { "configure terminal" };
+                match run_cfg(&mut c, enter, &[], 30000) {
+                    Ok(o) => { aud(&format!("{} {enter}", exec_prompt.trim_end())); if let Some(e) = cli_error(&o) { failed = Some(format!("'{enter}': {e}")); } }
+                    Err(e) => failed = Some(e),
+                }
+                let alt = sw.hostname_after.clone();
+                let cmds = sw.commands.clone();
+                for (i, cmd) in cmds.iter().enumerate() {
+                    if failed.is_some() { break; }
+                    guard::check_config(&sw.vendor, cmd)?;
+                    if !c.prompt.contains('(') { failed = Some(format!("the switch left configuration mode before '{cmd}' - stopped (a line like 'exit' at the top level ends configuration mode)")); break; }
+                    let at = c.prompt.clone();
+                    let ipline = !sw.ip_after.is_empty() && i + 1 == cmds.len(); // the management-IP line is always the last one
+                    let o = match run_cfg_alt(&mut c, cmd, &[], if ipline { 15000 } else { 60000 }, if alt.is_empty() { None } else { Some(alt.as_str()) }) {
+                        Ok(o) => o,
+                        Err(e) => {
+                            if ipline && (c.s().exited() || e.contains("no prompt") || e.contains("connection closed")) {
+                                aud(&format!("{} {cmd}\n(the connection to the old address ended - expected after a management-IP change)", at.trim_end()));
+                                log_out.push(json!({ "cmd": cmd, "out": "(connection to the old address ended - expected)" }));
+                                dropped = true;
+                                
+                                break;
+                            }
+                            failed = Some(e); break;
+                        }
+                    };
+                    aud(&format!("{} {cmd}{}", at.trim_end(), if o.trim().is_empty() { String::new() } else { format!("\n{o}") }));
+                    log_out.push(json!({ "cmd": cmd, "out": o }));
+                    if let Some(e) = cli_error(&o) { failed = Some(format!("'{cmd}': {e}")); break; }
+                }
+            } else {
+                for cmd in &sw.commands {
+                    guard::check_change(&sw.vendor, cmd)?;
+                    let at = c.prompt.clone();
+                    let o = match run_cfg(&mut c, cmd, &[], 60000) { Ok(o) => o, Err(e) => { failed = Some(e); break; } };
+                    aud(&format!("{} {cmd}{}", at.trim_end(), if o.trim().is_empty() { String::new() } else { format!("\n{o}") }));
+                    log_out.push(json!({ "cmd": cmd, "out": o }));
+                    if let Some(e) = cli_error(&o) { failed = Some(format!("'{cmd}': {e}")); break; }
+                }
             }
             // always leave configuration mode
-            if c.prompt.trim() != exec_prompt.trim() { let _ = run_cfg(&mut c, "end", &[], 20000); }
+            // (configuration prompts carry a context in brackets on every vendor: (config), (config-if), (vlan-10), (eth-1))
+            if !dropped && (c.prompt.trim() != exec_prompt.trim() && (kind != "config" || c.prompt.contains('('))) { let _ = run_cfg_alt(&mut c, "end", &[], 20000, if sw.hostname_after.is_empty() { None } else { Some(sw.hostname_after.as_str()) }); }
             if let Some(f) = &failed { aud(&format!("STOPPED: {f}")); }
-            json!({ "ok": failed.is_none(), "error": failed, "lines": log_out })
+            json!({ "ok": failed.is_none(), "error": failed, "lines": log_out, "dropped": dropped })
         }
         "clearstats" => {
             // Reset statistics: zero the interface and spanning-tree counters. The commands are generated

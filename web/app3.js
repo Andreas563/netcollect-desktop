@@ -25,10 +25,10 @@ function renderSwitches(pg) {
   const rows = siteSw().filter(s => !ui.filter || (s.hostname + ' ' + s.ip + ' ' + s.model).toLowerCase().includes(ui.filter.toLowerCase()));
   const cols = [
     { k: '_x', h: `<input type="checkbox" id="swAll" title="Select all shown" ${rows.length && rows.every(r => ui.multi.has(r.id)) ? 'checked' : ''}>`, v: () => '', html: s => `<input type="checkbox" data-pick="${s.id}" ${ui.multi.has(s.id) ? 'checked' : ''}>` },
-    { k: 'h', h: 'Hostname', v: s => s.hostname, html: s => `<input type="text" data-id="${s.id}" data-f="hostname" value="${esc(s.hostname)}">` },
-    { k: 'ip', h: 'Mgmt IP', v: s => s.ip, sv: s => (s.ip || '').split('.').map(x => x.padStart(3, '0')).join('.'), html: s => `<input type="text" data-id="${s.id}" data-f="ip" value="${esc(s.ip || '')}" placeholder="–" style="font-family:var(--mono)">` },
-    { k: 'v', h: 'Vendor', v: s => s.vendor, html: s => `<select data-id="${s.id}" data-f="vendor">${Object.entries(VENDORS).map(([k, v]) => `<option value="${k}" ${s.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}<option value="" ${!s.vendor ? 'selected' : ''}>–</option></select>` },
-    { k: 'm', h: 'Model', v: s => s.model, html: s => `<input type="text" data-id="${s.id}" data-f="model" value="${esc(s.model || '')}">` },
+    { k: 'h', h: 'Hostname', v: s => s.hostname, html: s => { const p = pendGet(s, 'hostname', '', 'value'); return `<input type="text" data-id="${s.id}" data-f="hostname" value="${esc(p ? p.to : s.hostname)}"${p ? ` class="pendv" title="pending on the switch: ${esc(s.hostname)} → ${esc(p.to)}"` : ''}>`; } },
+    { k: 'ip', h: 'Mgmt IP', v: s => s.ip, sv: s => (s.ip || '').split('.').map(x => x.padStart(3, '0')).join('.'), html: s => { const p = pendGet(s, 'ip', '', 'value'); return `<input type="text" data-id="${s.id}" data-f="ip" value="${esc(p ? p.to : s.ip || '')}" placeholder="–" style="font-family:var(--mono)"${p ? ` class="pendv" title="pending on the switch: ${esc(s.ip)} → ${esc(p.to)}"` : ''}>`; } },
+    { k: 'v', h: 'Vendor', v: s => s.vendor, html: s => s.data && !s.stub ? `<span title="Read from the switch – collect again to update">${esc(VENDORS[s.vendor] || s.vendor || '–')}</span>` : `<select data-id="${s.id}" data-f="vendor">${Object.entries(VENDORS).map(([k, v]) => `<option value="${k}" ${s.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}<option value="" ${!s.vendor ? 'selected' : ''}>–</option></select>` },
+    { k: 'm', h: 'Model', v: s => s.model, html: s => s.data && !s.stub && s.model ? `<span class="mono" title="Read from the switch – collect again to update">${esc(s.model)}</span>` : `<input type="text" data-id="${s.id}" data-f="model" value="${esc(s.model || '')}">` },
     { k: 'mn', h: 'Model name', v: s => modelName(s) },
     { k: 'r', h: 'Role', v: s => s.role, html: s => `<select data-id="${s.id}" data-f="role">${ROLES.map(r => `<option ${s.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select>` },
     { k: 'ty', h: 'Type', v: s => s.kind || 'switch', html: s => `<select data-id="${s.id}" data-f="kind">${[['switch', 'Switch'], ['router', 'Router/GW'], ['firewall', 'Firewall'], ['ap', 'Access point']].map(([k, l]) => `<option value="${k}" ${(s.kind || 'switch') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` },
@@ -47,7 +47,7 @@ function renderSwitches(pg) {
     { k: 'c', h: 'Collected', v: s => s.data?.collected || s.importedAt || '', html: s => esc((s.data?.collected || s.importedAt || '').slice(0, 16).replace('T', ' ')) },
     { k: 'a', h: '', v: () => '', html: s => `<a href="#" data-goto="${s.id}" title="Show on topology">◎</a> &nbsp;<a href="#" data-del="${s.id}" title="Remove" style="color:var(--red)">✕</a>` },
   ];
-  pg.innerHTML = `<h2>Devices · ${esc(site().name)}</h2><p class="lead">Switches, routers, firewalls and access points in this site. Edit names, management IPs, type and vendor here – collecting, SSH and the SecureCRT export use this list. “LLDP discovered” devices were seen as neighbours but not collected yet.</p>
+  pg.innerHTML = `<h2>Devices · ${esc(site().name)}</h2><p class="lead">Switches, routers, firewalls and access points in this site. Edit names, management IPs and type here – collecting, SSH and the SecureCRT export use this list. Open ▸ on a collected switch to see and change its interfaces; changes to a switch wait under ⇪ Push changes until you review and push them. Values read from a switch (vendor, model, serial, MAC) cannot be edited. “LLDP discovered” devices were seen as neighbours but not collected yet.</p>
     <div class="row" style="margin-bottom:10px"><input type="text" id="swFilter" placeholder="Filter…" value="${esc(ui.filter)}" style="width:220px">
     <button class="btn primary" onclick="addSwitchDialog()">＋ Add device</button><button class="btn" id="bulkAdd">Paste list…</button>${APP ? '<button class="btn" id="swReset" title="Zero the interface and spanning-tree topology-change counters for a fresh view (Cisco, ArubaOS-Switch, AOS-CX – statistics only)">⟲ Reset statistics…</button>' : ''}
     <span class="muted" style="margin-left:auto">${rows.length} device(s) · ${rows.filter(s => s.ip).length} with IP</span></div>
@@ -69,8 +69,9 @@ function renderSwitches(pg) {
   $('#bkClear').onclick = () => { ui.multi.clear(); renderSwitches(pg); };
   $('#bkShow').onclick = () => { selectIds(picked().map(s => s.id), false); go('topology'); };
   syncBar();
+  devExpand(pg, () => renderSwitches(pg));
   $('#swFilter').oninput = e => { ui.filter = e.target.value; renderSwitches(pg); const f = $('#swFilter'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); };
-  $$('[data-f]', pg).forEach(inp => inp.onchange = () => { const s = swById(inp.dataset.id); if (inp.dataset.f === 'ip') { if (!setIpByHand(s, inp.value)) { inp.value = s.ip || ''; return; } } else s[inp.dataset.f] = inp.value.trim(); if (inp.dataset.f === 'ip' || inp.dataset.f === 'vendor') { if (s.stub && s.ip) { /* keep stub until collected */ } } save(); renderSites(); });
+  $$('[data-f]', pg).forEach(inp => inp.onchange = () => { const s = swById(inp.dataset.id); if (inp.dataset.f === 'hostname' || (inp.dataset.f === 'ip' && chgOk(s))) { editHostOrIp(s, inp.dataset.f, inp.value, () => { renderSwitches(pg); renderSites(); }); return; } if (inp.dataset.f === 'ip') { if (!setIpByHand(s, inp.value)) { inp.value = s.ip || ''; return; } } else s[inp.dataset.f] = inp.value.trim(); if (inp.dataset.f === 'ip' || inp.dataset.f === 'vendor') { if (s.stub && s.ip) { /* keep stub until collected */ } } save(); renderSites(); });
   $$('[data-cfgv]', pg).forEach(a => a.onclick = e => { e.preventDefault(); showConfig(swById(a.dataset.cfgv)); });
   $$('[data-cfgd]', pg).forEach(a => a.onclick = e => { e.preventDefault(); downloadConfig(swById(a.dataset.cfgd)); });
   $$('[data-cfgdiff]', pg).forEach(a => a.onclick = e => { e.preventDefault(); showCfgDiff(swById(a.dataset.cfgdiff)); });
@@ -452,7 +453,23 @@ document.addEventListener('drop', e => {
   if (fs.length === 1 && /\.json$/i.test(fs[0].name)) return openProjectFile(fs[0]);
   handleFiles(fs);
 });
+/** a separate window (opened from Push changes) that only shows the running ping; it never saves the project */
+const PINGWIN = APP && /^#pingwin/.test(location.hash) ? (decodeURIComponent(location.hash.split('=')[1] || '') || true) : null;
+async function initPingWin() {
+  try { const r = await fetch('/api/state', { headers: { 'X-STP-Token': APP.token } }); const d = await r.json(); if (d && Array.isArray(d.sites) && d.sites.length) P = d; } catch (e) { console.error(e); }
+  APP.ready = false;   // save() does nothing in this window
+  normalizeProject();
+  if (PINGWIN !== true && P.sites.some(x => x.id === PINGWIN)) P.activeSiteId = PINGWIN;
+  applyTheme();
+  document.body.classList.add('pingwin');
+  document.title = `Ping · ${site().name} – NETCOLLECT`;
+  ui.tab = 'ping';
+  const pg = $('#main'); pg.innerHTML = '<div class="view"><div class="page" id="pingPage"></div></div>';
+  renderPing($('#pingPage'));
+  const h = $('#pingPage h2'); if (h) h.insertAdjacentHTML('afterend', '<p class="muted" style="margin-top:-6px">This window keeps pinging in the background. Close it to stop the ping. Use it beside the main window while you push changes.</p>');
+}
 async function init() {
+  if (PINGWIN) return initPingWin();
   if (APP) {
     try {
       const r = await fetch('/api/state', { headers: { 'X-STP-Token': APP.token } });

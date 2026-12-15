@@ -1006,6 +1006,7 @@ const Parser = (() => {
       for (const k of Object.keys(sys)) if (sys[k] != null && sys[k] !== '' && !out[k]) out[k] = sys[k];
     }
     out.hostname = meta.hostname || (cfg && cfg.hostname) || prompts[0] || out.hostname || (fileName || '').replace(/\.(txt|log)$/i, '');
+    out.cfgHostname = (cfg && cfg.hostname) || '';   // what the configuration says (the meta header may carry the old name)
     let stp = null;
     const base = pick(secs, /^(show spanning-tree|sh spanning-tree)$/).map(s => parseStp(s.lines)).filter(s => Object.keys(s.instances).length);
     if (base.length) stp = base[base.length - 1];

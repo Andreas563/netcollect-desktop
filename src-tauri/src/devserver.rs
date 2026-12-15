@@ -14,6 +14,7 @@ fn main() {
     ncore::set_hooks(ncore::Hooks {
         quit: Box::new(|| std::process::exit(0)),
         save_dialog: Box::new(move |name| { let _ = std::fs::create_dir_all(&dl); Some(dl.join(name)) }),
+        open_window: Box::new(|what, arg| { println!("open window {what} {arg} (open #pingwin={arg} in a browser tab)"); Ok(()) }),
     });
     let server = tiny_http::Server::http(("127.0.0.1", port)).expect("port");
     println!("NETCOLLECT Desktop dev server on http://127.0.0.1:{port}/");
