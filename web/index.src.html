@@ -53,7 +53,7 @@ main{position:relative;overflow:hidden;min-height:0}
 .btn.on{background:#1f3a3a;border-color:var(--accent);color:#bff0e9}
 .btn.sm{padding:3px 7px;font-size:12px}
 .btn:disabled{opacity:.45;cursor:default}
-input[type=text],input[type=number],input[type=password],select,textarea{background:var(--bg);border:1px solid var(--border2);border-radius:6px;padding:5px 8px;outline:none}
+input[type=text],input[type=number],input[type=password],input[type=search],select,textarea{background:var(--bg);color:var(--text);border:1px solid var(--border2);border-radius:6px;padding:5px 8px;outline:none}
 input:focus,select:focus,textarea:focus{border-color:var(--accent)}
 textarea{font-family:var(--mono);font-size:12px;resize:vertical;width:100%}
 label.chk{display:inline-flex;align-items:center;gap:5px;color:var(--muted);cursor:pointer;white-space:nowrap}
@@ -158,6 +158,7 @@ code{font-family:var(--mono);font-size:12px;background:var(--panel3);padding:1px
 .import-log{max-height:280px;overflow:auto;margin-top:10px}
 .flag{display:inline-block;font-size:11.5px;font-weight:650;padding:1px 7px;border-radius:9px;white-space:nowrap}
 .flag.ok{background:#173b2a;color:#7fdca0}
+input[type=search]{-webkit-appearance:none;appearance:none}input[type=search]::placeholder,input[type=text]::placeholder{color:var(--muted);opacity:.8}input[type=search]::-webkit-search-cancel-button{filter:invert(.6)}
 .findlist{position:absolute;top:calc(100% + 4px);left:0;width:340px;max-height:360px;overflow:auto;background:var(--panel);border:1px solid var(--border2);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.35);z-index:20}
 .findlist .fi{padding:6px 10px;cursor:pointer;border-bottom:1px solid var(--border)}
 .findlist .fi.on,.findlist .fi:hover{background:var(--panel3)}
