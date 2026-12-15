@@ -245,7 +245,7 @@ const warnHtml = p => [...p.block.map(t => `<div class="ins crit" style="padding
   ...p.info.map(t => `<div class="muted" style="margin:2px 0">ℹ ${esc(t)}</div>`)].join('');
 
 /* ---------- the pending changes section of the Push changes page ---------- */
-function chgSt() { ui.chg ||= { rollback: 10, saveAfter: true, continueOnFail: false, pingWin: true, run: null, sel: {} }; return ui.chg; }
+function chgSt() { ui.chg ||= { rollback: 10, saveAfter: true, continueOnFail: false, run: null, sel: {} }; return ui.chg; }
 const PEND_TXT = it => it.type === 'script' ? `${it.label || 'command block'}${it.source ? ' (' + it.source + ')' : ''}: ${(it.to || []).length} line(s)` : it.type === 'hostname' ? `hostname ${it.from} → ${it.to}` : it.type === 'ip' ? `management IP ${it.from} → ${it.to}` :
   `${PORT_LABEL[it.field] || it.field}: ${fmtPend(it.field, it.from)} → ${fmtPend(it.field, it.to)}`;
 const fmtPend = (f, v) => f === 'tagged' ? (v.length ? vlanText(v) : 'none') : typeof v === 'boolean' ? (v ? 'on' : 'off') : v === '' ? '(none)' : String(v);
@@ -264,7 +264,6 @@ function renderPending(el, pg) {
         <label>Rollback <select id="cgRb" ${running ? 'disabled' : ''}>${[0, 5, 10, 15, 20, 30].map(m => `<option value="${m}" ${+st.rollback === m ? 'selected' : ''}>${m ? m + ' min' : 'off'}</option>`).join('')}</select></label>
         <label class="chk"><input type="checkbox" id="cgSave" ${st.saveAfter ? 'checked' : ''}> Save after success</label>
         <label class="chk"><input type="checkbox" id="cgCont" ${st.continueOnFail ? 'checked' : ''}> Continue to the next switch if one fails</label>
-        <button class="btn sm ghost" id="cgPing" title="A separate window that pings every switch of the site until you close it">Open ping window</button>
       </div>` : '<p>No pending changes.</p>'}
       ${plans.map(p => `<div class="card" style="margin:10px 0;padding:10px">
         <div class="row" style="gap:8px;align-items:center"><input type="checkbox" data-cgsel="${p.S.id}" ${st.sel[p.S.id] && !p.block.length ? 'checked' : ''} ${p.block.length || running ? 'disabled' : ''} style="width:auto">
@@ -286,7 +285,6 @@ function renderPending(el, pg) {
   if ($('#cgRb', el)) $('#cgRb', el).onchange = e => { st.rollback = +e.target.value; re(); };
   if ($('#cgSave', el)) $('#cgSave', el).onchange = e => { st.saveAfter = e.target.checked; re(); };
   if ($('#cgCont', el)) $('#cgCont', el).onchange = e => { st.continueOnFail = e.target.checked; };
-  if ($('#cgPing', el)) $('#cgPing', el).onclick = () => openPingWindow();
   if ($('#cgGo', el)) $('#cgGo', el).onclick = () => chgReview(sel, false, pg);
   if ($('#cgDry', el)) $('#cgDry', el).onclick = () => chgReview(sel, true, pg);
   const lg = $('#cgLog', el); if (lg) lg.scrollTop = lg.scrollHeight;
@@ -307,13 +305,13 @@ function chgReview(plans, dry, pg) {
     ${plans.map(p => `<h4 style="margin:12px 0 4px">${esc(p.S.hostname)} <span class="mono muted">${esc(p.S.ip)}</span> <span class="muted">${esc(RESET_OS_NAME[p.os] || p.vendor)}</span></h4>
       ${warnHtml(p)}
       <pre class="cli" style="max-height:none;white-space:pre-wrap">${pushScriptHtml(dry ? [`! Pre-check (read only): ${PUSH_PRE[p.vendor].join(', ')}`, '! Dry run: the lines below are only shown – nothing is saved, armed or changed', ...p.lines] : chgScript(p, rb, st.saveAfter))}</pre>`).join('')}
-    ${dry ? '' : `<label class="chk" style="margin-top:10px"><input type="checkbox" id="cgPingNow" ${st.pingWin ? 'checked' : ''}> Open a ping window for all switches of the site while pushing (runs until you close it)</label><br>
+    ${dry ? '' : `${pingWinOfferHtml('cgPingNow')}
     <label class="chk" style="margin-top:6px"><input type="checkbox" id="cgRead"> I have read the commands${crit ? ' and the warnings' : ''} for all ${n} switch${n > 1 ? 'es' : ''}</label>
     <div style="margin-top:8px">Type <b>${n}</b> (the number of switches) to approve: <input type="text" id="cgN" style="width:60px"></div>`}`,
     buttons: [{ label: 'Cancel' }, { label: dry ? 'Start dry run' : `Push to ${n} switch${n > 1 ? 'es' : ''}`, cls: dry ? 'primary' : 'danger', onClick: bg => {
       if (!hasLogin) { toast('No login.', { err: true }); return false; }
       if (!dry && (!$('#cgRead', bg).checked || $('#cgN', bg).value.trim() !== String(n))) { toast(`Tick the box and type ${n}.`, { err: true }); return false; }
-      if (!dry) { st.pingWin = $('#cgPingNow', bg).checked; if (st.pingWin) openPingWindow(); }
+      if (!dry) pingWinOfferTake('cgPingNow', bg);
       chgRun(plans, dry, login, dry ? '' : String(n), pg);
     } }] });
 }
@@ -451,12 +449,26 @@ function chgVerify(plan, before, after) {
 }
 
 /* ---------- a ping window that runs until it is closed ---------- */
+/** the offer in every push review (Pending changes, Add VLANs): a ticked box, remembered for the session */
+function pingWinOfferHtml(id) {
+  if (!APP) return '';
+  ui.pingWin ??= true;
+  const n = pingWinIps().length, live = PINGRUN.st?.running;
+  return `<div class="ins info" style="padding:8px 10px;margin-top:10px"><label class="chk"><input type="checkbox" id="${id}" ${ui.pingWin && n ? 'checked' : ''} ${n ? '' : 'disabled'}>
+    <b>Ping all ${n} switch${n === 1 ? '' : 'es'} of the site in a separate window while pushing</b></label>
+    <div class="muted" style="margin:2px 0 0 24px">${n ? `The window opens beside this one and keeps pinging in the background until you close it, so you can see at once if a switch stops answering.${live ? ' A ping is already running – it keeps going and keeps its statistics.' : ''}` : 'No switch in this site has a management IP to ping.'}</div></div>`;
+}
+function pingWinOfferTake(id, bg) { const c = $('#' + id, bg); if (!c || c.disabled) return; ui.pingWin = c.checked; if (c.checked) openPingWindow(); }
+function pingWinIps() { return [...new Set(siteSw().filter(s => s.ip && isIp(s.ip)).map(s => s.ip))].slice(0, 1024); }
 function openPingWindow() {
-  const ips = [...new Set(siteSw().filter(s => s.ip && isIp(s.ip)).map(s => s.ip))].slice(0, 1024);
+  const ips = pingWinIps();
   if (!ips.length) { toast('No devices with an IP in this site.', { err: true }); return Promise.resolve(); }
-  return api('/api/ping/start', { ips, interval: 1, count: 0, timeout: 1000, size: 32 })
+  // a run that already pings every switch of the site keeps going (and keeps its statistics): only show the window
+  const cur = PINGRUN.st, have = new Set((cur?.rows || []).map(r => r.ip));
+  const keep = cur?.running && ips.every(ip => have.has(ip));
+  return (keep ? Promise.resolve(cur) : api('/api/ping/start', { ips, interval: 1, count: 0, timeout: 1000, size: 32 }))
     .then(st => { PINGRUN.st = st; pingPoll(true); return api('/api/window', { what: 'ping', siteId: P.activeSiteId }); })
-    .then(() => toast(`Ping window opened for ${ips.length} device(s) – it keeps pinging until you close it.`))
+    .then(() => toast(keep ? 'Ping window shown – the running ping keeps going until you close the window.' : `Ping window opened for ${ips.length} device(s) – it keeps pinging until you close it.`))
     .catch(e => toast('Could not open the ping window: ' + esc(e.message), { err: true }));
 }
 
