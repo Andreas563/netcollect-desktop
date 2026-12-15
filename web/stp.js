@@ -215,7 +215,7 @@ function stpInspector(M, i) {
       ${(() => { const r = M.tc?.rows.find(x => x.S === S); if (!r?.src) return ''; const e = r.end; return `<dt>TCs arrive on</dt><dd>${esc(r.src.port)}${r.nb ? ` → <a data-stpgo="${r.nb.id}">${esc(stpShort(r.nb))}</a>` : ''} (${{ up: 'from the root side', down: 'from below', local: 'start here', none: '' }[r.dir]})</dd>${e && e.sw !== S ? `<dt>TCs start at</dt><dd><a data-stpgo="${e.sw.id}">${esc(stpShort(e.sw))}</a>${e.port ? ' port ' + esc(e.port) : ''}</dd>` : ''}`; })()}` : `<dt>STP</dt><dd>${S.data ? 'no spanning-tree data' : 'not collected – seen via LLDP'}</dd>`}
     </dl>
     <div><h3>Links</h3><div class="links">${rows || '<span class="st">No links collected</span>'}</div></div>
-    <div class="row" style="gap:6px"><button class="btn sm" data-goto="${S.id}">Show in Topology</button>${ins.length ? '<button class="btn sm" onclick="go(\'insights\')">All insights</button>' : ''}</div>`;
+    <div class="row" style="gap:6px"><button class="btn sm" data-goto="${S.id}">Show in Topology</button>${ins.length ? '<button class="btn sm" onclick="go(\'insights\')">All suggestions</button>' : ''}</div>`;
 }
 
 function renderStpView(box) {

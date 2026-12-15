@@ -197,45 +197,7 @@ function renderLldp(pg) {
   };
 }
 
-/* ---------- Insights ---------- */
-function renderInsights(pg) {
-  const all = analyze(); ALL_INS = all; const id = curInst();
-  const f = ui.insFilter;
-  const list = all.filter(x => f === 'all' || x.sev === f);
-  const cnt = s => all.filter(x => x.sev === s).length;
-  const SEV = { crit: 'CRITICAL', warn: 'WARNING', info: 'INFO', ok: 'OK' }, RANK = { crit: 0, warn: 1, info: 2, ok: 3 };
-  ui.insOpen ||= {};
-  const item = (x, sw) => `<div class="ins ${x.sev}"><div class="tt"><span class="badge ${x.sev}">${SEV[x.sev]}</span>${esc(sw ? insTitle(x, sw) : x.title)}</div>
-      <div class="dd">${esc(x.detail)}</div>
-      ${insBody(x)}
-      ${fixBtn(x, ALL_INS.indexOf(x))}
-      ${!sw && x.who?.length ? `<div class="who">${x.who.slice(0, 30).map(i => swById(i)).filter(Boolean).map(s => `<span class="chip" data-goto="${s.id}">${esc(s.hostname)}</span>`).join('')}</div>` : ''}</div>`;
-  // one group per device; findings that involve several devices are site-wide
-  const groups = new Map(); const siteWide = [];
-  for (const x of list) {
-    const sw = x.who?.length === 1 ? swById(x.who[0]) : null;
-    if (sw) { if (!groups.has(sw.id)) groups.set(sw.id, { sw, items: [] }); groups.get(sw.id).items.push(x); } else siteWide.push(x);
-  }
-  const worst = items => Math.min(...items.map(x => RANK[x.sev]));
-  const gl = [...groups.values()].sort((a, b) => worst(a.items) - worst(b.items) || a.sw.hostname.localeCompare(b.sw.hostname));
-  const counts = items => ['crit', 'warn', 'info', 'ok'].map(k => { const n = items.filter(x => x.sev === k).length; return n ? `<span class="badge ${k}">${n} ${{ crit: 'critical', warn: 'warning', info: 'info', ok: 'ok' }[k]}</span>` : ''; }).join('');
-  const grp = (key, head, items, sw) => { const open = ui.insOpen[key] ?? false;
-    return `<details class="igrp" data-ig="${esc(key)}" ${open ? 'open' : ''}><summary>${head}<span class="cnt">${counts(items)}</span></summary><div class="ibody">${items.map(x => item(x, sw)).join('')}</div></details>`; };
-  pg.innerHTML = `<h2>Insights · ${esc(site().name)} · ${esc(id)}</h2>
-    <p class="lead">Automatic checks per device: spanning tree, interfaces, time/NTP and reachability. Findings that involve several devices are under <b>Site-wide</b>. Configuration snippets are suggestions – review them before applying.</p>
-    <div class="row" style="margin-bottom:12px">${[['all', 'All', all.length], ['crit', 'Critical', cnt('crit')], ['warn', 'Warnings', cnt('warn')], ['info', 'Info', cnt('info')], ['ok', 'OK', cnt('ok')]].map(([k, l, n]) => `<button class="btn sm ${f === k ? 'on' : ''}" data-if="${k}">${l} <span class="badge ${k === 'all' ? '' : k}">${n}</span></button>`).join('')}
-    <button class="btn sm" style="margin-left:auto" id="insExpand">Expand all</button><button class="btn sm" id="insCollapse">Collapse all</button>
-    <button class="btn sm" id="insMd">Export report (.md)</button></div>
-    ${siteWide.length ? grp('_site', '<span>🌐</span> Site-wide', siteWide, null) : ''}
-    ${gl.map(g => grp(g.sw.id, `<svg width="22" height="18" viewBox="0 0 28 28">${nodeIcon(g.sw.kind || 'switch', (!g.sw.kind || g.sw.kind === 'switch') ? VCOLOR[g.sw.vendor || ''] : null)}</svg><a href="#" data-goto="${g.sw.id}" title="Show in the drawing">${esc(g.sw.hostname)}</a><span class="muted" style="font-weight:400;font-size:12px">${esc(g.sw.ip || '')}${modelName(g.sw) ? ' · ' + esc(modelName(g.sw)) : ''}</span>`, g.items, g.sw)).join('')}
-    ${!list.length ? '<p class="muted">Nothing in this category.</p>' : ''}`;
-  $$('[data-if]', pg).forEach(b => b.onclick = () => { ui.insFilter = b.dataset.if; renderInsights(pg); });
-  $$('details.igrp', pg).forEach(d => d.ontoggle = () => { ui.insOpen[d.dataset.ig] = d.open; });
-  $('#insExpand').onclick = () => $$('details.igrp', pg).forEach(d => d.open = true);
-  $('#insCollapse').onclick = () => $$('details.igrp', pg).forEach(d => d.open = false);
-  bindGoto(pg);
-  $('#insMd').onclick = () => download(`${safeName(site().name)}-insights.md`, insightsMarkdown(all), 'text/markdown');
-}
+/* ---------- Suggestions: see suggest.js ---------- */
 function insightsMarkdown(all) {
   const id = curInst(); const R = rootInfo();
   const SEV = { crit: 'CRITICAL', warn: 'WARNING', info: 'INFO', ok: 'OK' };
@@ -365,7 +327,7 @@ function renderExport(pg) {
         <div class="row"><button class="btn primary" id="projSave">Save project (.json)</button><button class="btn" id="projOpen">Open project…</button><button class="btn" id="siteSave">Export this site only</button></div>
         <h3>Diagram & reports</h3>
         <div class="row"><button class="btn" onclick="ui.tab='topology';render();setTimeout(()=>exportImage('png'),60)">Topology PNG</button><button class="btn" onclick="ui.tab='topology';render();setTimeout(()=>exportImage('svg'),60)">Topology SVG</button><button class="btn" onclick="drawioDialog()" title="Editable diagram with vendor icons for draw.io / diagrams.net">Topology draw.io</button>
-          <button class="btn" id="mdBtn">Insights report (.md)</button><button class="btn" id="swCsv">Switch inventory (.csv)</button><button class="btn" id="lkCsv">Cable list (.csv)</button></div>
+          <button class="btn" id="mdBtn">Suggestions report (.md)</button><button class="btn" id="swCsv">Switch inventory (.csv)</button><button class="btn" id="lkCsv">Cable list (.csv)</button></div>
         <h3>Danger zone</h3>
         <div class="row"><button class="btn danger" id="clrData">Clear collected data in this site</button><button class="btn danger" id="resetAll">Reset everything</button></div>
       </div>
@@ -382,7 +344,7 @@ function renderExport(pg) {
   $('#projSave').onclick = saveProjectFile;
   $('#projOpen').onclick = () => $('#fileProject').click();
   $('#siteSave').onclick = () => { const sub = { version: 1, name: P.name, activeSiteId: s.id, sites: [s], switches: siteSw(), links: siteLinks() }; download(`${safeName(s.name)}-site.json`, JSON.stringify(sub, null, 1), 'application/json'); };
-  $('#mdBtn').onclick = () => download(`${safeName(s.name)}-stp-insights.md`, insightsMarkdown(analyze()), 'text/markdown');
+  $('#mdBtn').onclick = () => download(`${safeName(s.name)}-suggestions.md`, suggestionsMarkdown(), 'text/markdown');
   $('#swCsv').onclick = () => { const id = curInst(); download(`${safeName(s.name)}-switches.csv`, 'hostname,ip,vendor,model,role,stp,bridge_prio,bridge_mac,root_port,root_cost,tc_count,last_tc_sec\r\n' + sws.map(x => { const I = inst(x, id) || {}; return [x.hostname, x.ip, x.vendor, x.model, x.role, x.data?.stp?.protocol, I.bridgePrio, I.bridgeMac, I.rootPort, I.rootCost, I.tcCount, I.tcLastSec].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','); }).join('\r\n'), 'text/csv'); };
   $('#lkCsv').onclick = () => { const id = curInst(); download(`${safeName(s.name)}-cables.csv`, 'switch_a,port_a,role_a,switch_b,port_b,role_b,media,label,source\r\n' + siteLinks().map(l => { const A = swById(l.a.sw), B = swById(l.b.sw); return [A?.hostname, l.a.port, stpPort(A, l.a.port, id)?.role, B?.hostname, l.b.port, stpPort(B, l.b.port, id)?.role, l.media, l.label, l.src].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','); }).join('\r\n'), 'text/csv'); };
   $('#clrData').onclick = async () => { if (!await confirmBox('Clear collected data', `Remove imported STP/LLDP data, LLDP-discovered switches and LLDP cables in <b>${esc(s.name)}</b>? Manually added switches, positions, hand-drawn cables and the map stay.`, 'Clear', true)) return;

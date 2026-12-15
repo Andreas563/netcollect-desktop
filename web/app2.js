@@ -38,16 +38,16 @@ const safeName = s => String(s || 'site').replace(/[^\w\- .]+/g, '_').trim().rep
 
 /* ---------- shell ---------- */
 const HIDDEN_TABS = ['ifaces', 'push'];   // still reachable: Interfaces from Devices, Push changes from the header button
-const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['l3', 'Layer 3'], ['lldp', 'LLDP'], ...(APP ? [['ping', 'Ping']] : []), ['insights', 'Insights'], ['export', 'Export']];
+const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['l3', 'Layer 3'], ['lldp', 'LLDP'], ...(APP ? [['ping', 'Ping']] : []), ['insights', 'Suggestions'], ['export', 'Export']];
 function render() { renderSites(); renderNav(); renderMain(); $('#projName').textContent = P.name; }
 function renderSites() {
   $('#sites').innerHTML = P.sites.map(s => `<button class="site-tab ${s.id === P.activeSiteId ? 'on' : ''}" data-site="${s.id}" title="Double-click for site settings">${esc(s.name)} <span class="cnt">${siteSw(s.id).filter(x => !x.stub).length}</span></button>`).join('') +
     `<button class="btn ghost sm" id="addSite" title="Add a site">+ Site</button>`;
 }
 function renderNav() {
-  const ins = analyze(); const c = ins.filter(i => i.sev === 'crit').length, w = ins.filter(i => i.sev === 'warn').length;
+  const sc = sugCounts(); const c = sc.urgent, w = sc.rec;
   const insts = siteInstances();
-  $('#nav').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}">${l}${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>` : ''}${k === 'insights' && (c || w) ? ` <span class="badge ${c ? 'crit' : 'warn'}">${c || w}</span>` : ''}</button>`).join('') +
+  $('#nav').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}">${l}${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>` : ''}${k === 'insights' && (c || w) ? ` <span class="badge ${c ? 'crit' : 'warn'}" title="${c} urgent, ${w} recommended">${c || w}</span>` : ''}</button>`).join('') +
     `<span class="spacer"></span>` + (APP ? jobPill() : '') +
     (insts.length ? `<label class="muted" style="font-size:12px;margin-right:6px">STP instance</label><select id="instSel" style="padding:3px 6px;font-size:12px;margin-right:8px">${insts.map(i => { const n = instInfo(i); return `<option value="${i}" ${i === curInst() ? 'selected' : ''}>${i}${n.vlans ? ' · VLAN ' + esc(n.vlans.length > 30 ? n.vlans.slice(0, 30) + '…' : n.vlans) : i === 'MST0' ? ' · CIST' : ''}${!n.withData ? ' · no data yet' : ''}</option>`; }).join('')}</select>` : '') +
     `<button class="btn ghost sm" id="siteSettings">Site settings</button>`;
@@ -81,7 +81,7 @@ function renderMain() {
     let ro = null; try { ro = new ResizeObserver(back); ro.observe(pg); } catch (e) { }
     requestAnimationFrame(back); setTimeout(back, 120); setTimeout(back, 400); setTimeout(back, 1200); setTimeout(quit, 3000);
   }
-  ({ settings: renderSettings, creds: renderCreds, collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, l3: renderL3, push: renderPush, lldp: renderLldp, insights: renderInsights, ping: renderPing, export: renderExport })[ui.tab](pg);
+  ({ settings: renderSettings, creds: renderCreds, collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, l3: renderL3, push: renderPush, lldp: renderLldp, insights: renderSuggestions, ping: renderPing, export: renderExport })[ui.tab](pg);
 }
 function go(tab, selId) {
   ui.tab = tab; if (selId) ui.sel = { type: 'sw', id: selId };
@@ -644,7 +644,7 @@ function panelSwitch(el, sw) {
   const kindName = { switch: 'Switch', router: 'Router / gateway', firewall: 'Firewall', ap: 'Access point' }[sw.kind || 'switch'];
   const S = {};
   S.findings = myIns.length ? secHtml('findings', 'findings', 'Findings', `<span class="badge ${myIns.some(x => x.sev === 'crit') ? 'crit' : myIns.some(x => x.sev === 'warn') ? 'warn' : 'info'}">${myIns.length}</span>`,
-    myIns.map(x => `<div class="ins ${x.sev}" style="padding:7px 10px;margin-bottom:6px"><div class="tt" style="font-size:12.5px">${esc(insTitle(x, sw))}</div>${insBody(x, 5)}${fixBtn(x, ALL_INS.indexOf(x))}</div>`).join('') + `<button class="btn sm" onclick="go('insights')">Open all insights</button>`, true) : '';
+    myIns.map(x => `<div class="ins ${x.sev}" style="padding:7px 10px;margin-bottom:6px"><div class="tt" style="font-size:12.5px">${esc(insTitle(x, sw))}</div>${insBody(x, 5)}${fixBtn(x, ALL_INS.indexOf(x))}</div>`).join('') + `<button class="btn sm" onclick="go('insights')">Open suggestions</button>`, true) : '';
   S.details = secHtml('details', 'details', 'Device', '', `<div class="kv">
       <div>Hostname</div><div>${(() => { const p = pendGet(sw, 'hostname', '', 'value'); return `<input type="text" data-f="hostname" value="${esc(p ? p.to : sw.hostname)}"${p ? ` class="pendv" title="pending on the switch: ${esc(sw.hostname)} → ${esc(p.to)}"` : ''}>`; })()}</div>
       <div>Mgmt IP</div><div>${(() => { const p = pendGet(sw, 'ip', '', 'value'); return `<input type="text" data-f="ip" value="${esc(p ? p.to : sw.ip || '')}" placeholder="needed to collect / SSH"${p ? ` class="pendv" title="pending on the switch: ${esc(sw.ip)} → ${esc(p.to)}"` : ''}>`; })()}</div>
