@@ -108,9 +108,15 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
         if id.is_empty() || hostname.is_empty() { return Err("switch without id or hostname".into()); }
         if !util::is_ipv4(&ip) && !util::is_host(&ip) { return Err(format!("{hostname}: invalid IP '{ip}'")); }
         if kind == "resetstats" {
-            // no commands come from the page: they are generated per OS once connected (guard::reset_stats_cmds)
-            if vendor != "cisco" { return Err(format!("{hostname}: resetting statistics is only supported on Cisco switches")); }
-            sws.insert(id.clone(), Sw { id, ip, hostname, vendor, commands: vec![], ..Default::default() });
+            // the page sends the commands the user reviewed for this switch. They must be exactly the list generated
+            // here for one of the vendor's OSes; once connected, the switch's real OS must give the same list.
+            let oses = guard::reset_stats_oses(&vendor);
+            if oses.is_empty() { return Err(format!("{hostname}: resetting statistics is not supported for '{vendor}'")); }
+            let commands: Vec<String> = s.get("commands").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|y| y.trim().to_string())).collect()).unwrap_or_default();
+            if !oses.iter().any(|os| guard::reset_stats_cmds(os).iter().map(|c| c.to_string()).collect::<Vec<_>>() == commands) {
+                return Err(format!("{hostname}: the reviewed commands are not the reset-statistics commands for this switch"));
+            }
+            sws.insert(id.clone(), Sw { id, ip, hostname, vendor, commands, ..Default::default() });
             continue;
         }
         if !["cisco", "arubacx", "aruba"].contains(&vendor.as_str()) { return Err(format!("{hostname}: VLAN push is not supported for '{vendor}'")); }
@@ -368,19 +374,36 @@ pub fn step(b: &Obj) -> Result<Value, String> {
             if !sw.connected { return Err("connect first".into()); }
             let cmds = guard::reset_stats_cmds(&sw.os);
             if cmds.is_empty() { return Err(format!("resetting statistics is not supported on '{}'", sw.os)); }
+            // what runs must be what was reviewed (e.g. a Cisco reviewed as IOS that turns out to be NX-OS)
+            if cmds.iter().map(|c| c.to_string()).collect::<Vec<_>>() != sw.commands {
+                aud(&format!("REFUSED: the switch runs '{}', the reviewed commands were: {}", sw.os, sw.commands.join(" / ")));
+                return Err(format!("the switch runs {} - the commands you reviewed were for another OS. Nothing was run; review again.", sw.os));
+            }
             let s = session(&key)?;
             let mut c = s.lock().unwrap();
-            let confirm_q = rx(r"(?i)\[confirm\]\s*$"); // IOS asks "...on all interfaces [confirm]"
+            let exec_prompt = c.prompt.clone();
+            // the only questions these commands ask: IOS "[confirm]", AOS-CX "Continue (y/n)?"
+            let (confirm_q, yn_q) = (rx(r"(?i)\[confirm\]\s*$"), rx(r"(?i)\(y/n\)\??\s*$|\[y/n\]\??\s*$"));
+            let answers: [(&Regex, &str); 2] = [(&confirm_q, "\r"), (&yn_q, "y\r")];
+            let not_here = rx(r"(?i)invalid input|unknown command|unrecognized command|incomplete command");
             let mut log_out = vec![];
             let mut failed: Option<String> = None;
             for cmd in cmds {
                 guard::check_reset_stats(&sw.os, cmd)?;
                 let at = c.prompt.clone();
-                let o = match run_cfg(&mut c, cmd, &[(&confirm_q, "\r")], 60000) { Ok(o) => o, Err(e) => { failed = Some(e); break; } };
+                let mut o = match run_cfg(&mut c, cmd, &answers, 60000) { Ok(o) => o, Err(e) => { failed = Some(e); break; } };
                 aud(&format!("{} {cmd}{}", at.trim_end(), if o.trim().is_empty() { String::new() } else { format!("\n{o}") }));
+                // some Aruba releases only take it in configuration mode: enter it, run the same line, leave again
+                if let (Some(cfg), true) = (guard::reset_stats_cfg_mode(&sw.os), cli_error(&o).map(|e| not_here.is_match(&e)).unwrap_or(false)) {
+                    let r = run_cfg(&mut c, cfg, &[], 30000).and_then(|x| { aud(&format!("{cfg}   (this release takes the command in configuration mode - nothing is configured){}", if x.trim().is_empty() { String::new() } else { format!("\n{x}") })); run_cfg(&mut c, cmd, &answers, 60000) });
+                    match r { Ok(x) => { aud(&format!("{} {cmd}{}", c.prompt.trim_end(), if x.trim().is_empty() { String::new() } else { format!("\n{x}") })); o = x; } Err(e) => { failed = Some(e); } }
+                    if c.prompt.trim() != exec_prompt.trim() { let _ = run_cfg(&mut c, "end", &[], 20000); }
+                    if failed.is_some() { break; }
+                }
                 log_out.push(json!({ "cmd": cmd, "out": o }));
                 if let Some(e) = cli_error(&o) { failed = Some(format!("'{cmd}': {e}")); break; }
             }
+            if c.prompt.trim() != exec_prompt.trim() { let _ = run_cfg(&mut c, "end", &[], 20000); }
             if let Some(f) = &failed { aud(&format!("STOPPED: {f}")); } else { sw.done = true; aud("DONE (statistics reset)"); }
             json!({ "ok": failed.is_none(), "error": failed, "lines": log_out })
         }

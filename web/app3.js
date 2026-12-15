@@ -49,10 +49,10 @@ function renderSwitches(pg) {
   ];
   pg.innerHTML = `<h2>Devices · ${esc(site().name)}</h2><p class="lead">Switches, routers, firewalls and access points in this site. Edit names, management IPs, type and vendor here – collecting, SSH and the SecureCRT export use this list. “LLDP discovered” devices were seen as neighbours but not collected yet.</p>
     <div class="row" style="margin-bottom:10px"><input type="text" id="swFilter" placeholder="Filter…" value="${esc(ui.filter)}" style="width:220px">
-    <button class="btn primary" onclick="addSwitchDialog()">＋ Add device</button><button class="btn" id="bulkAdd">Paste list…</button>${APP ? '<button class="btn" id="swReset" title="Zero the interface and spanning-tree topology-change counters for a fresh view (Cisco, statistics only)">⟲ Reset statistics…</button>' : ''}
+    <button class="btn primary" onclick="addSwitchDialog()">＋ Add device</button><button class="btn" id="bulkAdd">Paste list…</button>${APP ? '<button class="btn" id="swReset" title="Zero the interface and spanning-tree topology-change counters for a fresh view (Cisco, ArubaOS-Switch, AOS-CX – statistics only)">⟲ Reset statistics…</button>' : ''}
     <span class="muted" style="margin-left:auto">${rows.length} device(s) · ${rows.filter(s => s.ip).length} with IP</span></div>
     <div id="bulkBar" class="bulkbar" style="${rows.some(r => ui.multi.has(r.id)) ? '' : 'display:none'}"><b id="bulkN"></b>
-      <button class="btn sm" id="bkEdit">✎ Edit…</button>${APP ? '<button class="btn sm" id="bkCollect">⟳ Collect</button><button class="btn sm" id="bkLogin">🔑 Login…</button><button class="btn sm" id="bkReset" title="Reset statistics on the selected Cisco switches">⟲ Reset statistics…</button>' : ''}
+      <button class="btn sm" id="bkEdit">✎ Edit…</button>${APP ? '<button class="btn sm" id="bkCollect">⟳ Collect</button><button class="btn sm" id="bkLogin">🔑 Login…</button><button class="btn sm" id="bkReset" title="Reset statistics on the selected switches (review the commands first)">⟲ Reset statistics…</button>' : ''}
       <button class="btn sm" id="bkShow">◎ Show in topology</button><button class="btn sm danger" id="bkDel">✕ Remove</button><button class="btn ghost sm" id="bkClear">Clear selection</button></div>
     ${tableHtml('sw', cols, rows)}`;
   bindSort(pg, () => renderSwitches(pg)); bindGoto(pg);
@@ -63,7 +63,7 @@ function renderSwitches(pg) {
   $('#bkEdit').onclick = () => bulkEditDialog(picked());
   if ($('#bkCollect')) $('#bkCollect').onclick = () => startCollect(picked().filter(s => s.ip));
   if ($('#bkLogin')) $('#bkLogin').onclick = () => bulkLoginDialog(picked());
-  if ($('#bkReset')) $('#bkReset').onclick = () => { const c = picked().filter(resetStatsOk); if (!c.length) { toast('Select one or more Cisco switches with a management IP.', { err: true }); return; } resetStatsDialog(null, c.map(s => s.id)); };
+  if ($('#bkReset')) $('#bkReset').onclick = () => { const c = picked().filter(resetStatsOk); if (!c.length) { toast('Select one or more Cisco, ArubaOS-Switch or AOS-CX switches with a management IP.', { err: true }); return; } resetStatsDialog(null, c.map(s => s.id)); };
   if ($('#swReset')) $('#swReset').onclick = () => resetStatsDialog(null);
   $('#bkDel').onclick = () => deleteDevices(picked().map(s => s.id));
   $('#bkClear').onclick = () => { ui.multi.clear(); renderSwitches(pg); };

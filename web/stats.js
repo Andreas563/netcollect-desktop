@@ -1,67 +1,100 @@
 /* ============================== Reset statistics ==============================
-   A button in the Device panel that zeroes the interface counters and the spanning-tree
-   topology-change / BPDU counters, so you get a fresh view to find bad ports and rogue
-   switches. Cisco only (IOS and NX-OS). The exact commands are generated on the backend from
-   the switch OS and run through a dedicated reset-stats guard (change.rs / guard.rs): they only
-   clear counters and never change the configuration, forwarding or spanning-tree. There is no
-   save and no rollback - nothing to roll back. */
+   Zeroes the interface counters and the spanning-tree BPDU / topology-change counters, so you get a
+   fresh view to find bad ports and rogue switches. Cisco IOS / NX-OS, ArubaOS-Switch and AOS-CX.
+   Two steps, like Push VLANs: pick the switches, then review the exact lines for every switch and
+   approve (tick + type the number of switches). The reviewed lines are sent to the backend, which
+   only accepts them if they are exactly its own list for the switch's OS (guard::reset_stats_cmds) and
+   refuses to run if the switch reports another OS when connected. Only counters are cleared: no
+   configuration change, nothing is saved, so there is no rollback. */
 
-// which switches this works on (desktop app, a Cisco switch with a management IP)
-function resetStatsOk(sw) { return APP && sw && sw.ip && sw.vendor === 'cisco' && (!sw.kind || sw.kind === 'switch'); }
+// which switches this works on (desktop app, a Cisco / ArubaOS-Switch / AOS-CX switch with a management IP)
+const RESET_VENDORS = ['cisco', 'aruba', 'arubacx'];
+function resetStatsOk(sw) { return APP && sw && sw.ip && RESET_VENDORS.includes(sw.vendor) && (!sw.kind || sw.kind === 'switch'); }
 
-// shown in the preview. The interface-counter command differs between IOS and NX-OS; both are shown
-// because the OS is only known once connected. "clear spanning-tree detected-protocols" is NOT used
-// (it forces a protocol re-negotiation and can disrupt traffic) - only the counter-clearing command is.
-const RESET_STATS_PREVIEW = [
-  ['clear counters', 'clear counters interface all', 'Interface counters (errors, drops, input/output rates) – statistics only'],
-  ['clear spanning-tree counters', 'clear spanning-tree counters', 'Spanning-tree BPDU and topology-change counters'],
-];
+/* The commands per OS - the same table as guard::reset_stats_cmds on the backend, which refuses anything else.
+   "clear spanning-tree detected-protocols" is never used (it forces a spanning-tree re-negotiation and can
+   disrupt traffic). */
+const RESET_CMDS = {
+  ios: [['clear counters', 'interface counters (errors, drops, input/output)'], ['clear spanning-tree counters', 'spanning-tree BPDU and topology-change counters']],
+  nxos: [['clear counters interface all', 'interface counters (errors, drops, input/output)'], ['clear spanning-tree counters', 'spanning-tree BPDU and topology-change counters']],
+  aruba: [['clear statistics global', 'port counters on all ports'], ['spanning-tree clear-debug-counters', 'spanning-tree debug counters (BPDUs, TCNs, topology changes)']],
+  arubacx: [['clear interface statistics global', 'interface counters for all sessions (the plain form only clears your own CLI view)'], ['clear spanning-tree statistics', 'spanning-tree BPDU statistics']],
+};
+const RESET_OS_NAME = { ios: 'Cisco IOS', nxos: 'Cisco NX-OS', aruba: 'ArubaOS-Switch', arubacx: 'AOS-CX' };
+const resetOs = S => S.vendor === 'cisco' ? pushOs(S) : S.vendor;
+const resetCmds = S => (RESET_CMDS[resetOs(S)] || []).map(x => x[0]);
 
-/** open the preview + confirm dialog.
-    `sw`   – optional device the button was pressed on (gets a "Just this one" shortcut and is pre-selected)
-    `preSel` – optional list of switch ids to pre-tick (e.g. the ones selected in the Devices table). */
+/** every line for this switch, as reviewed: '!' lines are notes, the rest is sent */
+function resetScript(S) {
+  const os = resetOs(S), cmds = RESET_CMDS[os] || [];
+  const out = [`! ${RESET_OS_NAME[os] || os} - counters only: no configuration change, nothing is saved`];
+  for (const [c, d] of cmds) {
+    out.push(`! ${d}`);
+    out.push(c);
+    if (os === 'ios' && c === 'clear counters') out.push('!   the switch asks "[confirm]" - answered with Enter');
+    if (os === 'arubacx' && c.endsWith(' global')) out.push('!   the switch asks "Continue (y/n)?" - answered y');
+  }
+  if (os === 'aruba' || os === 'arubacx') out.push(`! if this release only accepts a line in configuration mode: ${os === 'aruba' ? 'configure' : 'configure terminal'} -> the same line -> end (nothing is configured)`);
+  if (os === 'ios' || os === 'nxos') out.push(`! the OS comes from the collected data - if the switch turns out to run ${os === 'ios' ? 'NX-OS' : 'IOS'}, nothing is run`);
+  return out;
+}
+const resetScriptHtml = lines => lines.map(l => l.startsWith('!') ? `<span class="muted">${esc(l)}</span>` : `<b>${esc(l)}</b>`).join('\n');
+
+/** step 1 - pick the switches.
+    `sw`     – optional device the button was pressed on (pre-selected, gets a "Just this one" shortcut)
+    `preSel` – optional switch ids to pre-tick (e.g. the ones selected in the Devices table) */
 function resetStatsDialog(sw, preSel) {
   const all = siteSw().filter(resetStatsOk).sort((a, b) => (a.hostname || '').localeCompare(b.hostname || ''));
-  if (!all.length) { toast('No Cisco switches with a management IP in this site. Resetting statistics is supported on Cisco switches.', { err: true }); return; }
+  if (!all.length) { toast('No Cisco, ArubaOS-Switch or AOS-CX switches with a management IP in this site.', { err: true }); return; }
   const ids = new Set(all.map(s => s.id));
   let start = [];
   if (preSel && preSel.length) start = preSel.filter(id => ids.has(id));
   else if (sw && ids.has(sw.id)) start = [sw.id];
   const sel = new Set(start);
-  const cmdHtml = RESET_STATS_PREVIEW.map(([ios, nx, d]) =>
-    `<div style="margin:2px 0"><span class="mono">${esc(ios)}</span>${nx !== ios ? ` <span class="muted">(NX-OS: <span class="mono">${esc(nx)}</span>)</span>` : ''}<div class="muted" style="font-size:12px;margin-left:6px">${esc(d)}</div></div>`).join('');
-  const listHtml = all.map(s => `<label class="chk" style="display:block"><input type="checkbox" data-rs="${s.id}" ${sel.has(s.id) ? 'checked' : ''}> ${esc(s.hostname || s.ip)} <span class="mono muted">${esc(s.ip)}</span></label>`).join('');
+  const listHtml = all.map(s => `<label class="chk" style="display:block"><input type="checkbox" data-rs="${s.id}" ${sel.has(s.id) ? 'checked' : ''}> ${esc(s.hostname || s.ip)} <span class="mono muted">${esc(s.ip)}</span> <span class="muted">· ${esc(RESET_OS_NAME[resetOs(s)] || s.vendor)}</span></label>`).join('');
   const m = modal({
-    title: 'Reset statistics', width: 760, body: `
-      <p style="margin-top:0">Zeroes the counters so you get a fresh view to spot bad ports and rogue switches. These commands only clear statistics – they do <b>not</b> change the configuration, forwarding or spanning-tree, and nothing is saved.</p>
-      <div class="card" style="padding:10px;margin:8px 0">${cmdHtml}</div>
-      <div style="margin:6px 0"><b>Run on</b> <span id="rsN">${sel.size}</span> of ${all.length} Cisco switch(es) in ${esc(site().name)}:
+    title: 'Reset statistics – pick switches', width: 760, body: `
+      <p style="margin-top:0">Zeroes the interface and spanning-tree counters so you get a fresh view to spot bad ports and rogue switches. Only counters are cleared – <b>no configuration change</b>, forwarding and spanning-tree keep running, and nothing is saved. Works on Cisco IOS / NX-OS, ArubaOS-Switch and AOS-CX.</p>
+      <div style="margin:6px 0"><b><span id="rsN">${sel.size}</span></b> of ${all.length} switch(es) in ${esc(site().name)} selected:
         <button class="btn sm ghost" id="rsAll">Select all</button> <button class="btn sm ghost" id="rsNone">Clear</button>${sw && ids.has(sw.id) ? ' <button class="btn sm ghost" id="rsOne">Just this one</button>' : ''}</div>
-      <div style="max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:6px">${listHtml || '<span class="muted">No Cisco switches here.</span>'}</div>
-      <div style="margin-top:10px">Type the number of switches (<b id="rsNum">${sel.size}</b>) to confirm: <input type="text" id="rsConf" style="width:60px"></div>`,
-    buttons: [{ label: 'Cancel' }, { label: 'Reset statistics', cls: 'danger', onClick: bg => {
-      const n = sel.size;
-      if (!n) { toast('Pick at least one switch.', { err: true }); return false; }
-      if ($('#rsConf', bg).value.trim() !== String(n)) { toast(`Type ${n} to confirm.`, { err: true }); return false; }
-      resetStatsRun(all.filter(s => sel.has(s.id)));
+      <div style="max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:6px">${listHtml}</div>
+      <p class="muted" style="margin-bottom:0">Next you review the exact commands for each switch before anything runs.</p>`,
+    buttons: [{ label: 'Cancel' }, { label: 'Review commands…', cls: 'primary', onClick: () => {
+      if (!sel.size) { toast('Pick at least one switch.', { err: true }); return false; }
+      resetStatsReview(all.filter(s => sel.has(s.id)));
     } }],
   });
-  const upd = () => { const n = sel.size; $('#rsN', m.el).textContent = n; $('#rsNum', m.el).textContent = n; };
+  const upd = () => { $('#rsN', m.el).textContent = sel.size; };
   $$('[data-rs]', m.el).forEach(c => c.onchange = () => { c.checked ? sel.add(c.dataset.rs) : sel.delete(c.dataset.rs); upd(); });
   $('#rsAll', m.el).onclick = () => { all.forEach(s => sel.add(s.id)); $$('[data-rs]', m.el).forEach(c => c.checked = true); upd(); };
   $('#rsNone', m.el).onclick = () => { sel.clear(); $$('[data-rs]', m.el).forEach(c => c.checked = false); upd(); };
   if ($('#rsOne', m.el)) $('#rsOne', m.el).onclick = () => { sel.clear(); sel.add(sw.id); $$('[data-rs]', m.el).forEach(c => c.checked = c.dataset.rs === sw.id); upd(); };
 }
 
-/** run it: approve a reset-stats change, then per switch connect -> clearstats -> disconnect. Live log. */
+/** step 2 - the review: every line for every switch. Approval = tick + type the number of switches (as on Push VLANs). */
+function resetStatsReview(sws) {
+  const n = sws.length;
+  modal({ title: `Review the reset – ${n} switch${n > 1 ? 'es' : ''}`, width: 900, body: `
+    <p style="margin-top:0">These are the exact lines sent to each switch, one switch after the other. Bold lines are sent; grey lines are notes.</p>
+    ${sws.map(S => `<h4 style="margin:12px 0 4px">${esc(S.hostname || S.ip)} <span class="mono muted">${esc(S.ip)}</span> <span class="muted">${esc(RESET_OS_NAME[resetOs(S)] || S.vendor)}</span></h4>
+      <pre class="cli" style="max-height:none;white-space:pre-wrap">${resetScriptHtml(resetScript(S))}</pre>`).join('')}
+    <label class="chk" style="margin-top:10px"><input type="checkbox" id="rsRead"> I have read the commands for all ${n} switch${n > 1 ? 'es' : ''}</label>
+    <div style="margin-top:8px">Type <b>${n}</b> (the number of switches) to approve: <input type="text" id="rsConf" style="width:60px"></div>`,
+    buttons: [{ label: 'Back', onClick: () => { resetStatsDialog(null, sws.map(s => s.id)); } }, { label: `Reset statistics on ${n} switch${n > 1 ? 'es' : ''}`, cls: 'danger', onClick: bg => {
+      if (!$('#rsRead', bg).checked || $('#rsConf', bg).value.trim() !== String(n)) { toast(`Tick the box and type ${n}.`, { err: true }); return false; }
+      resetStatsRun(sws);
+    } }] });
+}
+
+/** run it: approve a reset-stats change with the reviewed lines, then per switch connect -> clearstats -> disconnect. Live log. */
 async function resetStatsRun(sws) {
   const login = { username: site().loginUser ?? (defaultCred(site())?.user || ''), password: CRED.pw, enable: CRED.enable, loginKey: siteLoginKey(site()), legacy: appSettings().legacy };
   const hasLogin = CRED.pw || defaultCred()?.hasPassword || sws.every(s => credFor(s.ip)?.hasPassword);
   if (!hasLogin) { toast('Enter the username and password on the Collect page first (or save a login per switch).', { err: true }); return; }
   const log = [];
   const line = (m) => { log.push(`${new Date().toLocaleTimeString()}  ${m}`); const el = $('#rsLog'); if (el) { el.textContent = log.join('\n'); el.scrollTop = el.scrollHeight; } };
-  let done = false, closeBtn;
-  const m = modal({ title: `Reset statistics – ${sws.length} switch(es)`, width: 820,
+  let done = false;
+  modal({ title: `Reset statistics – ${sws.length} switch(es)`, width: 820,
     body: `<pre class="cli" id="rsLog" style="max-height:50vh;white-space:pre-wrap">Starting…</pre>`,
     buttons: [{ label: 'Close', onClick: () => { if (!done) { toast('Still running – it will finish in the background.'); } } }] });
   let r;
@@ -69,7 +102,7 @@ async function resetStatsRun(sws) {
     r = await api('/api/change/approve', { kind: 'resetstats', siteId: site().id, siteName: site().name, dryRun: false,
       confirm: String(sws.length), rollbackMin: 0, saveAfter: false, ...login,
       summary: 'Reset statistics (clear interface + spanning-tree counters)',
-      switches: sws.map(s => ({ id: s.id, ip: s.ip, hostname: s.hostname, vendor: s.vendor })) });
+      switches: sws.map(s => ({ id: s.id, ip: s.ip, hostname: s.hostname, vendor: s.vendor, commands: resetCmds(s) })) });
   } catch (e) { line('NOT STARTED: ' + e.message); done = true; return; }
   line(`Approved – audit log: ${r.dir}`);
   let ok = 0, fail = 0;

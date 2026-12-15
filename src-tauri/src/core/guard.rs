@@ -139,14 +139,31 @@ static DENY_CHANGE: Lazy<Regex> = Lazy::new(|| {
 // A tiny allowlist for the "Reset statistics" button. These commands ONLY zero counters - interface
 // statistics and spanning-tree BPDU / topology-change counters. They do not change the configuration,
 // do not touch forwarding and are not persisted. Cisco only; the exact command depends on the OS, so it
-// is generated here (never taken from the page). `clear spanning-tree detected-protocols` is deliberately
-// NOT included - that forces a protocol re-negotiation and can disrupt traffic.
+// is generated here; the page sends the list the user reviewed and it must be exactly this one.
+// `clear spanning-tree detected-protocols` is deliberately NOT included - that forces a protocol
+// re-negotiation and can disrupt traffic.
+//   ArubaOS-Switch: "clear statistics global" (all port counters), "spanning-tree clear-debug-counters"
+//   AOS-CX: "clear interface statistics global" (the plain form only clears the current CLI session's view),
+//           "clear spanning-tree statistics" (BPDU statistics)
 pub fn reset_stats_cmds(os: &str) -> &'static [&'static str] {
     match os {
         "ios" => &["clear counters", "clear spanning-tree counters"],
         "nxos" => &["clear counters interface all", "clear spanning-tree counters"],
+        "aruba" => &["clear statistics global", "spanning-tree clear-debug-counters"],
+        "arubacx" => &["clear interface statistics global", "clear spanning-tree statistics"],
         _ => &[],
     }
+}
+
+/// Some Aruba releases only accept a counter-clear inside configuration mode. Entering and leaving it changes
+/// nothing; this is the command to enter it (the switch is left again with "end").
+pub fn reset_stats_cfg_mode(os: &str) -> Option<&'static str> {
+    match os { "aruba" => Some("configure"), "arubacx" => Some("configure terminal"), _ => None }
+}
+
+/// the operating systems a vendor's switch can turn out to run
+pub fn reset_stats_oses(vendor: &str) -> &'static [&'static str] {
+    match vendor { "cisco" => &["ios", "nxos"], "aruba" => &["aruba"], "arubacx" => &["arubacx"], _ => &[] }
 }
 
 /// A line may only be sent as a reset-statistics command if it is exactly one of the counter-clearing
@@ -199,7 +216,15 @@ mod tests {
                         ("nxos", "clear counters"), ("other", "clear counters"), ("ios", "")] {
             assert!(check_reset_stats(os, c).is_err(), "{os} {c}");
         }
-        assert!(reset_stats_cmds("aruba").is_empty());
+        for (os, c) in [("aruba", "clear statistics global"), ("aruba", "spanning-tree clear-debug-counters"),
+                        ("arubacx", "clear interface statistics global"), ("arubacx", "clear spanning-tree statistics")] {
+            assert!(check_reset_stats(os, c).is_ok(), "{os} {c}");
+        }
+        for (os, c) in [("aruba", "clear statistics 1-48"), ("aruba", "spanning-tree"), ("aruba", "no spanning-tree"),
+                        ("arubacx", "clear interface statistics"), ("arubacx", "clear spanning-tree"), ("aruba", "clear counters")] {
+            assert!(check_reset_stats(os, c).is_err(), "{os} {c}");
+        }
+        assert!(reset_stats_cmds("fortinet").is_empty());
     }
     #[test]
     fn blocks_writes() {
