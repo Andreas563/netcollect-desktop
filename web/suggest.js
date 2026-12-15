@@ -186,7 +186,7 @@ function sugBestPractice(sw, ctx) {
     { lines: sugNtpLines(v, ctx.ntp), fgNote: 'On a managed FortiSwitch the FortiGate is the NTP source (system ntp on the FortiGate).' });
   else if (ntp.length === 1 && ctx.ntp.filter(x => x !== ntp[0]).length) add('nice', 'Time / NTP', 'ntp2', 'Add a second NTP server', `Only ${ntp[0]} is configured. A second server keeps time when the first is down.`, { lines: sugNtpLines(v, ctx.ntp.filter(x => x !== ntp[0]).slice(0, 1)) });
   if (dr?.bad && !dr.hours) add('urgent', 'Time / NTP', 'clock', `Clock is ${fmtSec(dr.sec).trim()} ${dr.sec > 0 ? 'ahead' : 'behind'} - set it once`, 'NTP slews a large offset very slowly (or refuses it). Setting the clock once by hand to the current time makes NTP take over right away. The command uses the time of this PC at the moment you add it, so add it just before you push.',
-    { exec: () => sugClockSet(v), lines: ntp.length ? [] : sugNtpLines(v, ctx.ntp) });
+    { exec: () => sugClockSet(v) });
   else if (dr?.warn) add('nice', 'Time / NTP', 'clock', `Clock is ${fmtSec(dr.sec).trim()} off`, 'Small drift. With NTP working it corrects itself; without NTP, set the clock once.', { exec: () => sugClockSet(v) });
   if (dr?.bad && dr.hours) add('urgent', 'Time / NTP', 'tz', 'Clock is whole hours off - time zone missing', 'The difference is whole hours, so the time zone or summer-time rule is probably missing or wrong.',
     { lines: { cisco: ['clock timezone CET 1 0', 'clock summer-time CEST recurring last Sun Mar 2:00 last Sun Oct 3:00'], aruba: ['time timezone 60', 'time daylight-time-rule western-europe'], arubacx: ['clock timezone europe/copenhagen'], fortinet: ['config system global', '    set timezone <timezone-id>', 'end'] }[v] });
@@ -250,7 +250,7 @@ function sugBestPractice(sw, ctx) {
     if (ci.telnet === true) add('rec', 'Security', 'telnet', 'Telnet is enabled', 'Telnet sends usernames and passwords unencrypted. Use SSH only.', { lines: { cisco: ['line vty 0 15', ' transport input ssh'], aruba: ['no telnet-server'], arubacx: ['no telnet server'] }[v] || [], warn: 'Check that SSH works to this switch before you remove telnet.' });
     if (v === 'cisco' && has(/^ip http server/m)) add('rec', 'Security', 'http', 'Unencrypted web management (ip http server) is on', 'The HTTP server sends logins in clear text. Turn it off (HTTPS can stay).', { lines: ['no ip http server'] });
     if (v === 'aruba' && !has(/^no web-management/m) && !has(/web-management ssl/m)) add('nice', 'Security', 'http', 'Web management over plain HTTP', 'Use HTTPS only, or switch web management off if nobody uses it.', { lines: ['no web-management plaintext'], warn: 'Needs a certificate for HTTPS first (crypto pki enroll-self-signed …), or the web UI is gone.' });
-    if (v === 'cisco' && !has(/^ip ssh version 2/m)) add('rec', 'Security', 'sshv2', 'SSH version 1 is still allowed', 'SSHv1 has known weaknesses. Allow version 2 only.', { lines: ['ip ssh version 2'] });
+    if (v === 'cisco' && !has(/^ip ssh version 2/m)) add('nice', 'Security', 'sshv2', 'SSH version 1 may still be allowed', 'Older IOS allows SSHv1, which has known weaknesses. Allow version 2 only (newer IOS-XE does this by default).', { lines: ['ip ssh version 2'] });
     if (v === 'cisco' && !has(/^service password-encryption/m)) add('rec', 'Security', 'pwenc', 'Passwords are stored in clear text in the config', '"service password-encryption" hides type 7 passwords in the configuration (shown in backups and on screen).', { lines: ['service password-encryption'] });
     if (!(ci.syslog || []).length) add('rec', 'Management', 'syslog', 'No syslog server', `Logs stay on the switch and are lost at a reboot.${ctx.syslog.length ? ` Other switches log to ${ctx.syslog.join(', ')}.` : ''}`,
       { lines: (ctx.syslog.length ? ctx.syslog : ['<syslog-ip>']).flatMap(ip => ({ cisco: [`logging host ${ip}`], aruba: [`logging ${ip}`], arubacx: [`logging ${ip}`], fortinet: ['config log syslogd setting', '    set status enable', `    set server "${ip}"`, 'end'] }[v] || [])) });
@@ -322,6 +322,7 @@ function sugLocked(sw) {
   if (typeof devLocked === 'function') { const r = devLocked(sw); if (r) return r; }
   if (sugFortiManaged(sw)) return 'Managed by a FortiGate - make the change on the FortiGate';
   if (!sw.data) return 'Not collected yet';
+  if (typeof APP !== 'undefined' && !APP) return 'Push changes needs the NETCOLLECT Desktop app - copy the commands';
   if (typeof chgOk === 'function' && !chgOk(sw)) return sw.vendor === 'fortinet' ? 'Push changes does not support FortiSwitch yet - copy the commands' : 'Push changes is not available for this device';
   return '';
 }
