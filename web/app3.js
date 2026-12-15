@@ -363,7 +363,7 @@ function renderExport(pg) {
         <p class="muted" style="margin-top:0">The project autosaves in this browser. Save a file to back it up, move it to another PC or share it with a colleague.</p>
         <div class="row"><button class="btn primary" id="projSave">Save project (.json)</button><button class="btn" id="projOpen">Open project…</button><button class="btn" id="siteSave">Export this site only</button></div>
         <h3>Diagram & reports</h3>
-        <div class="row"><button class="btn" onclick="ui.tab='topology';render();setTimeout(()=>exportImage('png'),60)">Topology PNG</button><button class="btn" onclick="ui.tab='topology';render();setTimeout(()=>exportImage('svg'),60)">Topology SVG</button>
+        <div class="row"><button class="btn" onclick="ui.tab='topology';render();setTimeout(()=>exportImage('png'),60)">Topology PNG</button><button class="btn" onclick="ui.tab='topology';render();setTimeout(()=>exportImage('svg'),60)">Topology SVG</button><button class="btn" onclick="drawioDialog()" title="Editable diagram with vendor icons for draw.io / diagrams.net">Topology draw.io</button>
           <button class="btn" id="mdBtn">Insights report (.md)</button><button class="btn" id="swCsv">Switch inventory (.csv)</button><button class="btn" id="lkCsv">Cable list (.csv)</button></div>
         <h3>Danger zone</h3>
         <div class="row"><button class="btn danger" id="clrData">Clear collected data in this site</button><button class="btn danger" id="resetAll">Reset everything</button></div>

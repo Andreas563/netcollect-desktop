@@ -190,7 +190,7 @@ function renderTopology(m) {
           <button class="btn sm ghost" id="tbBgDel" title="Remove map">✕</button>` : ''}
         </div>
         <div class="tb-group">
-          <button class="btn sm" id="tbPng">PNG</button><button class="btn sm" id="tbSvg">SVG</button>
+          <button class="btn sm" id="tbPng">PNG</button><button class="btn sm" id="tbSvg">SVG</button><button class="btn sm" id="tbDrawio" title="Export to draw.io / diagrams.net with vendor icons (Cisco, Fortinet, Aruba)">draw.io</button>
         </div>
       </div>
       <svg id="svg" class="${ui.linkMode ? 'linking' : ''}">
@@ -238,6 +238,7 @@ function bindTopo() {
   }
   $('#tbPng').onclick = () => exportImage('png');
   $('#tbSvg').onclick = () => exportImage('svg');
+  $('#tbDrawio').onclick = () => drawioDialog();
   const svg = $('#svg');
   svg.addEventListener('pointerdown', onDown);
   svg.addEventListener('pointermove', onMove);
