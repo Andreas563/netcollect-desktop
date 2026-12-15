@@ -185,9 +185,9 @@ function sugBestPractice(sw, ctx) {
   if (isSw && (d.time || hasCfg) && !ntp.length) add('urgent', 'Time / NTP', 'ntp', 'No NTP server configured', `Without NTP the clock drifts: logs cannot be lined up between devices, and certificates and 802.1X / RADIUS can fail.${ctx.ntp.length ? ` The other switches use ${ctx.ntp.join(' and ')}.` : ''}`,
     { lines: sugNtpLines(v, ctx.ntp), fgNote: 'On a managed FortiSwitch the FortiGate is the NTP source (system ntp on the FortiGate).' });
   else if (ntp.length === 1 && ctx.ntp.filter(x => x !== ntp[0]).length) add('nice', 'Time / NTP', 'ntp2', 'Add a second NTP server', `Only ${ntp[0]} is configured. A second server keeps time when the first is down.`, { lines: sugNtpLines(v, ctx.ntp.filter(x => x !== ntp[0]).slice(0, 1)) });
-  if (dr?.bad && !dr.hours) add('urgent', 'Time / NTP', 'clock', `Clock is ${fmtSec(dr.sec).trim()} ${dr.sec > 0 ? 'ahead' : 'behind'} - set it once`, 'NTP slews a large offset very slowly (or refuses it). Setting the clock once by hand to the current time makes NTP take over right away. The command uses the time of this PC at the moment you add it, so add it just before you push.',
-    { exec: () => sugClockSet(v) });
-  else if (dr?.warn) add('nice', 'Time / NTP', 'clock', `Clock is ${fmtSec(dr.sec).trim()} off`, 'Small drift. With NTP working it corrects itself; without NTP, set the clock once.', { exec: () => sugClockSet(v) });
+  if (dr?.bad && !dr.hours) add('urgent', 'Time / NTP', 'clock', `Clock is ${fmtSec(dr.sec).trim()} ${dr.sec > 0 ? 'ahead' : 'behind'} - set it once`, 'NTP slews a large offset very slowly (or refuses it). Setting the clock once by hand to the current time makes NTP take over right away. Push changes sets it to the time of this PC when it runs (Cisco IOS / AOS-CX); on ProVision the time is taken when you add it, so add it just before you push.',
+    { exec: () => sugClockSet(v), clock: true });
+  else if (dr?.warn) add('nice', 'Time / NTP', 'clock', `Clock is ${fmtSec(dr.sec).trim()} off`, 'Small drift. With NTP working it corrects itself; without NTP, set the clock once.', { exec: () => sugClockSet(v), clock: true });
   if (dr?.bad && dr.hours) add('urgent', 'Time / NTP', 'tz', 'Clock is whole hours off - time zone missing', 'The difference is whole hours, so the time zone or summer-time rule is probably missing or wrong.',
     { lines: { cisco: ['clock timezone CET 1 0', 'clock summer-time CEST recurring last Sun Mar 2:00 last Sun Oct 3:00'], aruba: ['time timezone 60', 'time daylight-time-rule western-europe'], arubacx: ['clock timezone europe/copenhagen'], fortinet: ['config system global', '    set timezone <timezone-id>', 'end'] }[v] });
   else if (hasCfg && v === 'cisco' && !ci.timezone && !has(/^clock timezone/m)) add('nice', 'Time / NTP', 'tz', 'Set the time zone', 'Logs are in UTC without a time zone, which makes them harder to compare with other systems.', { lines: ['clock timezone CET 1 0', 'clock summer-time CEST recurring last Sun Mar 2:00 last Sun Oct 3:00'] });
@@ -331,34 +331,36 @@ function sugCommands(sw, it) {
   const ex = it.exec ? it.exec() : [];
   // ProVision sets the clock from config mode, so it can go with the rest
   if (sw?.vendor === 'aruba' && ex.length && ex.every(l => /^time \d/.test(l))) return { lines: [...(it.lines || []), ...ex], exec: [] };
+  // Cisco IOS / IOS-XE and AOS-CX: Push changes sets the clock itself, from this PC's time when it runs
+  if (it.clock && (sw?.vendor === 'arubacx' || (sw?.vendor === 'cisco' && !(typeof pushOs === 'function' && pushOs(sw) === 'nxos')))) return { lines: it.lines || [], exec: [], setClock: true };
   return { lines: it.lines || [], exec: ex };
 }
-function sugCanQueue(sw, it) { return !sugLocked(sw) && sugCommands(sw, it).lines.length > 0; }
+function sugCanQueue(sw, it) { if (sugLocked(sw)) return false; const c = sugCommands(sw, it); return c.lines.length > 0 || !!c.setClock; }
 const sugKey = it => 'sug:' + it.id.replace(/^[^:]*:/, '');
-const sugQueued = (sw, it) => typeof pendAll === 'function' && pendAll().some(x => x.swId === sw.id && x.key === sugKey(it));
+const sugQueued = (sw, it) => typeof pendAll === 'function' && pendAll().some(x => x.swId === sw.id && (it.clock ? x.type === 'clock' : x.key === sugKey(it)));
 const SUG_SEV = { urgent: 'crit', rec: 'warn', nice: 'info' };
 /** put suggestions on the Push changes (install wizard) list; the same suggestion replaces its earlier entry */
-function sugQueue(sw, it, lines) {
+function sugQueue(sw, it, lines, setClock) {
   if (typeof addPendingChange !== 'function') { toast('Push changes is not available in this version.', { kind: 'err' }); return null; }
-  return addPendingChange({ sw: sw.id, title: it.title, lines, source: 'Suggestions', sev: SUG_SEV[it.lvl] || 'warn', key: sugKey(it) });
+  return addPendingChange({ sw: sw.id, title: setClock && !lines.length ? 'Set the clock' : it.title, lines, source: 'Suggestions', sev: SUG_SEV[it.lvl] || 'warn', key: sugKey(it), setClock: !!setClock });
 }
 function sugAddDialog(sw, items, title) {
   const why = sugLocked(sw); if (why) { toast(`${sw.hostname}: ${why}.`, { kind: 'err' }); return; }
-  const parts = items.map(it => ({ it, ...sugCommands(sw, it) })).filter(p => p.lines.length);
+  const parts = items.map(it => ({ it, ...sugCommands(sw, it) })).filter(p => p.lines.length || p.setClock);
   if (!parts.length) return;
   const warns = parts.flatMap(p => [p.it.warn, p.it.heavy ? `${p.it.title}: changes how clients get access - try it on a few ports first.` : ''].filter(Boolean));
   const ex = parts.flatMap(p => p.exec);
   modal({ title: 'Add to install wizard', width: 800, body: `<div class="muted" style="font-size:12.5px;margin-bottom:8px"><b>${esc(sw.hostname)}</b> · ${esc(sw.ip || '')} · ${esc(VNAME[sw.vendor] || sw.vendor || '')} – ${esc(title)}</div>
     ${warns.length ? `<div class="ins warn" style="margin:0 0 10px">${warns.map(w => `<div class="dd" style="margin:0">⚠ ${esc(w)}</div>`).join('')}</div>` : ''}
     <p class="muted" style="font-size:12px;margin:0 0 6px">Configuration-mode commands. Push changes enters config mode, saves, arms the rollback and checks the switch afterwards. Edit them here if you like; replace every &lt;placeholder&gt; first. Nothing is sent to the switch now.</p>
-    ${parts.map((p, i) => `<div style="margin-top:8px"><b style="font-size:12.5px">${esc(p.it.title)}</b><textarea data-sgl="${i}" rows="${Math.min(14, Math.max(3, p.lines.length + 1))}" spellcheck="false" style="width:100%;font-family:var(--mono,monospace);font-size:12px;white-space:pre">${esc(p.lines.join('\n'))}</textarea></div>`).join('')}
+    ${parts.map((p, i) => `<div style="margin-top:8px"><b style="font-size:12.5px">${esc(p.it.title)}</b>${p.setClock ? `<div class="muted" style="font-size:12px">🕒 The clock is set once to this PC's time when the push runs (now ${new Date().toTimeString().slice(0, 8)}), in exec mode after the configuration.</div>` : ''}${!p.lines.length ? '' : `<textarea data-sgl="${i}" rows="${Math.min(14, Math.max(3, p.lines.length + 1))}" spellcheck="false" style="width:100%;font-family:var(--mono,monospace);font-size:12px;white-space:pre">${esc(p.lines.join('\n'))}</textarea>`}</div>`).join('')}
     ${ex.length ? `<p class="muted" style="font-size:12px;margin:10px 0 4px">Run these once by hand in exec mode (they cannot be pushed from config mode):</p><pre class="cli">${esc(ex.join('\n'))}</pre>` : ''}`,
     buttons: [{ label: 'Cancel' }, { label: parts.length > 1 ? `Add ${parts.length} to install wizard` : 'Add to install wizard', cls: 'primary', onClick: bg => {
-      const got = parts.map((p, i) => ({ p, lines: $(`[data-sgl="${i}"]`, bg).value.split('\n').map(l => l.replace(/\s+$/, '')).filter(l => l.trim() && !/^\s*!/.test(l)) }));
+      const got = parts.map((p, i) => ({ p, lines: ($(`[data-sgl="${i}"]`, bg)?.value || '').split('\n').map(l => l.replace(/\s+$/, '')).filter(l => l.trim() && !/^\s*!/.test(l)) }));
       const ph = got.flatMap(g => g.lines).find(l => /<[^<>]+>/.test(l));
       if (ph) { toast(`Fill in the placeholder first: ${ph.trim()}`, { kind: 'err' }); return false; }
       let n = 0;
-      for (const g of got) if (g.lines.length && sugQueue(sw, g.p.it, g.lines)) { n++; ui.sugAdded[g.p.it.id] = true; }
+      for (const g of got) if ((g.lines.length || g.p.setClock) && sugQueue(sw, g.p.it, g.lines, g.p.setClock)) { n++; ui.sugAdded[g.p.it.id] = true; }
       if (!n) return false;
       toast(`${n} change(s) for ${sw.hostname} added to the install wizard (Push changes).`);
       if (ui.tab === 'insights') renderMain();
@@ -382,6 +384,7 @@ function renderSuggestions(pg) {
     const c = sw ? sugCommands(sw, it) : { lines: it.lines || [], exec: [] };
     let txt = sw ? sugWrap(sw.vendor, c.lines) : (it.lines || []).join('\n');
     if (c.exec.length) txt += (txt ? '\n\n' : '') + '! exec mode, once:\n' + c.exec.join('\n');
+    if (c.setClock) txt += (txt ? '\n\n' : '') + '! exec mode, once - Push changes uses this PC\'s time when it runs:\n' + sugClockSet(sw.vendor).join('\n');
     if (managed) {
       const rows = Array.isArray(it.fg) ? it.fg.filter(r => r.fg?.length) : [];
       txt = rows.length ? sugFortiGateCli(sw, rows) : '';
