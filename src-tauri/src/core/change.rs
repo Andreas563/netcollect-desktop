@@ -211,7 +211,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
     let aud = |line: &str| { let p = plan.lock().unwrap(); audit(&p, &host, line); };
     let mutating = ["save", "arm", "apply", "confirm", "revert", "clearstats"].contains(&step.as_str());
     if mutating && dry_run { return Err("dry run: nothing is changed on the switches".into()); }
-    if sw.done && step != "disconnect" { return Err("this switch is finished".into()); }
+    if sw.done && !["disconnect", "show", "note"].contains(&step.as_str()) { return Err("this switch is finished".into()); }   // reading (read-only) after the end is fine
 
     let out: Value = match step.as_str() {
         "connect" => {

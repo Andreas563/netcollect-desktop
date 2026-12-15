@@ -20,6 +20,13 @@ const RESET_CMDS = {
   aruba: [['clear statistics global', 'port counters on all ports'], ['spanning-tree clear-debug-counters', 'spanning-tree debug counters (BPDUs, TCNs, topology changes)']],
   arubacx: [['clear interface statistics global', 'interface counters for all sessions (the plain form only clears your own CLI view)'], ['clear spanning-tree statistics', 'spanning-tree BPDU statistics']],
 };
+/* the quick check right after a reset: read-only, only the commands whose counters were just cleared */
+const RESET_CHECK = {
+  ios: ['show interfaces', 'show spanning-tree detail'],
+  nxos: ['show interfaces', 'show spanning-tree detail'],
+  aruba: ['show interfaces', 'show spanning-tree detail'],
+  arubacx: ['show interface', 'show spanning-tree detail'],
+};
 const RESET_OS_NAME = { ios: 'Cisco IOS', nxos: 'Cisco NX-OS', aruba: 'ArubaOS-Switch', arubacx: 'AOS-CX' };
 const resetOs = S => S.vendor === 'cisco' ? pushOs(S) : S.vendor;
 const resetCmds = S => (RESET_CMDS[resetOs(S)] || []).map(x => x[0]);
@@ -34,6 +41,8 @@ function resetScript(S) {
     if (os === 'ios' && c === 'clear counters') out.push('!   the switch asks "[confirm]" - answered with Enter');
     if (os === 'arubacx' && c.endsWith(' global')) out.push('!   the switch asks "Continue (y/n)?" - answered y');
   }
+  out.push('! afterwards a quick read-only check (nothing is changed), these should now show zero or near-zero counters:');
+  for (const c of RESET_CHECK[os] || []) out.push(`!   ${c}`);
   if (os === 'aruba' || os === 'arubacx') out.push(`! if this release only accepts a line in configuration mode: ${os === 'aruba' ? 'configure' : 'configure terminal'} -> the same line -> end (nothing is configured)`);
   if (os === 'ios' || os === 'nxos') out.push(`! the OS comes from the collected data - if the switch turns out to run ${os === 'ios' ? 'NX-OS' : 'IOS'}, nothing is run`);
   return out;
@@ -115,6 +124,19 @@ async function resetStatsRun(sws) {
       line(`${H}: logged in (${c.os})`);
       const res = await step('clearstats');
       for (const l of res.lines || []) line(`${H} ›  ${l.cmd}${l.out && l.out.trim() ? '  →  ' + l.out.trim().split('\n').join(' | ') : '  (ok)'}`);
+      if (res.ok) {
+        // quick check-collect: read only the counters that were just cleared and keep them in the app
+        const cmds = RESET_CHECK[c.os] || [];
+        if (cmds.length) {
+          line(`${H}: check after reset (read-only): ${cmds.join(', ')}`);
+          try {
+            const t = (await step('show', { cmds })).text;
+            const after = Parser.parse(t, H + '.txt');
+            for (const l of resetCheckSummary(after)) line(`${H}:   ${l}`);
+            resetApplyCheck(S, after); save();
+          } catch (e) { line(`${H}: check after reset failed (the reset itself worked): ${e.message}`); }
+        }
+      }
       await step('disconnect').catch(() => {});
       if (res.ok) { ok++; line(`${H}: DONE – statistics reset`); }
       else { fail++; line(`${H}: FAILED – ${res.error || 'a command was refused'}`); }
@@ -124,4 +146,44 @@ async function resetStatsRun(sws) {
   done = true;
   line(`Finished: ${ok} of ${sws.length} switch(es) reset${fail ? `, ${fail} failed` : ''}.`);
   toast(`Statistics reset on ${ok} of ${sws.length} switch(es)${fail ? `, ${fail} failed` : ''}.`, fail ? { err: true } : {});
+}
+
+/** what the check-collect saw, in a few lines: interface errors and spanning-tree counters */
+function resetCheckSummary(d) {
+  const out = [];
+  const ifs = Object.values(d.ifs || {}).filter(o => o.inErrors != null || o.crc != null || o.outErrors != null || o.rxPkts != null);
+  if (ifs.length) {
+    const sum = f => ifs.reduce((a, o) => a + (+o[f] || 0), 0);
+    const crc = sum('crc'), ie = sum('inErrors'), oe = sum('outErrors');
+    const left = ifs.filter(o => (o.crc || 0) + (o.inErrors || 0) + (o.outErrors || 0) > 0).map(o => o.port);
+    out.push(`interfaces: ${ifs.length} read – CRC ${crc}, input errors ${ie}, output errors ${oe}${left.length ? ` (already counting again on ${left.slice(0, 8).join(', ')}${left.length > 8 ? ' …' : ''})` : ' – all zero'}`);
+  } else out.push('interfaces: no counters in the output (this switch does not list them here)');
+  const ins = Object.entries(d.stp?.instances || {});
+  for (const [id, I] of ins.filter(([, I]) => I.tcCount != null).slice(0, 6)) {
+    const ps = Object.values(I.ports || {});
+    const rx = ps.reduce((a, p) => a + (+p.bpduRx || 0), 0), tcn = ps.reduce((a, p) => a + (+p.tcnRx || 0), 0);
+    out.push(`spanning-tree ${id}: topology changes ${I.tcCount ?? '?'}${I.tcLast ? ` (last ${I.tcLast} ago)` : ''}${ps.some(p => p.bpduRx != null) ? `, BPDUs received ${rx}, TCNs received ${tcn}` : ''}${I.tcCount > 50 ? ' – still high: this switch probably does not clear it (it counts since boot)' : ''}`);
+  }
+  if (ins.length > 6) out.push(`spanning-tree: ${ins.length - 6} more instance(s) read`);
+  if (!ins.length) out.push('spanning-tree: no instances in the output');
+  return out;
+}
+/** keep the fresh counters in the app (interface counters / flags, spanning-tree counters) - nothing else is touched */
+function resetApplyCheck(S, d) {
+  if (!S || !S.data) return;
+  const IF = ['rxPkts', 'txPkts', 'rxBytes', 'txBytes', 'inErrors', 'outErrors', 'crc', 'txDrops', 'rxDrops', 'flags', 'sev'];
+  S.data.ifs ||= {};
+  for (const [k, o] of Object.entries(d.ifs || {})) {
+    const t = S.data.ifs[k]; if (!t) continue;
+    for (const f of IF) if (f in o) t[f] = o[f];
+  }
+  for (const [id, I] of Object.entries(d.stp?.instances || {})) {
+    const T = S.data.stp?.instances?.[id]; if (!T) continue;
+    for (const f of ['tcCount', 'tcLast', 'tcLastSec', 'tcFrom']) if (I[f] != null && I[f] !== '') T[f] = I[f];
+    for (const [k, p] of Object.entries(I.ports || {})) {
+      const q = T.ports?.[k]; if (!q) continue;
+      for (const f of ['bpduTx', 'bpduRx', 'tcnTx', 'tcnRx']) if (p[f] != null) q[f] = p[f];
+    }
+  }
+  S.data.statsResetAt = new Date().toISOString();
 }
