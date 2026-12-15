@@ -30,3 +30,4 @@ console.log(`ok - ${n} sample files + clock/NTP/BPDU checks`);
 // identity rules (devices.js) are exercised in the browser tests; here only the MAC vendor generator format
 const gen = require('child_process').spawnSync('python3', [require('path').join(__dirname, '..', 'tools', 'gen_oui.py'), require('os').tmpdir() + '/oui-test.js', require('path').join(__dirname, 'samples', 'oui-sample.csv')], { env: { ...process.env, OUI_MIN: '1' }, encoding: 'utf8' });
 if (gen.status === 0) { const t = fs.readFileSync(require('os').tmpdir() + '/oui-test.js', 'utf8'); assert(/HPE Aruba\tnetwork\t/.test(t) && !/Canonical/.test(t), 'OUI generator'); console.log('ok - MAC vendor generator'); }
+require('./test-drawio.js');
