@@ -5,8 +5,8 @@ use regex::Regex;
 static ALLOW: Lazy<Vec<Regex>> = Lazy::new(|| {
     [
         r"(?i)^show(\s+[A-Za-z0-9_\-./:,]+)*$",
-        r"(?i)^get\s+(system\s+status|switch(\s+[a-z0-9\-]+){1,3}|router\s+info\s+routing-table\s+all)$",
-        r"(?i)^diagnose\s+stp\s+instance\s+list$",
+        r"(?i)^get\s+(system\s+(status|global|interface|performance\s+status|flan-cloud-mgr\s+connection-info)|switch(\s+[a-z0-9\-]+){1,3}|switch-controller\s+global|router\s+info\s+routing-table\s+all)$",
+        r"(?i)^diagnose\s+(stp\s+instance\s+list|switch\s+physical-ports\s+summary|sys\s+ntp\s+status)$",
         r"(?i)^terminal\s+(length|width)\s+\d{1,3}$",
         r"(?i)^no\s+page$",
         r"(?i)^enable$",
@@ -22,8 +22,9 @@ static DENY: Lazy<Regex> = Lazy::new(|| {
 pub const DESCRIPTION: &[&str] = &[
     "Only these command forms can ever be sent to a switch:",
     "  show <words>                 (no pipes, no redirects)",
-    "  get system status | get switch <words> | get router info routing-table all   (FortiSwitch)",
-    "  diagnose stp instance list   (FortiSwitch)",
+    "  get system status|global|interface|performance status|flan-cloud-mgr connection-info   (FortiSwitch)",
+    "  get switch <words> | get switch-controller global | get router info routing-table all   (FortiSwitch)",
+    "  diagnose stp instance list | diagnose switch physical-ports summary | diagnose sys ntp status   (FortiSwitch)",
     "  terminal length|width <n>, no page   (paging off for this session only)",
     "  enable                       (privileged EXEC, not configuration mode)",
     "Blocked anywhere in a command: | ; < > & ` $ and the words redirect, append, tee, write, copy, erase, delete, reload, configure, conf, set, unset, execute, clear, boot, format, debug, reset, shutdown, save.",
@@ -75,9 +76,16 @@ pub fn commands(vendor: &str) -> Option<&'static [&'static str]> {
             "show ip interface brief", "show ip route", "show ip route all-vrfs", "show clock", "show ntp status", "show vsf", "show vsx status",
             "show ip ospf neighbors all-vrfs", "show bgp all summary", "show vrrp brief",
         ],
+        // FortiSwitchOS has no read-only "paging off" command (it is "config system console"), so the pager is answered with Space.
+        // "get system global" / "get switch-controller global" / "get system flan-cloud-mgr connection-info" tell whether a
+        // FortiGate manages the switch (FortiLink) - the page then blocks changes to it. Commands a release does not know only
+        // print "command parse error" and collection goes on.
         "fortinet" => &[
-            "get system status", "show", "get switch stp settings", "diagnose stp instance list",
-            "get switch lldp neighbors-summary", "get switch lldp neighbors-detail", "get switch trunk", "get switch modules detail", "get router info routing-table all",
+            "get system status", "get system performance status", "get system global", "get switch-controller global", "get system flan-cloud-mgr connection-info",
+            "show", "get system interface", "get switch interface", "get switch physical-port", "diagnose switch physical-ports summary",
+            "get switch vlan", "get switch stp settings", "get switch stp instance", "diagnose stp instance list",
+            "get switch lldp neighbors-summary", "get switch lldp neighbors-detail", "get switch lldp auto-isl-status", "get switch trunk",
+            "get switch modules summary", "get switch modules detail", "get router info routing-table all", "diagnose sys ntp status",
         ],
         _ => return None,
     })
@@ -267,6 +275,12 @@ mod tests {
         for c in ["write memory", "copy running-config startup-config", "configure terminal", "conf t", "show run | include x", "show run > x",
                   "reload", "show; reload", "set system x", "erase startup-config", "show running-config\r\nreload", "debug all", ""] {
             assert!(!is_allowed(c), "{c:?}");
+        }
+        for c in ["get system global", "get switch-controller global", "diagnose switch physical-ports summary", "get system flan-cloud-mgr connection-info"] {
+            assert!(is_allowed(c), "{c}");
+        }
+        for c in ["get system global | grep x", "diagnose switch physical-ports clear-stats", "diagnose sys ntp set", "execute reboot", "get system admin password"] {
+            assert!(!is_allowed(c), "{c}");
         }
         for c in ["show startup-config", "show config", "show spanning-tree instance 3", "show lldp info remote-device 1,2,3", "show interfaces 1,2,A1"] {
             assert!(is_allowed(c), "{c}");

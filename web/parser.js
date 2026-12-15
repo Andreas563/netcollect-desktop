@@ -627,6 +627,10 @@ const Parser = (() => {
         const o = get(m[1]); o.link = m[3] === 'connected' ? 'up' : 'down'; o.state = m[3]; o.duplex = /half/i.test(m[5]) ? 'half' : /full/i.test(m[5]) ? 'full' : '';
         o.speed = m[6].replace(/^a-/, ''); o.type = m[7].trim(); continue;
       }
+      // FortiSwitch 'diagnose switch physical-ports summary': portname status tpid vlan duplex speed flags discard
+      if ((m = t.match(/^(port\d+|\S+?)\s+(up|down)\s+[0-9a-f]{4}\s+(\d+)\s+(full|half|-+)\s+(\S+)/i)) && !/^(portname|_+)/i.test(t)) {
+        const o = get(m[1]); o.link = m[2].toLowerCase(); o.duplex = /full|half/i.test(m[4]) ? m[4].toLowerCase() : ''; o.speed = m[5] === '-' ? '' : m[5]; continue;
+      }
       // AOS-CX 'show interface brief'
       if ((m = t.match(/^(\d+\/\d+\/\d+|lag\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(yes|no)\s+(up|down)\s+(.*?)\s+(\d+|--|auto)\s*(.*)$/i))) {
         const o = get(m[1]); o.link = m[6].toLowerCase(); o.type = m[4]; o.speed = m[8] === '--' ? '' : m[8]; o.enabled = /yes/i.test(m[5]);
@@ -802,8 +806,10 @@ const Parser = (() => {
     let clk = null;
     for (const s of cs) { const lines = /get system status/.test(s.cmd) ? s.lines.filter(l => /system time/i.test(l)).map(l => l.replace(/^.*system time\s*:\s*/i, '')) : s.lines; clk = parseClock(lines) || clk; }
     const ntp = { servers: [], mode: '', enabled: null, timezone: '', dst: '', ...(cfgNtp || {}) };
-    for (const s of pick(secs, /^show (ntp status|sntp|ntp associations)/)) { const st = parseNtpStatus(s.lines); if (st) { if (st.synced != null && ntp.synced == null) ntp.synced = st.synced; ntp.ref ||= st.ref; ntp.stratum ||= st.stratum; } }
+    for (const s of pick(secs, /^(show (ntp status|sntp|ntp associations)|diagnose sys ntp status)/)) { const st = parseNtpStatus(s.lines); if (st) { if (st.synced != null && ntp.synced == null) ntp.synced = st.synced; ntp.ref ||= st.ref; ntp.stratum ||= st.stratum; } }
     if (clk?.noAuth && ntp.synced == null && vendor === 'cisco') ntp.synced = false;
+    // FortiSwitch "diagnose sys ntp status": the servers in use (a managed switch gets them from the FortiGate, not from its own config)
+    for (const s of pick(secs, /^diagnose sys ntp status$/)) for (const l of s.lines) { const m = l.match(/server\(([^)\s]+)\)/i); if (m && !ntp.servers.includes(m[1])) { ntp.servers = [...ntp.servers, m[1]]; if (ntp.enabled == null) ntp.enabled = true; } }
     const out = { ntp };
     if (clk) {
       out.device = clk.raw;
@@ -924,6 +930,74 @@ const Parser = (() => {
     }
     return out;
   }
+  // ---------------------------------------------------------------- FortiSwitch
+  // VLANs: "config switch vlan" / edit N / set description "x" (FortiSwitch has no VLAN name - the description is used as one)
+  function fortiVlanDefs(cfgLines, getSecs) {
+    const out = {}; let inVlan = false, depth = 0, cur = null;
+    for (const raw of cfgLines || []) {
+      const t = raw.trim(); let m;
+      if (/^config /.test(t)) { depth++; if (/^config switch vlan$/.test(t) && depth === 1) inVlan = true; continue; }
+      if (t === 'end') { depth = Math.max(0, depth - 1); if (!depth) { inVlan = false; cur = null; } continue; }
+      if (!inVlan || depth !== 1) continue;
+      if ((m = t.match(/^edit\s+"?(\d{1,4})"?$/))) { cur = +m[1]; out[cur] ??= ''; continue; }
+      if (t === 'next') { cur = null; continue; }
+      if (cur != null && (m = t.match(/^set description\s+"?(.*?)"?$/))) out[cur] = m[1];
+    }
+    // "get switch vlan": == [ 10 ] blocks with "description : x"
+    for (const sec of getSecs || []) { let v = null; for (const raw of sec.lines) { let m;
+      if ((m = raw.match(/^\s*==\s*\[\s*(\d{1,4})\s*\]/))) { v = +m[1]; out[v] ??= ''; continue; }
+      if (v != null && (m = raw.match(/^\s*description\s*:\s*(.*?)\s*$/)) && m[1] && !out[v]) out[v] = m[1].replace(/^"|"$/g, ''); } }
+    return out;
+  }
+  // "get switch interface" lists every setting of every port, defaults included ("show" leaves defaults out, so
+  // e.g. edge-port, which is on by default, is missing there): == [ port1 ] then "key : value" lines.
+  function fortiPortSettings(lines, ports) {
+    let o = null; let m;
+    const on = v => /^(enabled?|yes|1)$/i.test(v);
+    for (const raw of lines) {
+      if ((m = raw.match(/^\s*==\s*\[\s*"?([^\]"]+?)"?\s*\]/))) {
+        const n = m[1].trim();
+        if (/^__|^internal$/i.test(n)) { o = null; continue; }   // FortiLink / internal interfaces are not front ports
+        o = (ports[normPort(n)] ||= { name: n, desc: '', edge: false, bpduGuard: false, bpduFilter: false, bpduTimeout: null, rootGuard: false, loopGuard: false, loopProtect: false, shutdown: false, mode: '', access: '', allowed: '', native: '', lag: '', untagged: [], tagged: [], dot1x: false, macAuth: false });
+        continue;
+      }
+      if (!o || !(m = raw.match(/^\s*([a-z0-9][\w\-]*)\s*:\s*(.*?)\s*$/i))) continue;
+      const [, k, v0] = m, v = v0.replace(/^"|"$/g, '');
+      if (k === 'description') o.desc = v || o.desc;
+      else if (k === 'edge-port') o.edge = on(v);
+      else if (k === 'stp-bpdu-guard') o.bpduGuard = on(v);
+      else if (k === 'stp-bpdu-guard-timeout' && /^\d+$/.test(v)) o.bpduTimeout = +v * 60;
+      else if (k === 'stp-root-guard') o.rootGuard = on(v);
+      else if (k === 'loop-guard') o.loopProtect = on(v);
+      else if (k === 'native-vlan' && /^\d+$/.test(v)) { o.access = v; o.native = v; o.untagged = [v]; }
+      else if (k === 'allowed-vlans') { o.allowed = v; o.tagged = v ? [v] : []; }
+      else if (k === 'stp-state') o.stpOn = on(v);
+    }
+  }
+  /** Is this FortiSwitch managed by a FortiGate (FortiLink) or standalone? A managed switch gets its configuration
+   *  from the FortiGate, which overwrites changes made on the switch: the page blocks changes to it (devLocked).
+   *  Returns { managed: true | false | null, mode, fortigate, evidence[] } - null when it cannot be told. */
+  function fortiMgmt(secs, cfgLines) {
+    const r = { managed: null, mode: '', fortigate: '', evidence: [] };
+    const txt = re => pick(secs, re).flatMap(s => s.lines).join('\n');
+    const glob = txt(/^get system global$/), cfg = (cfgLines || []).join('\n');
+    let m = glob.match(/^\s*switch-mgmt-mode\s*:\s*([a-z\-]+)/im) || cfg.match(/^\s*set switch-mgmt-mode\s+([a-z\-]+)/im);
+    if (m) { r.mode = m[1].toLowerCase(); r.evidence.push(`switch-mgmt-mode ${r.mode}`); }
+    const flan = txt(/^get system flan-cloud-mgr connection-info$/);
+    const flanUp = /FLAN_MGR_STATE_READY/i.test(flan);
+    if (flanUp) { r.evidence.push('FortiLink (HTTPS) connected'); const ip = flan.match(/IP\s*=\s*(\d+\.\d+\.\d+\.\d+)/i); if (ip) r.fortigate = ip[1]; }
+    const ctl = txt(/^get switch-controller global$/);
+    if (!r.fortigate && (m = ctl.match(/^\s*ac-(?:list|ip|addr\w*)\s*:\s*.*?(\d+\.\d+\.\d+\.\d+)/im))) r.fortigate = m[1];
+    const all = [cfg, txt(/^get (system interface|switch (trunk|interface))$/)].join('\n');
+    const flink = /__FoRtI\w*__|^\s*(set )?fortilink(-l3-mode)?\s*:?\s*(enable|1)\b/im.test(all);
+    if (flink) r.evidence.push('FortiLink interface / trunk in the configuration');
+    // the address a FortiGate hands out on the FortiLink (169.254.x.x on "internal")
+    if ((m = all.match(/(?:ip\s*:?\s*|set ip\s+)(169\.254\.\d+\.\d+)/i))) r.evidence.push(`FortiLink address ${m[1]}`);
+    if (r.mode === 'fortilink') r.managed = true;
+    else if (r.mode === 'local') r.managed = flanUp ? true : false;
+    else if (flanUp || flink) r.managed = true;
+    return r;
+  }
   // ---------------------------------------------------------------- running vs saved configuration
   const CFG_NOISE = [/^(building configuration|current configuration|running configuration|startup configuration|using \d+ out of \d+ bytes)/i,
     /^!\s*(last configuration change|nvram config last updated|no configuration change|time:|version |export-password|command:|startup config saved at|running configuration last done at)/i, /^!\s*$/, /^;.*(configuration editor|created on release)/i,
@@ -998,14 +1072,21 @@ const Parser = (() => {
       if (startSec) { out.startText = startSec.lines.join('\n'); out.cfgDiff = { ...cfgCompare(runSec.lines, startSec.lines), rules: CFG_RULES }; }
       else if (vendor === 'fortinet') out.cfgDiff = { checked: false, reason: 'FortiSwitch saves every change at once' };
     }
-    if (runSec) out.vlanDefs = vlanDefs(runSec.lines, pick(secs, /^show (vlan brief|vlan|vlans)$/));
+    if (vendor === 'fortinet') out.vlanDefs = fortiVlanDefs(runSec ? runSec.lines : [], pick(secs, /^get switch vlan$/));
+    else if (runSec) out.vlanDefs = vlanDefs(runSec.lines, pick(secs, /^show (vlan brief|vlan|vlans)$/));
     { const v = pick(secs, /^show vtp status$/).flatMap(s => s.lines).join('\n').match(/VTP Operating Mode\s*:\s*(\w+)/i); if (v) out.vtpMode = v[1].toLowerCase(); }
     if (cfg) { out.ports = cfg.ports; out.model = cfg.model; out.version = cfg.version; out.location = cfg.location; Object.assign(out.region, { region: cfg.stp.region, revision: cfg.stp.revision }); out.stpMode = cfg.stp.mode || ''; out.stpForce = cfg.stp.forceVersion || ''; out.stpCfgOn = cfg.stp.enabledCfg ? true : cfg.stp.disabledCfg ? false : null; out.prioCfg = cfg.stp.prioCfg; }
-    for (const s of pick(secs, /^(show (version|system)|get system status)/)) {
+    for (const s of pick(secs, /^(show (version|system)|get system (status|performance status))/)) {
       const sys = parseSystem(s.lines);
       for (const k of Object.keys(sys)) if (sys[k] != null && sys[k] !== '' && !out[k]) out[k] = sys[k];
     }
     out.hostname = meta.hostname || (cfg && cfg.hostname) || prompts[0] || out.hostname || (fileName || '').replace(/\.(txt|log)$/i, '');
+    if (vendor === 'fortinet') {
+      for (const s of pick(secs, /^get switch interface$/)) fortiPortSettings(s.lines, out.ports);
+      const f = fortiMgmt(secs, runSec ? runSec.lines : []);
+      out.forti = { mode: f.mode, fortigate: f.fortigate, evidence: f.evidence };
+      out.fortiManaged = f.managed;   // true = managed by a FortiGate (read-only in this app), false = standalone, null = unknown
+    }
     out.cfgHostname = (cfg && cfg.hostname) || '';   // what the configuration says (the meta header may carry the old name)
     let stp = null;
     const base = pick(secs, /^(show spanning-tree|sh spanning-tree)$/).map(s => parseStp(s.lines)).filter(s => Object.keys(s.instances).length);
@@ -1030,7 +1111,7 @@ const Parser = (() => {
     out.lldp = mergeLldp(ll);
     // interfaces
     const ifs = {};
-    for (const s of pick(secs, /^(show interfaces? (brief|status))$/)) parseIfStatus(s.lines, ifs);
+    for (const s of pick(secs, /^(show interfaces? (brief|status)|diagnose switch physical-ports summary)$/)) parseIfStatus(s.lines, ifs);
     for (const s of pick(secs, /^show interfaces?(\s+[\w\/,.-]+)?$/).filter(s => !/brief|status|transceiver/.test(s.cmd))) parseIfCounters(s.lines, ifs);
     for (const s of pick(secs, /^(show interfaces? transceivers?|get switch modules)/)) parseOptics(s.lines, ifs);
     for (const [k, o] of Object.entries(ifs)) {

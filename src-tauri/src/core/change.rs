@@ -257,7 +257,10 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                 aud(&format!("REFUSED: {target} answers as '{prompt_host}', the plan is for '{host}'"));
                 return Err(format!("{target} answers as '{prompt_host}', not '{host}' - wrong device{}", if sw.applied { "" } else { ", nothing was changed" }));
             }
-            let ver = c.run_cmd(if sw.vendor == "aruba" { "show system" } else { "show version" }, 60000).map_err(cerr)?;
+            if sw.vendor == "fortinet" {
+                if let Err(e) = collector::forti_change_allowed(&mut c) { aud(&format!("REFUSED: {e}")); return Err(e); }
+            }
+            let ver = c.run_cmd(if sw.vendor == "aruba" { "show system" } else if sw.vendor == "fortinet" { "get system status" } else { "show version" }, 60000).map_err(cerr)?;
             sw.os = os_of(&sw.vendor, &ver);
             if sw.applied { sw.reconnected = true; }
             sw.connected = true;
