@@ -26,9 +26,18 @@ function pendSet(S, type, key, field, from, to, label) {
 /** for other pages (Suggestions, scripts): add a block of configuration-mode commands for one switch as a pending change.
     { sw: switch id, title, lines: [...], source: 'Suggestions', sev: 'warn'|'crit'|'info', key: optional id (same key replaces) }
     Returns the entry, or null (with a reason in .why) when the switch cannot be changed from NETCOLLECT. */
-function addPendingChange({ sw, title, lines, source = '', sev = 'warn', key = '' } = {}) {
+function addPendingChange({ sw, title, lines, source = '', sev = 'warn', key = '', setClock = false } = {}) {
   const S = swById(sw);
   if (!S) return null;
+  if (setClock) {   // a one-time clock set: the command is made by the program from this PC's clock when it runs
+    if (!chgOk(S)) { toast(`${esc(S.hostname)}: changes can only be pushed to collected Cisco, ArubaOS-Switch and AOS-CX switches from the desktop app.`, { err: true }); return null; }
+    if (!(S.vendor === 'arubacx' || (S.vendor === 'cisco' && pushOs(S) !== 'nxos'))) { toast(`${esc(S.hostname)}: setting the clock from here is offered for Cisco IOS / IOS-XE and AOS-CX.`, { err: true }); return null; }
+    const A = pendAll(), i = A.findIndex(x => x.swId === S.id && x.type === 'clock');
+    const e = { id: i >= 0 ? A[i].id : uid(), siteId: S.siteId, swId: S.id, type: 'clock', key: '', field: 'set', from: false, to: true, label: String(title || 'Set the clock').slice(0, 120), source: String(source).slice(0, 40), at: new Date().toISOString() };
+    if (i >= 0) A[i] = e; else A.push(e);
+    save(); pendBadge();
+    if (!lines || !lines.length) return e;
+  }
   if (!chgOk(S)) { toast(`${esc(S.hostname)}: changes can only be pushed to collected Cisco, ArubaOS-Switch and AOS-CX switches from the desktop app.`, { err: true }); return null; }
   const L = (lines || []).map(l => String(l)).filter(l => l.trim());
   if (!L.length) return null;
@@ -208,6 +217,13 @@ function chgPlan(S, items) {
   }
   // ---- management IP (always last: the connection moves to the new address)
   let ipAfter = '', block = [];
+  // ---- one-time clock set (exec mode, after the configuration; the time is this PC's clock at that moment)
+  const clk = items.find(x => x.type === 'clock');
+  let setClock = false;
+  if (clk) {
+    if (!(v === 'arubacx' || (v === 'cisco' && os !== 'nxos'))) block.push('Setting the clock from here is offered for Cisco IOS / IOS-XE and AOS-CX.');
+    else { setClock = true; info.push(`The clock is set once to this PC's time (${new Date().toTimeString().slice(0, 8)} now – the exact time is taken when it runs).${S.data?.time?.ntp?.servers?.length ? ' This switch uses NTP, which will correct it again.' : ' Configure NTP so the clock stays right.'}`); }
+  }
   const ipc = items.find(x => x.type === 'ip');
   if (ipc) {
     if (os === 'nxos') block.push('Changing the management IP is not offered on NX-OS (it has no timed rollback).');
@@ -222,7 +238,7 @@ function chgPlan(S, items) {
       checks.push({ field: 'ip', to: ipc.to, from: ipc.from });
     }
   }
-  return { S, os, vendor: v, items, lines: L, warn, info, checks, block, ipAfter, hostnameAfter: hn ? hn.to : '', hostname: hn ? hn.from : S.hostname, ip: S.ip };
+  return { S, os, vendor: v, items, lines: L, warn, info, checks, block, ipAfter, setClock, hostnameAfter: hn ? hn.to : '', hostname: hn ? hn.from : S.hostname, ip: S.ip };
 }
 
 /* ---------- every line around the change (shown in the review) ---------- */
@@ -231,7 +247,8 @@ function chgScript(p, rb, saveAfter) {
   L.push(`! 1 · Pre-check (read only): ${PUSH_PRE[p.vendor].join(', ')}`, '!     the switch must still be as collected – stop if anything differs');
   L.push('! 2 · Save the current configuration', x.save);
   if (rb) L.push(`! 3 · Arm the automatic rollback (${rb} min)`, ...x.arm(rb)); else L.push('! 3 · Automatic rollback: OFF');
-  L.push('! 4 · The change', p.vendor === 'aruba' ? 'configure' : 'configure terminal', ...(() => { let inBlk = false; return p.lines.map(l => { if (/^(interface|vlan)\b/.test(l)) { inBlk = true; return l; } if (/^exit\b/.test(l)) { inBlk = false; return l; } return (inBlk ? '  ' : '') + l; }); })(), ...(p.ipAfter ? ['!   (the connection to the old address ends here – NETCOLLECT logs in on ' + p.ipAfter + ')'] : ['end']));
+  L.push('! 4 · The change', p.vendor === 'aruba' ? 'configure' : 'configure terminal', ...(() => { let inBlk = false; return p.lines.map(l => { if (/^(interface|vlan)\b/.test(l)) { inBlk = true; return l; } if (/^exit\b/.test(l)) { inBlk = false; return l; } return (inBlk ? '  ' : '') + l; }); })(), ...(p.ipAfter ? ['!   (the connection to the old address ends here – NETCOLLECT logs in on ' + p.ipAfter + ')'] : ['end']),
+    ...(p.setClock ? [p.vendor === 'arubacx' ? 'clock datetime <YYYY-MM-DD HH:MM:SS of this PC when it runs>' : 'clock set <HH:MM:SS D Mon YYYY of this PC when it runs>', '!   (exec mode; if the switch refuses it, the change still counts – the clock is not part of the configuration)'] : []));
   L.push('! 5 · Validate: log in again, check every change above is in place, LLDP neighbours and the spanning-tree root are unchanged');
   L.push(rb ? '! 6 · Only if every check passes – cancel the automatic rollback' + (saveAfter ? ' and save' : '') : '! 6 · Only if every check passes' + (saveAfter ? ' – save' : ''));
   if (rb) L.push(...x.ok);
@@ -246,7 +263,7 @@ const warnHtml = p => [...p.block.map(t => `<div class="ins crit" style="padding
 
 /* ---------- the pending changes section of the Push changes page ---------- */
 function chgSt() { ui.chg ||= { rollback: 10, saveAfter: true, continueOnFail: false, run: null, sel: {} }; return ui.chg; }
-const PEND_TXT = it => it.type === 'script' ? `${it.label || 'command block'}${it.source ? ' (' + it.source + ')' : ''}: ${(it.to || []).length} line(s)` : it.type === 'hostname' ? `hostname ${it.from} → ${it.to}` : it.type === 'ip' ? `management IP ${it.from} → ${it.to}` :
+const PEND_TXT = it => it.type === 'clock' ? `${it.label || 'Set the clock'}: once, to this PC's time${it.source ? ' (' + it.source + ')' : ''}` : it.type === 'script' ? `${it.label || 'command block'}${it.source ? ' (' + it.source + ')' : ''}: ${(it.to || []).length} line(s)` : it.type === 'hostname' ? `hostname ${it.from} → ${it.to}` : it.type === 'ip' ? `management IP ${it.from} → ${it.to}` :
   `${PORT_LABEL[it.field] || it.field}: ${fmtPend(it.field, it.from)} → ${fmtPend(it.field, it.to)}`;
 const fmtPend = (f, v) => f === 'tagged' ? (v.length ? vlanText(v) : 'none') : typeof v === 'boolean' ? (v ? 'on' : 'off') : v === '' ? '(none)' : String(v);
 function renderPending(el, pg) {
@@ -328,7 +345,7 @@ async function chgRun(plans, dry, login, confirmN, pg) {
   try {
     r = await api('/api/change/approve', { kind: 'config', siteId: site().id, siteName: site().name, dryRun: dry, confirm: confirmN, rollbackMin: dry ? 0 : rb, saveAfter: st.saveAfter, ...login,
       summary: plans.map(p => `${p.S.hostname}: ${p.items.map(PEND_TXT).join('; ')}`).join(' | ').slice(0, 2000),
-      switches: plans.map(p => ({ id: p.S.id, ip: p.ip, hostname: p.hostname, vendor: p.vendor, commands: p.lines, hostnameAfter: p.hostnameAfter, ipAfter: p.ipAfter })) });
+      switches: plans.map(p => ({ id: p.S.id, ip: p.ip, hostname: p.hostname, vendor: p.vendor, commands: p.lines, hostnameAfter: p.hostnameAfter, ipAfter: p.ipAfter, setClock: !!p.setClock })) });
   } catch (e) { chgLog('NOT STARTED: ' + e.message); st.run.state = 'failed'; rr(); return; }
   chgLog(`${dry ? 'Dry run' : 'Change'} approved – audit log: ${r.dir}`);
   let ok = 0, fail = 0;
@@ -377,6 +394,7 @@ async function chgOne(id, plan, dry, rb) {
     set('apply'); armedOnly = false;
     const ap = await step('apply');
     for (const l of ap.lines || []) chgLog(`${H}#  ${l.cmd}${l.out && l.out.trim() ? '  →  ' + l.out.trim().split('\n').join(' | ') : ''}`);
+    if (ap.clockError) chgLog(`${H}: the clock was NOT set – ${ap.clockError} (the configuration change is not affected)`);
     if (!ap.ok) {
       if (checkpoint) { try { await step('revert'); chgLog(`${H}: rolled back to the checkpoint`); } catch (e) { chgLog(`${H}: ROLLBACK FAILED – ${e.message}`); } }
       await close();
