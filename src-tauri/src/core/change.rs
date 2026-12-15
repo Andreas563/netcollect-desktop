@@ -49,6 +49,7 @@ struct Sw {
     reconnected: bool,
     hostname_after: String, // config changes: the hostname the switch has after the change (empty = unchanged)
     ip_after: String,       // config changes: the management IP after the change (empty = unchanged)
+    set_clock: bool,        // config changes: set the clock to this PC's time once, in exec mode, after the change
     verified: bool,
     done: bool,
 }
@@ -124,14 +125,16 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
         if kind == "config" {
             if !["cisco", "arubacx", "aruba"].contains(&vendor.as_str()) { return Err(format!("{hostname}: pushing changes is not supported for '{vendor}'")); }
             let commands: Vec<String> = s.get("commands").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|y| y.trim().to_string())).filter(|y| !y.is_empty()).collect()).unwrap_or_default();
-            if commands.is_empty() { return Err(format!("{hostname}: no commands")); }
+            if commands.is_empty() && !util::b(s, "setClock") { return Err(format!("{hostname}: no commands")); }
             if commands.len() > 2000 { return Err(format!("{hostname}: too many commands")); }
             for c in &commands { guard::check_config(&vendor, c).map_err(|e| format!("{hostname}: {e}"))?; }
             let hostname_after = util::s(s, "hostnameAfter").trim().to_string();
             if !hostname_after.is_empty() && !Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,62}$").unwrap().is_match(&hostname_after) { return Err(format!("{hostname}: invalid new hostname '{hostname_after}'")); }
             let ip_after = util::s(s, "ipAfter").trim().to_string();
             if !ip_after.is_empty() && !util::is_ipv4(&ip_after) { return Err(format!("{hostname}: invalid new IP '{ip_after}'")); }
-            sws.insert(id.clone(), Sw { id, ip, hostname, vendor, commands, hostname_after, ip_after, ..Default::default() });
+            let set_clock = util::b(s, "setClock");
+            if set_clock && !["cisco", "arubacx"].contains(&vendor.as_str()) { return Err(format!("{hostname}: setting the clock from here is offered for Cisco IOS and AOS-CX")); }
+            sws.insert(id.clone(), Sw { id, ip, hostname, vendor, commands, hostname_after, ip_after, set_clock, ..Default::default() });
             continue;
         }
         if !["cisco", "arubacx", "aruba"].contains(&vendor.as_str()) { return Err(format!("{hostname}: VLAN push is not supported for '{vendor}'")); }
@@ -427,8 +430,28 @@ pub fn step(b: &Obj) -> Result<Value, String> {
             // always leave configuration mode
             // (configuration prompts carry a context in brackets on every vendor: (config), (config-if), (vlan-10), (eth-1))
             if !dropped && (c.prompt.trim() != exec_prompt.trim() && (kind != "config" || c.prompt.contains('('))) { let _ = run_cfg_alt(&mut c, "end", &[], 20000, if sw.hostname_after.is_empty() { None } else { Some(sw.hostname_after.as_str()) }); }
+            // the clock is not part of the configuration: if it fails, the change itself still counts
+            let mut clock_err: Option<String> = None;
+            // a one-time clock set (exec mode), built here from this PC's clock at the moment it runs - never text from the page
+            if kind == "config" && sw.set_clock && failed.is_none() && !dropped && !c.prompt.contains('(') {
+                match clock_cmd(&sw.vendor, &sw.os, chrono::Local::now().naive_local()) {
+                    None => clock_err = Some(format!("setting the clock is not offered on '{}'", sw.os)),
+                    Some(cmd) => {
+                        let at = c.prompt.clone();
+                        match run_cfg_alt(&mut c, &cmd, &[], 20000, if sw.hostname_after.is_empty() { None } else { Some(sw.hostname_after.as_str()) }) {
+                            Ok(o) => {
+                                aud(&format!("{} {cmd}{}", at.trim_end(), if o.trim().is_empty() { String::new() } else { format!("\n{o}") }));
+                                log_out.push(json!({ "cmd": cmd, "out": o }));
+                                if let Some(e) = cli_error(&o) { clock_err = Some(format!("'{cmd}': {e}")); }
+                            }
+                            Err(e) => clock_err = Some(e),
+                        }
+                    }
+                }
+            }
             if let Some(f) = &failed { aud(&format!("STOPPED: {f}")); }
-            json!({ "ok": failed.is_none(), "error": failed, "lines": log_out, "dropped": dropped })
+            if let Some(e) = &clock_err { aud(&format!("CLOCK NOT SET: {e}")); }
+            json!({ "ok": failed.is_none(), "error": failed, "lines": log_out, "dropped": dropped, "clockError": clock_err })
         }
         "clearstats" => {
             // Reset statistics: zero the interface and spanning-tree counters. The commands are generated
@@ -559,5 +582,26 @@ mod tests {
         assert!(cli_error("[########################################] 100%\nCopy complete.").is_none());
         assert_eq!(base_host("SW-CORE-1(config-if)#"), "SW-CORE-1");
         assert_eq!(base_host("HP-2930F(vlan-20)# "), "HP-2930F");
+    }
+}
+
+/// the exec-mode command that sets a switch's clock to `t` (Cisco IOS / IOS-XE, AOS-CX); None for anything else
+pub(crate) fn clock_cmd(vendor: &str, os: &str, t: chrono::NaiveDateTime) -> Option<String> {
+    match (vendor, os) {
+        ("cisco", "ios") => Some(format!("clock set {}", t.format("%H:%M:%S %-d %b %Y"))),
+        ("arubacx", _) => Some(format!("clock datetime {}", t.format("%Y-%m-%d %H:%M:%S"))),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    #[test]
+    fn clock_lines() {
+        let t = chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap().and_hms_opt(17, 35, 9).unwrap();
+        assert_eq!(super::clock_cmd("cisco", "ios", t).unwrap(), "clock set 17:35:09 5 Dec 2026");
+        assert_eq!(super::clock_cmd("arubacx", "arubacx", t).unwrap(), "clock datetime 2026-12-05 17:35:09");
+        assert!(super::clock_cmd("cisco", "nxos", t).is_none());
+        assert!(super::clock_cmd("aruba", "aruba", t).is_none());
     }
 }
