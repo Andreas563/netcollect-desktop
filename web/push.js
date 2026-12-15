@@ -109,6 +109,7 @@ function pushNow(vendor, c) {
 function pushPlanFor(S, d, vlans, opts) {
   const vendor = S.vendor, os = pushOs(S), excl = opts.excl || {};
   const r = { S, vendor, os, ports: [], skipped: [], warn: [], block: [], cmds: [] };
+  if (devLocked(S)) { r.block.push(devLocked(S)); return r; }
   if (!PUSH_VENDORS.includes(vendor)) { r.block.push(`VLAN push is not supported for ${VENDORS[vendor] || vendor || 'this device'}`); return r; }
   if (!d) { r.block.push('not collected yet'); return r; }
   if (!d.vlanDefs) r.warn.push('collected with an older version – existing VLANs are read again before the change');

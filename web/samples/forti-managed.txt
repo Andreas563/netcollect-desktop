@@ -1,0 +1,89 @@
+#STPCOLLECT vendor=fortinet
+#STPCOLLECT hostname=S124EF0000000001
+#STPCOLLECT target=10.20.0.11
+#STPCOLLECT pctime=2026-12-15T16:20:00+01:00
+S124EF0000000001 # get system status
+Version: FortiSwitch-124E v7.4.3,build0850,240411 (GA)
+Serial-Number: S124EF0000000001
+Hostname: S124EF0000000001
+System time: Tue Dec 15 16:21:05 2026
+S124EF0000000001 # get system performance status
+CPU states: 0% user 1% system 0% nice 99% idle
+Memory states: 32% used
+Uptime: 12 days, 3 hours, 5 minutes
+S124EF0000000001 # get system global
+admin-concurrent    : enable
+hostname            : "S124EF0000000001"
+switch-mgmt-mode    : fortilink
+timezone            : 28
+S124EF0000000001 # get system flan-cloud-mgr connection-info
+Service Name: : FortiLink
+Access Service  : IP= 10.255.1.1, Port= 443, Connected on: 2026-12-03 13:15:02
+State-Machine : State= FLAN_MGR_STATE_READY, Event= EV_READY_SSL_SESSION_ESTD
+S124EF0000000001 # show
+config system global
+    set hostname "S124EF0000000001"
+    set switch-mgmt-mode fortilink
+end
+config system interface
+    edit "internal"
+        set ip 169.254.1.3 255.255.255.0
+    next
+end
+config switch trunk
+    edit "__FoRtI1LiNk0__"
+        set mode lacp-active
+        set auto-isl 1
+        set fortilink 1
+        set members "port25" "port26"
+    next
+end
+config switch vlan
+    edit 10
+        set description "USERS"
+    next
+    edit 20
+        set description "VOICE"
+    next
+end
+config switch interface
+    edit "port1"
+        set native-vlan 10
+        set stp-bpdu-guard enabled
+    next
+end
+S124EF0000000001 # get switch interface
+== [ port1 ]
+name                : port1
+native-vlan         : 10
+allowed-vlans       :
+description         : PC-desk-1
+stp-root-guard      : disabled
+stp-bpdu-guard      : enabled
+edge-port           : enabled
+loop-guard          : disabled
+== [ port2 ]
+name                : port2
+native-vlan         : 1
+description         :
+stp-bpdu-guard      : disabled
+edge-port           : enabled
+== [ __FoRtI1LiNk0__ ]
+name                : __FoRtI1LiNk0__
+native-vlan         : 4094
+S124EF0000000001 # diagnose switch physical-ports summary
+Portname    Status  Tpid  Vlan  Duplex  Speed  Flags         Discard
+__________  ______  ____  ____  ______  _____  ____________  _________
+port1       up      8100  10    full    1G     QS,  ,        none
+port2       down    8100  1     full    1G     QS,  ,        none
+S124EF0000000001 # diagnose sys ntp status
+synchronized: yes, ntpsync: enabled, server-mode: disabled
+ipv4 server(10.255.1.1) 10.255.1.1 -- reachable(0xff) S:3 T:12 selected
+S124EF0000000001 # get switch lldp neighbors-summary
+
+Capability codes:
+        R:Router, B:Bridge, T:Telephone, C:DOCSIS Cable Device
+Portname   Status   Device-name               TTL   Capability  MED-type   Port-ID
+__________ _______  __________________________ ____ __________  _________  _______
+port25     Up       FGT-HQ                    120   BR          -          fortilink
+S124EF0000000001 #
