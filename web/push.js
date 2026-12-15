@@ -213,9 +213,11 @@ function renderPush(pg) {
     <div style="border:1px solid var(--amber);border-radius:10px;padding:10px 14px;margin:6px 0 12px;max-width:1100px">
       <b style="color:var(--amber)">This page changes switches.</b> Nothing is sent until you have read every line for every switch, ticked that you read them and typed the number of switches.
       Each switch runs through fixed steps: read it again and compare with what was collected → save → arm an automatic rollback → apply → log in again → check every change and that nothing else broke → cancel the rollback and save.</div>
-    <div class="row" style="gap:6px;margin-bottom:12px">${PUSH_MODES.map(([k, l]) => `<button class="btn ${ui.pushMode === k ? 'on' : ''}" data-pmode="${k}">${l}${k === 'pending' && n ? ` <span class="badge warn">${n}</span>` : ''}</button>`).join('')}</div>
+    <div class="row" style="gap:6px;margin-bottom:12px">${PUSH_MODES.map(([k, l]) => `<button class="btn ${ui.pushMode === k ? 'on' : ''}" data-pmode="${k}">${l}${k === 'pending' && n ? ` <span class="badge warn">${n}</span>` : ''}</button>`).join('')}
+      ${APP ? `<span style="margin-left:auto"></span><button class="btn sm" id="pushPing" title="A separate window that pings every switch of the site in the background until you close it">Open ping window${PINGRUN.st?.running ? ' <span class="badge ok">running</span>' : ''}</button>` : ''}</div>
     <div id="pushBody"></div>`;
   $$('[data-pmode]', pg).forEach(b => b.onclick = () => { ui.pushMode = b.dataset.pmode; renderMain(); });
+  if ($('#pushPing', pg)) $('#pushPing', pg).onclick = () => openPingWindow().then(() => { if (ui.tab === 'push') renderMain(); });
   const body = $('#pushBody', pg);
   if (ui.pushMode === 'pending') return renderPending(body, pg);
   if (ui.pushMode === 'stats') return renderStatsMode(body);
@@ -345,12 +347,13 @@ function pushReview(plans, vlans, dry, pg) {
     ${plans.map(p => `<h4 style="margin:12px 0 4px">${esc(p.S.hostname)} <span class="mono muted">${esc(p.S.ip)}</span> <span class="muted">${esc(p.os === 'nxos' ? 'NX-OS' : VENDORS[p.S.vendor])}</span></h4>
       ${p.warn.map(w => `<div style="color:var(--amber)">⚠ ${esc(w)}</div>`).join('')}
       <pre class="cli" style="max-height:none;white-space:pre-wrap">${pushScriptHtml(dry ? ['! Pre-check (read only): ' + PUSH_PRE[p.S.vendor].join(', '), '! Dry run: the commands below are only shown – nothing is saved, armed or changed', '! Per port (existing VLANs stay):', ...p.ports.flatMap(x => [`!   ${x.ifName} → ${x.nb || ''}`, `!       ADD:            ${x.vlans.join(',')}`, `!       already tagged: ${x.tagTxt}${x.tagN ? ` (${x.tagN} VLAN${x.tagN > 1 ? 's' : ''} – all stay)` : ''}`, ...(x.unt ? [`!       ${(x.untLabel + ':').padEnd(16)}${x.unt} (not changed)`] : [])]), ...p.cmds] : pushScript(p, rb, st.saveAfter))}</pre>`).join('')}
-    ${dry ? '<p class="muted">A dry run logs in, reads the switches and checks the plan against what it finds. Nothing is saved or changed.</p>' : `
+    ${dry ? '<p class="muted">A dry run logs in, reads the switches and checks the plan against what it finds. Nothing is saved or changed.</p>' : `${pingWinOfferHtml('rvPingNow')}
     <label class="chk" style="margin-top:10px"><input type="checkbox" id="rvRead"> I have read the commands for all ${n} switch${n > 1 ? 'es' : ''}</label>
     <div style="margin-top:8px">Type <b>${n}</b> (the number of switches) to approve: <input type="text" id="rvN" style="width:60px"></div>`}`,
     buttons: [{ label: 'Cancel' }, { label: dry ? 'Start dry run' : `Push to ${n} switch${n > 1 ? 'es' : ''}`, cls: dry ? 'primary' : 'danger', onClick: bg => {
       if (!hasLogin) { toast('No login.', { err: true }); return false; }
       if (!dry && (!$('#rvRead', bg).checked || $('#rvN', bg).value.trim() !== String(n))) { toast(`Tick the box and type ${n}.`, { err: true }); return false; }
+      if (!dry) pingWinOfferTake('rvPingNow', bg);
       pushRun(plans, vlans, dry, login, dry ? '' : $('#rvN', bg).value.trim(), pg);
     } }] });
 }
