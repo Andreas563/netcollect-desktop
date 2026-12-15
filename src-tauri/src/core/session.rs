@@ -74,9 +74,11 @@ pub trait CliSession: Send {
         let nl = self.newline();
         self.write_raw(&format!("{s}{nl}"))
     }
-    /// Only Enter and Space can be sent as keys (prompt refresh / pager).
+    /// Only Enter and Space can be sent as keys (prompt refresh / pager), and 'a' - which only answers a
+    /// FortiSwitch / FortiGate login disclaimer "(Press 'a' to accept):" (the collector sends it nowhere else).
     fn send_key(&mut self, k: char) -> Result<(), String> {
         match k {
+            'a' => self.write_raw("a"),
             '\r' => {
                 let nl = self.newline();
                 self.write_raw(nl)

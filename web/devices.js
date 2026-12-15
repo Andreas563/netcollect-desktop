@@ -24,6 +24,33 @@ function ensureIdentity() {
     if (sw.data?.baseMac) sw.mac = sw.data.baseMac;
   }
 }
+/* ---------- FortiSwitch managed by a FortiGate (FortiLink) ----------
+   A managed FortiSwitch gets its whole configuration from the FortiGate: a change made on the switch is overwritten.
+   It is still collected and analysed, but nothing in this app may change it (no push, no install, locked fields).
+   Standalone FortiSwitches (switch-mgmt-mode local) are edited like Cisco and Aruba. The flag comes from the parser
+   (data.fortiManaged: true / false / null = could not tell, e.g. collected with an older version). */
+function fortiManaged(sw) { return !!sw && sw.vendor === 'fortinet' && sw.data?.fortiManaged === true; }
+/** the FortiSwitch management state: 'managed' | 'standalone' | 'unknown' ('' for other vendors) */
+function fortiMgmtState(sw) { if (!sw || sw.vendor !== 'fortinet') return ''; const f = sw.data?.fortiManaged; return f === true ? 'managed' : f === false ? 'standalone' : 'unknown'; }
+/** why this device's configuration must not be changed from the app ('' = it may be) */
+function devLocked(sw) {
+  if (!fortiManaged(sw)) return '';
+  const fg = sw.data.forti?.fortigate;
+  return `Managed by a FortiGate${fg ? ' (' + fg + ')' : ''} – make changes on the FortiGate. Changes made on the switch are overwritten.`;
+}
+/** device fields that come from the switch itself and are locked while it is managed by a FortiGate */
+const LOCKED_FIELDS = ['hostname', 'ip', 'vendor', 'model'];
+function fieldLocked(sw, f) { return !!devLocked(sw) && LOCKED_FIELDS.includes(f); }
+/** attributes for an input / select of field f: disabled with the reason as tooltip when locked */
+function lockAttr(sw, f) { return fieldLocked(sw, f) ? ` disabled title="${esc(devLocked(sw))}"` : ''; }
+/** a small badge: managed by FortiGate / standalone (FortiSwitch only) */
+function fortiBadge(sw) {
+  const st = fortiMgmtState(sw);
+  return st === 'managed' ? `<span class="badge warn" title="${esc(devLocked(sw))}">FortiGate managed</span>`
+    : st === 'standalone' ? '<span class="badge ok" title="Standalone FortiSwitch (switch-mgmt-mode local) – can be changed like Cisco and Aruba">standalone</span>'
+    : st === 'unknown' && sw.data ? '<span class="badge" title="Collect again with this version to see whether a FortiGate manages this switch">FortiLink ?</span>' : '';
+}
+
 /** two devices are certainly different hardware */
 function differentHw(a, b) {
   const sa = devSerial(a), sb = devSerial(b); if (sa && sb && sa !== sb) return true;
@@ -237,7 +264,7 @@ function bulkEditDialog(list) {
       const moveTo = v('#beSite');
       for (const s of list) {
         if (v('#beKind')) s.kind = v('#beKind') === 'switch' ? '' : v('#beKind');
-        if (v('#beVendor')) s.vendor = v('#beVendor');
+        if (v('#beVendor') && !fieldLocked(s, 'vendor')) s.vendor = v('#beVendor');
         if (v('#beRole')) s.role = v('#beRole');
         if (notes) s.notes = app && s.notes ? s.notes + '\n' + notes : notes;
       }

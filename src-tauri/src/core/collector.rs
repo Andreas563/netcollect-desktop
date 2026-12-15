@@ -362,6 +362,10 @@ impl Collector {
                 return Err(CErr::Failed("unexpected host-key question".into()));
             }
 
+            // FortiOS / FortiSwitchOS forces a new admin password on first login - never answered here
+            if re!(r"(?i)forced to change your password|new password\s*:\s*$").is_match(&fresh) {
+                return Err(CErr::Failed("the switch asks for a new admin password (first login) - log in once by hand and set it".into()));
+            }
             let tail = vt::last_line(&fresh);
             if re!(r"(?i)pass(word|code)[^:\n]*:\s*$").is_match(&tail) {
                 if secrets >= 2 { return Err(CErr::Failed("authentication failed - password asked again".into())); }
@@ -378,6 +382,13 @@ impl Collector {
                 if self.user_prompts > 3 { return Err(CErr::Failed("username asked again - check the username".into())); }
                 self.s().send_secret(&user)?;
                 handled = self.s().len();
+                continue;
+            }
+            // FortiSwitch pre-/post-login disclaimer (set pre-login-banner / post-login-banner enable)
+            if re!(r"(?i)press 'a' to accept").is_match(&tail) {
+                self.s().send_key('a')?;
+                handled = self.s().len();
+                authed = authed || secrets > 0;
                 continue;
             }
             if re!(r"(?i)press any key|any key to continue").is_match(&fresh) {
@@ -551,6 +562,23 @@ impl Collector {
     }
 }
 
+/// FortiSwitch management mode from "get system global" ("switch-mgmt-mode : fortilink") or the config
+/// ("set switch-mgmt-mode local"). "fortilink" = managed by a FortiGate: its configuration comes from the FortiGate.
+pub(crate) fn forti_mgmt_mode(text: &str) -> Option<String> {
+    re!(r"(?mi)^\s*(?:set\s+)?switch-mgmt-mode\s*:?\s*([a-z\-]+)").captures(text).map(|m| m[1].to_lowercase())
+}
+
+/// A change may only be sent to a FortiSwitch that says it is standalone (switch-mgmt-mode local). A switch managed
+/// by a FortiGate (FortiLink) gets its configuration from the FortiGate, which would overwrite a change made here.
+pub(crate) fn forti_change_allowed(c: &mut Collector) -> Result<(), String> {
+    let g = c.run_cmd("get system global", 60000).map_err(cerr)?;
+    match forti_mgmt_mode(&g).as_deref() {
+        Some("local") => Ok(()),
+        Some(m) => Err(format!("FortiSwitch is managed by a FortiGate (switch-mgmt-mode {m}) - make the change on the FortiGate, nothing was changed")),
+        None => Err("could not read switch-mgmt-mode from 'get system global' - not changing a FortiSwitch that may be managed by a FortiGate".into()),
+    }
+}
+
 pub struct Login {
     pub user: String,
     pub pw: String,
@@ -655,4 +683,20 @@ fn write_summary(job: &Job, run_dir: &Path) {
     let _ = util::write_bom(&run_dir.join("_summary.csv"), &sb);
     let ok = items.iter().filter(|i| util::s(i, "status") == "done").count();
     job.add_log(&format!("Finished: {ok} ok, {} not ok.", items.len() - ok));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn forti_mode() {
+        assert_eq!(forti_mgmt_mode("admintimeout        : 5\nswitch-mgmt-mode    : fortilink\ntimezone : 28").as_deref(), Some("fortilink"));
+        assert_eq!(forti_mgmt_mode("config system global\n    set hostname \"FS1\"\n    set switch-mgmt-mode local\nend").as_deref(), Some("local"));
+        assert_eq!(forti_mgmt_mode("command parse error before 'global'"), None);
+    }
+    #[test]
+    fn fortiswitch_prompt() {
+        assert!(is_prompt("S248DF3X15000001 # "));
+        assert!(is_prompt("FS-ACC-01 #"));
+    }
 }

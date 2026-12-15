@@ -642,11 +642,12 @@ function panelSwitch(el, sw) {
   S.findings = myIns.length ? secHtml('findings', 'findings', 'Findings', `<span class="badge ${myIns.some(x => x.sev === 'crit') ? 'crit' : myIns.some(x => x.sev === 'warn') ? 'warn' : 'info'}">${myIns.length}</span>`,
     myIns.map(x => `<div class="ins ${x.sev}" style="padding:7px 10px;margin-bottom:6px"><div class="tt" style="font-size:12.5px">${esc(insTitle(x, sw))}</div>${insBody(x, 5)}${fixBtn(x, ALL_INS.indexOf(x))}</div>`).join('') + `<button class="btn sm" onclick="go('insights')">Open all insights</button>`, true) : '';
   S.details = secHtml('details', 'details', 'Device', '', `<div class="kv">
-      <div>Hostname</div><div><input type="text" data-f="hostname" value="${esc(sw.hostname)}"></div>
-      <div>Mgmt IP</div><div><input type="text" data-f="ip" value="${esc(sw.ip || '')}" placeholder="needed to collect / SSH"></div>
+      ${fortiMgmtState(sw) ? `<div>Management</div><div>${fortiBadge(sw) || '<span class="muted">not collected</span>'}${devLocked(sw) ? `<div class="muted" style="font-size:12px">${esc(devLocked(sw))}</div>` : ''}</div>` : ''}
+      <div>Hostname</div><div><input type="text" data-f="hostname" value="${esc(sw.hostname)}"${lockAttr(sw, 'hostname')}></div>
+      <div>Mgmt IP</div><div><input type="text" data-f="ip" value="${esc(sw.ip || '')}" placeholder="needed to collect / SSH"${lockAttr(sw, 'ip')}></div>
       <div>Type</div><div><select data-f="kind">${[['switch', 'Switch'], ['router', 'Router / gateway'], ['firewall', 'Firewall'], ['ap', 'Access point']].map(([k, l]) => `<option value="${k}" ${(sw.kind || 'switch') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-      <div>Vendor</div><div><select data-f="vendor">${Object.entries(VENDORS).map(([k, v]) => `<option value="${k}" ${sw.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
-      <div>Model number</div><div><input type="text" data-f="model" value="${esc(sw.model || '')}"></div>
+      <div>Vendor</div><div><select data-f="vendor"${lockAttr(sw, 'vendor')}>${Object.entries(VENDORS).map(([k, v]) => `<option value="${k}" ${sw.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+      <div>Model number</div><div><input type="text" data-f="model" value="${esc(sw.model || '')}"${lockAttr(sw, 'model')}></div>
       ${modelName(sw) && modelName(sw) !== sw.model ? `<div>Model name</div><div>${esc(modelName(sw))}</div>` : ''}
       <div>Role</div><div><select data-f="role">${ROLES.map(r => `<option ${sw.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
       <div>Site</div><div><select data-f="siteId">${P.sites.map(s => `<option value="${s.id}" ${s.id === sw.siteId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
@@ -704,7 +705,7 @@ function panelSwitch(el, sw) {
   $$('[data-act]', el).forEach(b => b.onclick = () => acts[+b.dataset.act].fn());
   bindCfgPanel(el, sw);
   $$('[data-f]', el).forEach(inp => inp.onchange = () => {
-    const f = inp.dataset.f; if (f === 'ip') { if (!setIpByHand(sw, inp.value)) { inp.value = sw.ip || ''; return; } } else sw[f] = inp.value.trim();
+    const f = inp.dataset.f; if (fieldLocked(sw, f)) { toast(esc(devLocked(sw)), { err: true }); return renderPanel(); } if (f === 'ip') { if (!setIpByHand(sw, inp.value)) { inp.value = sw.ip || ''; return; } } else sw[f] = inp.value.trim();
     if (f === 'siteId') { P.links = P.links.filter(l => l.a.sw !== sw.id && l.b.sw !== sw.id); ui.sel = null; toast('Moved to ' + esc(P.sites.find(s => s.id === sw.siteId).name) + ' (its cables were removed).'); save(); return render(); }
     save(); drawTopo(); if (f === 'hostname') renderSites(); if (f === 'kind') renderPanel();
   });

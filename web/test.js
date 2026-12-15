@@ -30,3 +30,21 @@ console.log(`ok - ${n} sample files + clock/NTP/BPDU checks`);
 // identity rules (devices.js) are exercised in the browser tests; here only the MAC vendor generator format
 const gen = require('child_process').spawnSync('python3', [require('path').join(__dirname, '..', 'tools', 'gen_oui.py'), require('os').tmpdir() + '/oui-test.js', require('path').join(__dirname, 'samples', 'oui-sample.csv')], { env: { ...process.env, OUI_MIN: '1' }, encoding: 'utf8' });
 if (gen.status === 0) { const t = fs.readFileSync(require('os').tmpdir() + '/oui-test.js', 'utf8'); assert(/HPE Aruba\tnetwork\t/.test(t) && !/Canonical/.test(t), 'OUI generator'); console.log('ok - MAC vendor generator'); }
+// FortiSwitch: managed by a FortiGate (FortiLink) vs standalone, plus the extra collect commands
+{ const m = P.parse(fs.readFileSync(path.join(dir, 'forti-managed.txt'), 'utf8'), 'forti-managed.txt');
+  assert.strictEqual(m.vendor, 'fortinet');
+  assert.strictEqual(m.fortiManaged, true, 'switch-mgmt-mode fortilink = managed');
+  assert.strictEqual(m.forti.mode, 'fortilink');
+  assert.strictEqual(m.forti.fortigate, '10.255.1.1');
+  assert.deepStrictEqual(m.vlanDefs, { 10: 'USERS', 20: 'VOICE' });
+  assert(m.ports.port1.edge && m.ports.port1.bpduGuard && m.ports.port1.desc === 'PC-desk-1', 'get switch interface settings');
+  assert(m.ports.port2.edge && !m.ports.port2.bpduGuard, 'defaults from get switch interface');
+  assert(!m.ports['__forti1link0__'], 'FortiLink trunk is not a front port');
+  assert.strictEqual(m.ifs.port1.link, 'up'); assert.strictEqual(m.ifs.port2.link, 'down');
+  assert.strictEqual(m.time.ntp.synced, true); assert.deepStrictEqual(m.time.ntp.servers, ['10.255.1.1']);
+  assert.strictEqual(m.uptimeSec, 12 * 86400 + 3 * 3600 + 5 * 60);
+  const sa = P.parse('#STPCOLLECT vendor=fortinet\nFS1 # get system global\nswitch-mgmt-mode    : local\nFS1 # show\nconfig system global\n    set hostname "FS1"\nend\n', 'fs1.txt');
+  assert.strictEqual(sa.fortiManaged, false, 'switch-mgmt-mode local = standalone');
+  const old = P.parse(fs.readFileSync(path.join(dir, 'forti.txt'), 'utf8'), 'forti.txt');
+  assert.strictEqual(old.fortiManaged, null, 'older collection without the mode: unknown');
+  console.log('ok - FortiSwitch managed / standalone detection'); }

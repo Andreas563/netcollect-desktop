@@ -25,17 +25,17 @@ function renderSwitches(pg) {
   const rows = siteSw().filter(s => !ui.filter || (s.hostname + ' ' + s.ip + ' ' + s.model).toLowerCase().includes(ui.filter.toLowerCase()));
   const cols = [
     { k: '_x', h: `<input type="checkbox" id="swAll" title="Select all shown" ${rows.length && rows.every(r => ui.multi.has(r.id)) ? 'checked' : ''}>`, v: () => '', html: s => `<input type="checkbox" data-pick="${s.id}" ${ui.multi.has(s.id) ? 'checked' : ''}>` },
-    { k: 'h', h: 'Hostname', v: s => s.hostname, html: s => `<input type="text" data-id="${s.id}" data-f="hostname" value="${esc(s.hostname)}">` },
-    { k: 'ip', h: 'Mgmt IP', v: s => s.ip, sv: s => (s.ip || '').split('.').map(x => x.padStart(3, '0')).join('.'), html: s => `<input type="text" data-id="${s.id}" data-f="ip" value="${esc(s.ip || '')}" placeholder="–" style="font-family:var(--mono)">` },
-    { k: 'v', h: 'Vendor', v: s => s.vendor, html: s => `<select data-id="${s.id}" data-f="vendor">${Object.entries(VENDORS).map(([k, v]) => `<option value="${k}" ${s.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}<option value="" ${!s.vendor ? 'selected' : ''}>–</option></select>` },
-    { k: 'm', h: 'Model', v: s => s.model, html: s => `<input type="text" data-id="${s.id}" data-f="model" value="${esc(s.model || '')}">` },
+    { k: 'h', h: 'Hostname', v: s => s.hostname, html: s => `<input type="text" data-id="${s.id}" data-f="hostname" value="${esc(s.hostname)}"${lockAttr(s, 'hostname')}>` },
+    { k: 'ip', h: 'Mgmt IP', v: s => s.ip, sv: s => (s.ip || '').split('.').map(x => x.padStart(3, '0')).join('.'), html: s => `<input type="text" data-id="${s.id}" data-f="ip" value="${esc(s.ip || '')}" placeholder="–" style="font-family:var(--mono)"${lockAttr(s, 'ip')}>` },
+    { k: 'v', h: 'Vendor', v: s => s.vendor, html: s => `<select data-id="${s.id}" data-f="vendor"${lockAttr(s, 'vendor')}>${Object.entries(VENDORS).map(([k, v]) => `<option value="${k}" ${s.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}<option value="" ${!s.vendor ? 'selected' : ''}>–</option></select>` },
+    { k: 'm', h: 'Model', v: s => s.model, html: s => `<input type="text" data-id="${s.id}" data-f="model" value="${esc(s.model || '')}"${lockAttr(s, 'model')}>` },
     { k: 'mn', h: 'Model name', v: s => modelName(s) },
     { k: 'r', h: 'Role', v: s => s.role, html: s => `<select data-id="${s.id}" data-f="role">${ROLES.map(r => `<option ${s.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select>` },
     { k: 'ty', h: 'Type', v: s => s.kind || 'switch', html: s => `<select data-id="${s.id}" data-f="kind">${[['switch', 'Switch'], ['router', 'Router/GW'], ['firewall', 'Firewall'], ['ap', 'Access point']].map(([k, l]) => `<option value="${k}" ${(s.kind || 'switch') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` },
     ...(APP ? [{ k: 'lg', h: 'Login', v: s => credFor(s.ip)?.user || '', html: s => s.ip ? `<a href="#" data-login="${s.id}">${loginLabel(s)}</a>` : '' }] : []),
     { k: 'sn', h: 'Serial', v: s => devSerial(s), html: s => `<span class="mono">${esc(devSerial(s))}</span>` },
     { k: 'mv', h: 'MAC vendor', v: s => macVendor(devMac(s))?.name || '', html: s => devMac(s) ? `<span class="mono" style="font-size:11.5px">${esc(devMac(s))}</span><br>${macVendorHtml(devMac(s), false)}` : '' },
-    { k: 'st', h: 'Status', v: s => s.stub ? 'LLDP discovered' : s.data ? 'collected' : 'manual', html: s => s.stub ? '<span class="badge">LLDP discovered</span>' : s.data ? `<span class="badge ok">collected</span>` : '<span class="badge info">manual</span>' },
+    { k: 'st', h: 'Status', v: s => s.stub ? 'LLDP discovered' : s.data ? 'collected' : 'manual', html: s => (s.stub ? '<span class="badge">LLDP discovered</span>' : s.data ? `<span class="badge ok">collected</span>` : '<span class="badge info">manual</span>') + (fortiBadge(s) ? ' ' + fortiBadge(s) : '') },
     { k: 'p', h: 'STP', v: s => s.data?.stp?.protocol || '' },
     { k: 'bp', h: 'Bridge prio', v: s => inst(s, id)?.bridgePrio, html: s => R.sw?.id === s.id ? `<b style="color:var(--amber)">${inst(s, id)?.bridgePrio ?? '?'} ROOT</b>` : esc(inst(s, id)?.bridgePrio ?? '') },
     { k: 'tc', h: 'TC count', v: s => inst(s, id)?.tcCount, html: s => { const n = inst(s, id)?.tcCount; return n == null ? '' : `<span style="color:${n >= 10000 ? 'var(--red)' : n >= 1000 ? 'var(--amber)' : 'inherit'}">${fmtN(n)}</span>`; } },
@@ -70,7 +70,7 @@ function renderSwitches(pg) {
   $('#bkShow').onclick = () => { selectIds(picked().map(s => s.id), false); go('topology'); };
   syncBar();
   $('#swFilter').oninput = e => { ui.filter = e.target.value; renderSwitches(pg); const f = $('#swFilter'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); };
-  $$('[data-f]', pg).forEach(inp => inp.onchange = () => { const s = swById(inp.dataset.id); if (inp.dataset.f === 'ip') { if (!setIpByHand(s, inp.value)) { inp.value = s.ip || ''; return; } } else s[inp.dataset.f] = inp.value.trim(); if (inp.dataset.f === 'ip' || inp.dataset.f === 'vendor') { if (s.stub && s.ip) { /* keep stub until collected */ } } save(); renderSites(); });
+  $$('[data-f]', pg).forEach(inp => inp.onchange = () => { const s = swById(inp.dataset.id); if (fieldLocked(s, inp.dataset.f)) { toast(esc(devLocked(s)), { err: true }); return renderSwitches(pg); } if (inp.dataset.f === 'ip') { if (!setIpByHand(s, inp.value)) { inp.value = s.ip || ''; return; } } else s[inp.dataset.f] = inp.value.trim(); if (inp.dataset.f === 'ip' || inp.dataset.f === 'vendor') { if (s.stub && s.ip) { /* keep stub until collected */ } } save(); renderSites(); });
   $$('[data-cfgv]', pg).forEach(a => a.onclick = e => { e.preventDefault(); showConfig(swById(a.dataset.cfgv)); });
   $$('[data-cfgd]', pg).forEach(a => a.onclick = e => { e.preventDefault(); downloadConfig(swById(a.dataset.cfgd)); });
   $$('[data-cfgdiff]', pg).forEach(a => a.onclick = e => { e.preventDefault(); showCfgDiff(swById(a.dataset.cfgdiff)); });
