@@ -143,6 +143,28 @@ static DENY_CHANGE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)[|;<>&`$\\]|\b(no|default|remove|erase|delete|reload|boot|format|debug|reset|shutdown|clear|copy|write|mode|access|native|untagged|none|all|except|replace|rollback|checkpoint)\b").unwrap()
 });
 
+// ------------------------------------------------------------------ config changes (Push changes page)
+// Lines the user reviewed on the Push changes page: interface edits, hostname, management IP, scripts and
+// running-config edits. They are sent inside configuration mode only (the engine enters it, the page cannot
+// leave it: a line that would end in exec mode stops the run). Refused anywhere in a line: shell / pipe
+// characters and everything that can take a switch down beyond what the rollback restores, or that the
+// engine itself owns (save, reload, rollback, checkpoints).
+static DENY_CONFIG: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)[|;<>`$\\]|^\s*do\s|^\s*(end|configure|conf)\b|\b(erase|format|delete|boot|reload|write|copy|rollback|checkpoint|zeroize|factory|factory-default|debug|undebug|startup-config|repeat|kill|archive|squeeze|fsck|upgrade|install)\b").unwrap()
+});
+/// free text (descriptions, names): only length / control characters matter
+static FREE_TEXT: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?i)^(description|name|alias|banner motd|snmp-server (location|contact))\s+["A-Za-z0-9 _.,:/()&@#'+=*!?\-]{0,240}$"#).unwrap());
+
+/// One line of an approved configuration change. `vendor` is kept for vendor specific rules later.
+pub fn check_config(_vendor: &str, cmd: &str) -> Result<(), String> {
+    let c = cmd.trim();
+    if c.is_empty() || c.len() > 400 || c.chars().any(|ch| ch.is_control()) { return Err(format!("not allowed in a configuration change: '{c}'")); }
+    if c.starts_with('!') { return Err("comment lines ('!') are not sent - remove them".into()); }
+    if FREE_TEXT.is_match(c) { return Ok(()); }
+    if DENY_CONFIG.is_match(c) { return Err(format!("not allowed in a configuration change: '{c}' (save, reload, erase, copy, boot, rollback and leaving configuration mode are done by NETCOLLECT itself or not at all)")); }
+    Ok(())
+}
+
 // ------------------------------------------------------------------ reset statistics (counters only)
 // A tiny allowlist for the "Reset statistics" button. These commands ONLY zero counters - interface
 // statistics and spanning-tree BPDU / topology-change counters. They do not change the configuration,
@@ -209,6 +231,20 @@ mod tests {
                        ("cisco", "do show run"), ("cisco", "switchport trunk allowed vlan add 120\nreload"), ("aruba", "tagged all"), ("cisco", "interface range gi1/0/1 - 48"),
                        ("arubacx", "switchport trunk allowed vlan add 120"), ("aruba", "vlan trunk allowed 120"), ("cisco", "switchport trunk allowed vlan add 1")] {
             assert!(check_change(v, c).is_err(), "{v} {c}");
+        }
+    }
+    #[test]
+    fn config_lines() {
+        for c in ["interface GigabitEthernet1/0/5", "switchport access vlan 20", "no switchport trunk allowed vlan 30", "hostname SW-NEW",
+                  "description Printer & scanner - room 2", "name GUEST-WIFI", "ip address 10.1.2.3 255.255.255.0", "spanning-tree portfast",
+                  "aaa port-access authenticator 1-10", "untagged 5", "exit", "shutdown", "no shutdown", "vlan 20", "interface 1/1/5",
+                  "description reset button panel"] {
+            assert!(check_config("cisco", c).is_ok(), "{c}");
+        }
+        for c in ["write memory", "reload", "copy running-config startup-config", "erase startup-config", "do show run", "end", "configure terminal",
+                  "boot system flash:x.bin", "delete flash:x", "show run | include x", "checkpoint auto 5", "! comment", "", "interface x\nreload",
+                  "crypto key zeroize rsa"] {
+            assert!(check_config("cisco", c).is_err(), "{c:?}");
         }
     }
     #[test]

@@ -138,6 +138,7 @@ fn main() {
             ncore::init(data, local);
             let h = app.handle().clone();
             let h2 = app.handle().clone();
+            let h3 = app.handle().clone();
             ncore::set_hooks(ncore::Hooks {
                 quit: Box::new(move || {
                     let h = h.clone();
@@ -161,6 +162,24 @@ fn main() {
                     }
                     d.blocking_save_file().and_then(|p| p.into_path().ok())
                 }),
+                open_window: Box::new(move |what, arg| {
+                    if what != "ping" { return Err("unknown window".into()); }
+                    if let Some(w) = h3.get_webview_window("ping") {
+                        let _ = w.unminimize();
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                        return Ok(());
+                    }
+                    let mut url = page_url();
+                    url.set_fragment(Some(&format!("pingwin={arg}")));
+                    WebviewWindowBuilder::new(&h3, "ping", WebviewUrl::CustomProtocol(url))
+                        .title("NETCOLLECT - Ping")
+                        .inner_size(1180.0, 640.0)
+                        .min_inner_size(600.0, 300.0)
+                        .build()
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                }),
             });
             tray(app.handle())?;
             let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::CustomProtocol(page_url()))
@@ -175,6 +194,13 @@ fn main() {
         })
         .on_window_event(|w, ev| {
             // closing the window keeps the program in the tray (schedules keep running); Quit or the tray's Exit stops it
+            // the ping window really closes, and its ping stops with it
+            if w.label() != "main" {
+                if let WindowEvent::Destroyed = ev {
+                    if w.label() == "ping" { ncore::ping::stop(); ncore::log::info("ping window closed - ping stopped"); }
+                }
+                return;
+            }
             if let WindowEvent::CloseRequested { api, .. } = ev {
                 api.prevent_close();
                 let _ = w.hide();

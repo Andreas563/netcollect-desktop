@@ -59,6 +59,8 @@ textarea{font-family:var(--mono);font-size:12px;resize:vertical;width:100%}
 label.chk{display:inline-flex;align-items:center;gap:5px;color:var(--muted);cursor:pointer;white-space:nowrap}
 label.chk input{accent-color:var(--accent)}
 .badge{display:inline-block;padding:0 6px;border-radius:9px;font-size:11px;line-height:17px;background:var(--panel3);color:var(--muted);font-weight:600}
+body.pingwin header,body.pingwin nav{display:none!important}body.pingwin #app{grid-template-rows:1fr}
+.pendv{outline:2px solid var(--amber);outline-offset:-1px}.devcaret{text-decoration:none;font-size:13px}tr.devif>td{background:var(--panel2)}.devx .ptbl input[type=text]{padding:2px 5px}
 .badge.crit{background:#4a1f1d;color:#ff9b94}.badge.warn{background:#4a3a17;color:#f2c76b}.badge.info{background:#1d3347;color:#8cc4f5}.badge.ok{background:#173b2a;color:#7fdca0}
 .mono{font-family:var(--mono);font-size:12px}
 .muted{color:var(--muted)} .dim{color:var(--dim)}
@@ -335,6 +337,7 @@ nav button[data-tab="ifaces"]{--tc:#4c9be8}nav button[data-tab="lldp"]{--tc:#4fb
     <div class="sites" id="sites"></div>
     <div class="hdr-right">
       <span class="undo-btns"><button class="btn sm" id="btnUndo" title="Undo (Ctrl+Z)" disabled>↶</button><button class="btn sm" id="btnRedo" title="Redo (Ctrl+Y)" disabled>↷</button></span>
+      <button class="btn sm" id="btnPush" hidden>⇪ Push changes</button>
       <span class="save-state" id="saveState"></span>
       <span id="appBtns"></span>
     </div>

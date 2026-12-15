@@ -178,6 +178,14 @@ fn route(method: &str, path: &str, q: &HashMap<String, String>, body: &[u8]) -> 
             ping::start(ips, util::f(&b, "interval", 1.0), util::i(&b, "count", 1000), util::i(&b, "timeout", 1000), util::i(&b, "size", 32));
             ok(ping::status())
         }
+        "/api/window" => {
+            if util::s(&b, "what") != "ping" { return Err("unknown window".into()); }
+            let site = util::s(&b, "siteId");
+            if site.len() > 64 || !site.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') { return Err("invalid site".into()); }
+            let Some(h) = crate::hooks() else { return Err("no window".into()) };
+            (h.open_window)("ping", &site)?;
+            ok(json!({ "ok": true }))
+        }
         "/api/ping/stop" => { ping::stop(); ok(ping::status()) }
         "/api/ping/reset" => { ping::reset(); ok(ping::status()) }
         "/api/ping/status" => ok(ping::status()),

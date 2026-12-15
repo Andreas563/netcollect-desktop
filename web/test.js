@@ -48,3 +48,4 @@ if (gen.status === 0) { const t = fs.readFileSync(require('os').tmpdir() + '/oui
   const old = P.parse(fs.readFileSync(path.join(dir, 'forti.txt'), 'utf8'), 'forti.txt');
   assert.strictEqual(old.fortiManaged, null, 'older collection without the mode: unknown');
   console.log('ok - FortiSwitch managed / standalone detection'); }
+require('./test-drawio.js');

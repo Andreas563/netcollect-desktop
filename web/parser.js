@@ -1087,6 +1087,7 @@ const Parser = (() => {
       out.forti = { mode: f.mode, fortigate: f.fortigate, evidence: f.evidence };
       out.fortiManaged = f.managed;   // true = managed by a FortiGate (read-only in this app), false = standalone, null = unknown
     }
+    out.cfgHostname = (cfg && cfg.hostname) || '';   // what the configuration says (the meta header may carry the old name)
     let stp = null;
     const base = pick(secs, /^(show spanning-tree|sh spanning-tree)$/).map(s => parseStp(s.lines)).filter(s => Object.keys(s.instances).length);
     if (base.length) stp = base[base.length - 1];

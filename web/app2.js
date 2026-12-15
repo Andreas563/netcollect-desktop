@@ -37,7 +37,8 @@ function showFile(name, content, note) {
 const safeName = s => String(s || 'site').replace(/[^\w\- .]+/g, '_').trim().replace(/\s+/g, '-');
 
 /* ---------- shell ---------- */
-const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['l3', 'Layer 3'], ['ifaces', 'Interfaces'], ['lldp', 'LLDP'], ...(APP ? [['ping', 'Ping']] : []), ...(APP ? [['push', 'Push VLANs']] : []), ['insights', 'Insights'], ['export', 'Export']];
+const HIDDEN_TABS = ['ifaces', 'push'];   // still reachable: Interfaces from Devices, Push changes from the header button
+const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['l3', 'Layer 3'], ['lldp', 'LLDP'], ...(APP ? [['ping', 'Ping']] : []), ['insights', 'Insights'], ['export', 'Export']];
 function render() { renderSites(); renderNav(); renderMain(); $('#projName').textContent = P.name; }
 function renderSites() {
   $('#sites').innerHTML = P.sites.map(s => `<button class="site-tab ${s.id === P.activeSiteId ? 'on' : ''}" data-site="${s.id}" title="Double-click for site settings">${esc(s.name)} <span class="cnt">${siteSw(s.id).filter(x => !x.stub).length}</span></button>`).join('') +
@@ -57,7 +58,9 @@ function renderMain() {
   $('#btnSettings')?.classList.toggle('on', ui.tab === 'settings');
   const m = $('#main');
   if (ui.tab === 'import') { ui.tab = 'collect'; ui.impOpen = true; }
-  if (!TABS.some(t => t[0] === ui.tab) && !(APP && ui.tab === 'creds') && ui.tab !== 'settings') ui.tab = 'topology';
+  if (!TABS.some(t => t[0] === ui.tab) && !HIDDEN_TABS.includes(ui.tab) && !(APP && ui.tab === 'creds') && ui.tab !== 'settings') ui.tab = 'topology';
+  if (ui.tab === 'push' && !APP) ui.tab = 'topology';
+  pendBadge();
   if (ui.tab === 'topology') { ui._viewTab = 'topology'; return renderTopology(m); }
   const oldView = $('.view', m), same = oldView && ui._viewTab === ui.tab, keepY = same ? oldView.scrollTop : 0; ui._viewTab = ui.tab;
   // inner scroll boxes (the switch list, the job log, tables) keep their position too
@@ -190,7 +193,7 @@ function renderTopology(m) {
           <button class="btn sm ghost" id="tbBgDel" title="Remove map">✕</button>` : ''}
         </div>
         <div class="tb-group">
-          <button class="btn sm" id="tbPng">PNG</button><button class="btn sm" id="tbSvg">SVG</button>
+          <button class="btn sm" id="tbPng">PNG</button><button class="btn sm" id="tbSvg">SVG</button><button class="btn sm" id="tbDrawio" title="Export to draw.io / diagrams.net with vendor icons (Cisco, Fortinet, Aruba)">draw.io</button>
         </div>
       </div>
       <svg id="svg" class="${ui.linkMode ? 'linking' : ''}">
@@ -238,6 +241,7 @@ function bindTopo() {
   }
   $('#tbPng').onclick = () => exportImage('png');
   $('#tbSvg').onclick = () => exportImage('svg');
+  $('#tbDrawio').onclick = () => drawioDialog();
   const svg = $('#svg');
   svg.addEventListener('pointerdown', onDown);
   svg.addEventListener('pointermove', onMove);
@@ -643,11 +647,11 @@ function panelSwitch(el, sw) {
     myIns.map(x => `<div class="ins ${x.sev}" style="padding:7px 10px;margin-bottom:6px"><div class="tt" style="font-size:12.5px">${esc(insTitle(x, sw))}</div>${insBody(x, 5)}${fixBtn(x, ALL_INS.indexOf(x))}</div>`).join('') + `<button class="btn sm" onclick="go('insights')">Open all insights</button>`, true) : '';
   S.details = secHtml('details', 'details', 'Device', '', `<div class="kv">
       ${fortiMgmtState(sw) ? `<div>Management</div><div>${fortiBadge(sw) || '<span class="muted">not collected</span>'}${devLocked(sw) ? `<div class="muted" style="font-size:12px">${esc(devLocked(sw))}</div>` : ''}</div>` : ''}
-      <div>Hostname</div><div><input type="text" data-f="hostname" value="${esc(sw.hostname)}"${lockAttr(sw, 'hostname')}></div>
-      <div>Mgmt IP</div><div><input type="text" data-f="ip" value="${esc(sw.ip || '')}" placeholder="needed to collect / SSH"${lockAttr(sw, 'ip')}></div>
+      <div>Hostname</div><div>${(() => { const p = pendGet(sw, 'hostname', '', 'value'); return `<input type="text" data-f="hostname" value="${esc(p ? p.to : sw.hostname)}"${lockAttr(sw, 'hostname')}${p ? ` class="pendv" title="pending on the switch: ${esc(sw.hostname)} → ${esc(p.to)}"` : ''}>`; })()}</div>
+      <div>Mgmt IP</div><div>${(() => { const p = pendGet(sw, 'ip', '', 'value'); return `<input type="text" data-f="ip" value="${esc(p ? p.to : sw.ip || '')}" placeholder="needed to collect / SSH"${lockAttr(sw, 'ip')}${p ? ` class="pendv" title="pending on the switch: ${esc(sw.ip)} → ${esc(p.to)}"` : ''}>`; })()}</div>
       <div>Type</div><div><select data-f="kind">${[['switch', 'Switch'], ['router', 'Router / gateway'], ['firewall', 'Firewall'], ['ap', 'Access point']].map(([k, l]) => `<option value="${k}" ${(sw.kind || 'switch') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-      <div>Vendor</div><div><select data-f="vendor"${lockAttr(sw, 'vendor')}>${Object.entries(VENDORS).map(([k, v]) => `<option value="${k}" ${sw.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
-      <div>Model number</div><div><input type="text" data-f="model" value="${esc(sw.model || '')}"${lockAttr(sw, 'model')}></div>
+      <div>Vendor</div><div>${sw.data && !sw.stub ? `<span title="Read from the switch">${esc(VENDORS[sw.vendor] || sw.vendor || '–')}</span>` : `<select data-f="vendor">${Object.entries(VENDORS).map(([k, v]) => `<option value="${k}" ${sw.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}</select>`}</div>
+      <div>Model number</div><div>${sw.data && !sw.stub && sw.model ? `<span class="mono" title="Read from the switch">${esc(sw.model)}</span>` : `<input type="text" data-f="model" value="${esc(sw.model || '')}">`}</div>
       ${modelName(sw) && modelName(sw) !== sw.model ? `<div>Model name</div><div>${esc(modelName(sw))}</div>` : ''}
       <div>Role</div><div><select data-f="role">${ROLES.map(r => `<option ${sw.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
       <div>Site</div><div><select data-f="siteId">${P.sites.map(s => `<option value="${s.id}" ${s.id === sw.siteId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
@@ -705,7 +709,9 @@ function panelSwitch(el, sw) {
   $$('[data-act]', el).forEach(b => b.onclick = () => acts[+b.dataset.act].fn());
   bindCfgPanel(el, sw);
   $$('[data-f]', el).forEach(inp => inp.onchange = () => {
-    const f = inp.dataset.f; if (fieldLocked(sw, f)) { toast(esc(devLocked(sw)), { err: true }); return renderPanel(); } if (f === 'ip') { if (!setIpByHand(sw, inp.value)) { inp.value = sw.ip || ''; return; } } else sw[f] = inp.value.trim();
+    const f = inp.dataset.f; if (fieldLocked(sw, f)) { toast(esc(devLocked(sw)), { err: true }); return renderPanel(); }
+    if (f === 'hostname' || (f === 'ip' && chgOk(sw))) { editHostOrIp(sw, f, inp.value, () => { save(); drawTopo(); renderSites(); renderPanel(); }); return; }
+    if (f === 'ip') { if (!setIpByHand(sw, inp.value)) { inp.value = sw.ip || ''; return; } } else sw[f] = inp.value.trim();
     if (f === 'siteId') { P.links = P.links.filter(l => l.a.sw !== sw.id && l.b.sw !== sw.id); ui.sel = null; toast('Moved to ' + esc(P.sites.find(s => s.id === sw.siteId).name) + ' (its cables were removed).'); save(); return render(); }
     save(); drawTopo(); if (f === 'hostname') renderSites(); if (f === 'kind') renderPanel();
   });

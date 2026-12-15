@@ -45,6 +45,8 @@ pub struct Hooks {
     pub quit: Box<dyn Fn() + Send + Sync>,
     /// native "Save as" dialog: suggested file name -> chosen path (None = cancelled)
     pub save_dialog: Box<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>,
+    /// opens (or focuses) an extra window of the page: ("ping", site id) shows only the running ping
+    pub open_window: Box<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>,
 }
 
 pub struct App {
