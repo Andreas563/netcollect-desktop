@@ -5,14 +5,56 @@
    exactly what changed between any two revisions, grouped by interface / VLAN / block. Desktop app only. */
 
 const revKey = sw => sw?.uuid || sw?.id || '';
-const CFGHIST = { ov: null, loading: false, err: '' };
+const CFGHIST = { ov: null, loading: false, err: '', usage: null, warned: false };
+const fmtBytes = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(0, Math.round(b / 1024)) + ' KB';
+
+/** size of the history; above 1 GB the page warns once per start and offers to purge old revisions */
+async function histUsage(warn) {
+  if (!APP) return null;
+  try { CFGHIST.usage = await api('/api/cfgrev', { action: 'usage' }); } catch (e) { return null; }
+  if (warn && CFGHIST.usage.over && !CFGHIST.warned) {
+    CFGHIST.warned = true;
+    toast(`The config history uses ${fmtBytes(CFGHIST.usage.bytes)} (more than 1 GB).`, { action: 'Free space…', onAction: () => histPurgeDialog(), ms: 20000 });
+  }
+  return CFGHIST.usage;
+}
+
+/** purge revisions replaced more than X days ago; the space it frees is shown before anything is deleted */
+function histPurgeDialog() {
+  const u = CFGHIST.usage;
+  const m = modal({ title: 'Free space in the config history', width: 560, body: `
+    <p style="margin-top:0">The config history ${u ? `uses <b>${fmtBytes(u.bytes)}</b> for ${u.revisions} revision(s) of ${u.devices} device(s)` : 'is stored encrypted on this PC'}. Revisions are never deleted by themselves – only when you purge them here.</p>
+    <div class="form"><label>Delete revisions replaced more than</label><div class="row" style="gap:6px"><input type="number" id="hpDays" min="1" max="36500" value="90" style="width:90px"> <span>days ago</span></div></div>
+    <p id="hpInfo" class="muted">Counting…</p>
+    <p class="muted" style="font-size:12px;margin-bottom:0">The current configuration of every switch is always kept, however old it is. A revision counts by the day it was replaced by the next one, so a configuration that was active until recently stays.</p>`,
+    buttons: [{ label: 'Cancel' }, { label: 'Purge', cls: 'danger', onClick: bg => { purge(); return false; } }] });
+  const $m = s => m.el.querySelector(s), btn = [...m.el.querySelectorAll('.mf .btn')].pop();
+  let last = null, t = null;
+  const days = () => Math.max(1, Math.min(36500, Math.round(+$m('#hpDays').value || 90)));
+  const preview = async () => {
+    const d = days();
+    try { last = await api('/api/cfgrev', { action: 'purge', days: d }); } catch (e) { $m('#hpInfo').textContent = e.message; return; }
+    if (d !== days()) return;
+    $m('#hpInfo').innerHTML = last.revisions ? `Frees <b>${fmtBytes(last.bytes)}</b>: ${last.revisions} revision(s) of ${last.devices} switch(es).` : `Nothing to delete: no revision was replaced more than ${d} days ago.`;
+    btn.disabled = !last.revisions;
+  };
+  const purge = async () => {
+    const d = days();
+    if (!last?.revisions || !await confirmBox('Purge config history', `Delete ${last.revisions} revision(s) replaced more than ${d} days ago and free ${fmtBytes(last.bytes)}? This cannot be undone.`, 'Purge', true)) return;
+    try { const r = await api('/api/cfgrev', { action: 'purge', days: d, apply: true }); toast(`Purged ${r.revisions} revision(s), freed ${fmtBytes(r.bytes)}.`); }
+    catch (e) { toast(esc(e.message), { err: true }); return; }
+    m.close(); CFGHIST.ov = null; await histUsage(false); if (ui.tab === 'history') renderMain();
+  };
+  $m('#hpDays').oninput = () => { clearTimeout(t); t = setTimeout(preview, 250); };
+  preview();
+}
 
 /** called on import (cfgKeep): keep this collect as a revision */
 function cfgRevAdd(sw, d) {
   if (!APP || !d?.cfgText || !revKey(sw)) return;
   const at = d.collected || new Date().toISOString();
   api('/api/cfgrev', { action: 'add', dev: revKey(sw), text: d.cfgText, start: d.startText ?? null, at, host: d.hostname || sw.hostname || '', ip: sw.ip || '', site: P.sites.find(s => s.id === sw.siteId)?.name || '' })
-    .then(r => { d.cfgRev = { n: r.n, changed: !!r.changed, first: !!r.first, added: r.added || 0, removed: r.removed || 0 }; CFGHIST.ov = null; })
+    .then(r => { d.cfgRev = { n: r.n, changed: !!r.changed, first: !!r.first, added: r.added || 0, removed: r.removed || 0 }; CFGHIST.ov = null; if (r.changed) { clearTimeout(CFGHIST.ut); CFGHIST.ut = setTimeout(() => histUsage(true), 5000); } })
     .catch(e => console.warn('config history:', e.message));
 }
 
@@ -47,10 +89,11 @@ function renderHistory(pg) {
     const shown = rows.filter(r => !f || [r.s.hostname, r.s.ip, r.s.model].join(' ').toLowerCase().includes(f));
     pg.innerHTML = `<div class="row" style="align-items:flex-start;gap:12px"><div style="flex:1;min-width:0"><h2>Config history</h2>
       <p class="lead" style="margin-top:0">Every collect saves each switch's running-config as a revision when it has changed since the last collect. Pick a switch or a change to see exactly which lines were added and removed. All revisions are encrypted on this PC (AES-256 vault).</p></div>
-      <div class="row" style="gap:6px;flex:none">${seed.length ? `<button class="btn sm" id="hSeed" title="Save the configuration that is on this PC now as the first revision of ${seed.length} switch(es)">Start history for ${seed.length} switch(es)</button>` : ''}<button class="btn sm" id="hRuns" title="Read earlier collects of this site from the data folder into the history">Add earlier collects…</button><button class="btn sm ghost" id="hReload">Refresh</button></div></div>
+      <div class="row" style="gap:6px;flex:none">${seed.length ? `<button class="btn sm" id="hSeed" title="Save the configuration that is on this PC now as the first revision of ${seed.length} switch(es)">Start history for ${seed.length} switch(es)</button>` : ''}<button class="btn sm" id="hRuns" title="Read earlier collects of this site from the data folder into the history">Add earlier collects…</button><button class="btn sm" id="hPurge" title="Delete old revisions to free space">Free space…</button><button class="btn sm ghost" id="hReload">Refresh</button></div></div>
+      ${CFGHIST.usage?.over ? `<div class="ins warn" style="margin:8px 0"><b>The config history uses ${fmtBytes(CFGHIST.usage.bytes)}</b> – more than 1 GB. Nothing is deleted by itself; <a href="#" id="hPurge2">free space by purging old revisions</a>.</div>` : ''}
       ${CFGHIST.err ? `<div class="ins crit" style="margin:8px 0"><b>Could not read the history:</b> ${esc(CFGHIST.err)}</div>` : ''}
       <div class="kpis">
-        <div class="kpi" style="--kc:var(--accent)"><div class="l">Switches with history</div><div class="v">${tracked.length}<span class="muted" style="font-size:13px"> / ${sws.length}</span></div><div class="s">${revs} revision(s) stored</div></div>
+        <div class="kpi" style="--kc:var(--accent)"><div class="l">Switches with history</div><div class="v">${tracked.length}<span class="muted" style="font-size:13px"> / ${sws.length}</span></div><div class="s">${revs} revision(s) here${CFGHIST.usage ? ` · ${fmtBytes(CFGHIST.usage.bytes)} in all sites` : ''}</div></div>
         <div class="kpi" style="--kc:${changed7.length ? 'var(--amber)' : 'var(--green)'}"><div class="l">Changed in the last 7 days</div><div class="v">${changed7.length}</div><div class="s">${changed7.length ? esc(changed7.slice(0, 3).map(r => r.s.hostname).join(', ')) + (changed7.length > 3 ? ' …' : '') : 'no configuration changes'}</div></div>
         <div class="kpi" style="--kc:var(--blue)"><div class="l">Last collected</div><div class="v" style="font-size:16px">${lastSeen ? esc(histWhen(lastSeen)) : '–'}</div><div class="s">${lastSeen ? esc(histAgo(lastSeen)) : 'collect the site to start'}</div></div>
       </div>
@@ -70,11 +113,13 @@ function renderHistory(pg) {
       </div>`;
     $$('[data-hopen]', pg).forEach(b => b.onclick = () => cfgHistDialog(swById(b.dataset.hopen), b.dataset.hn ? +b.dataset.hn : null));
     $('#hReload', pg).onclick = () => { CFGHIST.ov = null; load(true); };
+    $('#hPurge', pg).onclick = () => histPurgeDialog();
+    $('#hPurge2', pg)?.addEventListener('click', e => { e.preventDefault(); histPurgeDialog(); });
     $('#hQ', pg).oninput = e => { ui.hfilter = e.target.value; const p = e.target.selectionStart; draw(); const q = $('#hQ', pg); q.focus(); q.setSelectionRange(p, p); };
     $('#hSeed', pg)?.addEventListener('click', () => histSeed(seed).then(() => load(true)));
     $('#hRuns', pg).onclick = () => histFromRuns().then(() => load(true));
   };
-  const load = force => histOverview(force).then(draw);
+  const load = force => Promise.all([histOverview(force), histUsage(false)]).then(draw);
   if (CFGHIST.ov) draw(); else { pg.innerHTML = '<h2>Config history</h2><p class="muted">Loading…</p>'; }
   load(!CFGHIST.ov);
 }
