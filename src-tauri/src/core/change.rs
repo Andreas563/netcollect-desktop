@@ -48,6 +48,7 @@ struct Sw {
     reconnected: bool,
     hostname_after: String, // config changes: the hostname the switch has after the change (empty = unchanged)
     ip_after: String,       // config changes: the management IP after the change (empty = unchanged)
+    allow_access: bool,     // config changes: the user allowed login / management access lines for this push
     set_clock: bool,        // config changes: set the clock to this PC's time once, in exec mode, after the change
     verified: bool,
     done: bool,
@@ -125,14 +126,16 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
             let commands: Vec<String> = s.get("commands").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|y| y.trim().to_string())).filter(|y| !y.is_empty()).collect()).unwrap_or_default();
             if commands.is_empty() && !util::b(s, "setClock") { return Err(format!("{hostname}: no commands")); }
             if commands.len() > 2000 { return Err(format!("{hostname}: too many commands")); }
-            for c in &commands { guard::check_config(&vendor, c).map_err(|e| format!("{hostname}: {e}"))?; }
+            let allow_access = util::b(b, "allowAccess");
+            if allow_access && !dry_run && rollback_min == 0 { return Err("login / management access changes need the rollback timer - it restores access if the change locks you out".into()); }
+            for c in &commands { guard::check_config(&vendor, c, allow_access).map_err(|e| format!("{hostname}: {e}"))?; }
             let hostname_after = util::s(s, "hostnameAfter").trim().to_string();
             if !hostname_after.is_empty() && !Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,62}$").unwrap().is_match(&hostname_after) { return Err(format!("{hostname}: invalid new hostname '{hostname_after}'")); }
             let ip_after = util::s(s, "ipAfter").trim().to_string();
             if !ip_after.is_empty() && !util::is_ipv4(&ip_after) { return Err(format!("{hostname}: invalid new IP '{ip_after}'")); }
             let set_clock = util::b(s, "setClock");
             if set_clock && !["cisco", "arubacx"].contains(&vendor.as_str()) { return Err(format!("{hostname}: setting the clock from here is offered for Cisco IOS and AOS-CX")); }
-            sws.insert(id.clone(), Sw { id, ip, hostname, vendor, commands, hostname_after, ip_after, set_clock, ..Default::default() });
+            sws.insert(id.clone(), Sw { id, ip, hostname, vendor, commands, hostname_after, ip_after, set_clock, allow_access, ..Default::default() });
             continue;
         }
         if !["cisco", "arubacx", "aruba"].contains(&vendor.as_str()) { return Err(format!("{hostname}: VLAN push is not supported for '{vendor}'")); }
@@ -394,7 +397,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                 let cmds = sw.commands.clone();
                 for (i, cmd) in cmds.iter().enumerate() {
                     if failed.is_some() { break; }
-                    guard::check_config(&sw.vendor, cmd)?;
+                    guard::check_config(&sw.vendor, cmd, sw.allow_access)?;
                     if !c.prompt.contains('(') { failed = Some(format!("the switch left configuration mode before '{cmd}' - stopped (a line like 'exit' at the top level ends configuration mode)")); break; }
                     let at = c.prompt.clone();
                     let ipline = !sw.ip_after.is_empty() && i + 1 == cmds.len(); // the management-IP line is always the last one

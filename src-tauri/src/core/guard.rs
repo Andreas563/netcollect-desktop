@@ -29,6 +29,7 @@ pub const DESCRIPTION: &[&str] = &[
     "  enable                       (privileged EXEC, not configuration mode)",
     "Blocked anywhere in a command: | ; < > & ` $ and the words redirect, append, tee, write, copy, erase, delete, reload, configure, conf, set, unset, execute, clear, boot, format, debug, reset, shutdown, save.",
     "Sessions are ended by closing the SSH connection - no logout or save prompts are answered.",
+    "Push changes: lines that change logins or management access (AAA login/enable/exec, users, passwords, TACACS+, VTY/console, SSH server, management ACLs) are refused unless 'Allow login and management access changes' is ticked, and then only with the rollback timer on.",
     "Exception: the Push VLANs page. It sends only commands you reviewed and approved there (create a VLAN, name it, add it to trunk ports), plus save / rollback commands, each step checked - see change.rs.",
 ];
 
@@ -155,11 +156,39 @@ static DENY_CONFIG: Lazy<Regex> = Lazy::new(|| {
 /// free text (descriptions, names): only length / control characters matter
 static FREE_TEXT: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?i)^(description|name|alias|banner motd|snmp-server (location|contact))\s+["A-Za-z0-9 _.,:/()&@#'+=*!?\-]{0,240}$"#).unwrap());
 
+/// Lines that change who can log in to the switch or how: AAA login / enable / exec authorization, local users and
+/// passwords, TACACS+, VTY / console lines, SSH server settings, management ACLs. A mistake here locks everybody out,
+/// so they are refused unless the user ticked "allow login and management access changes" for this push.
+/// Port access (802.1X / MAC auth: "aaa authentication dot1x", "aaa port-access", "aaa authentication port-access",
+/// "aaa authorization network") and "crypto key generate rsa" stay allowed - they do not change management logins.
+static ACCESS: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?ix)^\s*(no\s+)?(
+        aaa\s+new-model
+      | aaa\s+authentication\s+(login|enable|ssh|telnet|console|web|web-browser|minus|allow-vlan|mgmt|local-user|num-attempts|lockout|password|rest|https-server)\b
+      | aaa\s+authorization\s+(exec|commands|console|config-commands|configuration|group|login|reverse-access)\b
+      | aaa\s+accounting\s+(exec|commands|connection|system|all-mgmt)\b
+      | aaa\s+(server-group|group\s+server)\b.*\b(tacacs|tacacs\+)\b
+      | username\b | user\s+\S+ | user-group\b | enable\s+(secret|password|algorithm-type)\b
+      | password\s+(manager|operator|all|minimum-length|complexity|configuration)\b | password\b
+      | tacacs(-server)?\b | tacacs\s+server\b
+      | line\s+(vty|con|console|aux)\b | transport\s+(input|output)\b | access-class\b | login(\s|$) | exec-timeout\b | privilege\b
+      | ip\s+ssh\b | ssh\s+server\b | ip\s+authorized-managers\b | ipv6\s+authorized-managers\b | management-access\b
+      | crypto\s+key\s+(zeroize|import)\b | console\s+(local-terminal|inactivity-timer)\b
+    )").unwrap()
+});
+
+/// the reason a line changes management access (None = an ordinary configuration line)
+pub fn access_line(cmd: &str) -> bool { ACCESS.is_match(cmd.trim()) }
+
 /// One line of an approved configuration change. `vendor` is kept for vendor specific rules later.
-pub fn check_config(_vendor: &str, cmd: &str) -> Result<(), String> {
+/// `allow_access`: the user explicitly allowed changes to logins and management access for this push.
+pub fn check_config(_vendor: &str, cmd: &str, allow_access: bool) -> Result<(), String> {
     let c = cmd.trim();
     if c.is_empty() || c.len() > 400 || c.chars().any(|ch| ch.is_control()) { return Err(format!("not allowed in a configuration change: '{c}'")); }
     if c.starts_with('!') { return Err("comment lines ('!') are not sent - remove them".into()); }
+    if !allow_access && access_line(c) {
+        return Err(format!("'{c}' changes logins or management access (AAA, users, passwords, VTY/console, SSH) - tick 'Allow login and management access changes' to push it"));
+    }
     if FREE_TEXT.is_match(c) { return Ok(()); }
     if DENY_CONFIG.is_match(c) { return Err(format!("not allowed in a configuration change: '{c}' (save, reload, erase, copy, boot, rollback and leaving configuration mode are done by NETCOLLECT itself or not at all)")); }
     Ok(())
@@ -239,12 +268,37 @@ mod tests {
                   "description Printer & scanner - room 2", "name GUEST-WIFI", "ip address 10.1.2.3 255.255.255.0", "spanning-tree portfast",
                   "aaa port-access authenticator 1-10", "untagged 5", "exit", "shutdown", "no shutdown", "vlan 20", "interface 1/1/5",
                   "description reset button panel"] {
-            assert!(check_config("cisco", c).is_ok(), "{c}");
+            assert!(check_config("cisco", c, false).is_ok(), "{c}");
         }
         for c in ["write memory", "reload", "copy running-config startup-config", "erase startup-config", "do show run", "end", "configure terminal",
                   "boot system flash:x.bin", "delete flash:x", "show run | include x", "checkpoint auto 5", "! comment", "", "interface x\nreload",
                   "crypto key zeroize rsa"] {
-            assert!(check_config("cisco", c).is_err(), "{c:?}");
+            assert!(check_config("cisco", c, false).is_err(), "{c:?}");
+        }
+    }
+    #[test]
+    fn access_lines_need_opt_in() {
+        let access = ["aaa new-model", "no aaa new-model", "aaa authentication login default group tacacs+ local", "aaa authentication enable default enable",
+            "aaa authorization exec default group tacacs+", "aaa authorization commands 15 default local", "username admin privilege 15 secret 0 x",
+            "no username backup", "enable secret 0 x", "line vty 0 15", " transport input ssh", "access-class MGMT in", "login local",
+            "tacacs server TAC1", "tacacs-server host 10.0.0.5", "ip ssh version 2", "no ip ssh server", "privilege exec level 1 show",
+            "password manager user-name admin plaintext x", "aaa authentication ssh login radius local", "aaa authentication console login tacacs",
+            "ip authorized-managers 10.0.0.0 255.0.0.0", "user admin group administrators password plaintext x", "ssh server vrf mgmt",
+            "aaa authentication login default group tacacs local", "crypto key zeroize rsa", "line con 0", "exec-timeout 0 0"];
+        for c in access {
+            assert!(access_line(c), "{c}");
+            assert!(check_config("cisco", c, false).is_err(), "{c}");
+        }
+        // allowed once the user ticked the box (crypto key zeroize stays refused by the deny list)
+        for c in access.iter().filter(|c| !c.contains("zeroize")) { assert!(check_config("cisco", c, true).is_ok(), "{c}"); }
+        // port access control and ordinary lines are not management access
+        for c in ["aaa authentication dot1x default group radius", "aaa authorization network default group radius", "aaa accounting dot1x default start-stop group radius",
+                  "aaa port-access authenticator 1-10", "aaa port-access authenticator active", "aaa authentication port-access eap-radius",
+                  "aaa authentication port-access dot1x authenticator", "aaa authentication port-access mac-auth", "dot1x system-auth-control",
+                  "radius server NAC1", "crypto key generate rsa modulus 2048", "service password-encryption", "logging host 10.0.0.9",
+                  "description login server", "name USERS", "interface GigabitEthernet1/0/5", "switchport access vlan 20", "spanning-tree portfast"] {
+            assert!(!access_line(c), "{c}");
+            assert!(check_config("cisco", c, false).is_ok(), "{c}");
         }
     }
     #[test]
