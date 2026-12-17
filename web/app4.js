@@ -199,7 +199,7 @@ function renderCollect(pg) {
           <div>OpenSSH</div><div class="mono">${esc(info ? (info.ssh ? (info.sshVersion || info.ssh) : 'not found') : '…')}</div></div>
         <div class="row"><button class="btn sm" onclick="api('/api/open',{what:'data'})">Data folder</button><button class="btn sm" onclick="api('/api/open',{what:'collected'})">Collected output</button><button class="btn sm" onclick="dataFilesDialog('logs')">Logs</button></div>
         <h3>Privacy</h3>
-        <p class="muted" style="font-size:12.5px;margin:0">Everything stays on this PC, in the data folder (outside OneDrive), and all of it is encrypted in a local AES-256 vault: the project and its backups, saved logins, collected configurations and their history, scans, schedules, change logs and program logs, and this window runs in its own local Edge profile without sign-in, sync or online spell-check. The program only talks to the switches you collect from (SSH), SNMP/DNS for a scan, and this window on 127.0.0.1.</p>
+        <p class="muted" style="font-size:12.5px;margin:0">Everything stays on this PC, in the data folder (outside OneDrive), and all of it is encrypted in a local AES-256 vault: the project and its backups, saved logins, collected configurations and their history, scans, schedules, change logs and program logs, and this window runs in its own local Edge profile without sign-in, sync or online spell-check. The program only talks to the switches you collect from (SSH), SNMP/DNS for a scan, this window on 127.0.0.1, and api.github.com to look for a new NETCOLLECT version (turn it off in Settings → Updates).</p>
         <h3>Previous collections</h3><div id="runsList" class="muted">Loading…</div>
       </div>
     </div>`;

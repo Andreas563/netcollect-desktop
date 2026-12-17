@@ -116,6 +116,18 @@ jobs:
         shell: pwsh
         run: ./tools/collect-dist.ps1 -Version $env:VERSION
 
+      # update-manifest.txt (version, installer, size, SHA-256) for the in-app Update button, signed with
+      # UPDATE_SIGNING_KEY when the secret exists (see tools/update_sign.py). Once src-tauri/update-key.pub is
+      # committed, a release from main without the secret fails here instead of being refused by every PC.
+      - name: Update manifest
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_REQUIRE_SIGNATURE: ${{ github.event_name == 'push' && '1' || '0' }}
+        run: |
+          python tools/update_sign.py manifest dist $env:VERSION
+          if ($LASTEXITCODE) { exit 1 }
+
       - uses: actions/upload-artifact@v4
         with:
           name: NETCOLLECT-Desktop-${{ env.VERSION }}
