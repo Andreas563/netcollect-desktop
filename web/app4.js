@@ -569,6 +569,7 @@ function renderPing(pg) {
       <label class="fld">Packet size${opt('pgSz', [[32, '32 bytes'], [64, '64 bytes'], [512, '512 bytes'], [1472, '1 472 bytes (MTU test)']], o.size)}</label>
       <div class="row" style="gap:6px"><button class="btn primary" id="pgStart">▶ Start</button><button class="btn" id="pgStop">■ Stop</button><button class="btn" id="pgReset">Reset</button><button class="btn" id="pgCsv" title="All statistics as a CSV file (opens in Excel)">Export CSV</button><button class="btn" id="pgTxt" title="Readable report for a ticket or e-mail">Export report</button></div>
     </div><div id="pgState" class="muted" style="margin-top:10px;font-size:12.5px"></div></div>
+    <div id="pgGraph" style="margin-top:12px"></div>
     <div id="pgTbl" style="margin-top:12px"></div>`;
   const keep = () => { o.scope = $('#pgScope').value; o.interval = +$('#pgInt').value; o.count = +$('#pgCnt').value; o.timeout = +$('#pgTo').value; o.size = +$('#pgSz').value; save(); };
   ['#pgScope', '#pgInt', '#pgCnt', '#pgTo', '#pgSz'].forEach(i => $(i).onchange = keep);
@@ -629,11 +630,90 @@ function paintPing() {
     { k: 'lf', h: 'Last failure', v: r => r.lastFail || '', html: r => r.lastFail ? `<span class="mono" title="${esc(r.lastFail)}">${hms(r.lastFail)}</span>` : '' },
     { k: 'lt', h: 'Last ping', v: r => r.lastTime || '', html: r => `<span class="mono">${hms(r.lastTime)}</span>` },
   ];
+  paintPingGraph(st);
   // keep the scroll position while the table is refreshed
   const w0 = $('.tbl-wrap', box), sl = w0?.scrollLeft || 0, stp = w0?.scrollTop || 0;
   box.innerHTML = rows.length ? tableHtml('ping', cols, rows) : '<p class="muted">Choose the options and press Start.</p>';
   const w1 = $('.tbl-wrap', box); if (w1) { w1.scrollLeft = sl; w1.scrollTop = stp; }
   bindSort(box, paintPing); bindGoto(box);
+}
+
+/* ---------- Ping graph: one strip per device, newest result on the right; a device that fails stands out in red ---------- */
+const PG_SLOW = 100;   // ms: slower replies are drawn in amber
+function pingGraphRows(st) {
+  const rows = (st?.rows || []).filter(r => r.sent);
+  const rank = r => r.sent && r.status !== 'Success' ? 0 : (r.hist || []).some(v => v < 0) ? 1 : 2;
+  return rows.map(r => ({ r, k: rank(r), name: devByIp(r.ip)?.hostname || r.ip }))
+    .sort((a, b) => a.k - b.k || a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+function paintPingGraph(st) {
+  const box = $('#pgGraph'); if (!box) return;
+  const list = pingGraphRows(st);
+  if (!list.length) { box.innerHTML = ''; ui.pgGraphSig = ''; return; }
+  const n = st.histLen || 180, iv = (st.intervalMs || 1000) / 1000;
+  const down = list.filter(x => x.k === 0), flaky = list.filter(x => x.k === 1);
+  const span = n * iv, spanTxt = span >= 120 ? `${Math.round(span / 60)} min` : `${Math.round(span)} s`;
+  const head = down.length
+    ? `<b style="color:var(--red)">● ${down.length} of ${list.length} device${list.length === 1 ? '' : 's'} not answering now:</b> ${down.slice(0, 12).map(x => esc(x.name)).join(', ')}${down.length > 12 ? ` and ${down.length - 12} more` : ''}`
+    : `<b style="color:var(--green)">● All ${list.length} device${list.length === 1 ? '' : 's'} answer</b>`;
+  const sub = flaky.length ? ` · <span style="color:var(--amber)">${flaky.length} device${flaky.length === 1 ? "" : "s"} missed replies in the last ${spanTxt}:</span> ${flaky.slice(0, 8).map(x => esc(x.name)).join(', ')}${flaky.length > 8 ? ' …' : ''}` : '';
+  // build the frame once; later polls only redraw the canvas and the headline
+  const sig = list.length + '|' + (ui.pgAll ? 1 : 0);
+  if (!$('#pgCanvas', box) || ui.pgGraphSig !== sig) {
+    ui.pgGraphSig = sig;
+    box.innerHTML = `<div class="card" style="padding:10px 12px">
+      <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap"><span id="pgHead"></span><span style="margin-left:auto"></span>
+        <span class="muted" style="font-size:12px"><span style="display:inline-block;width:10px;height:10px;background:var(--green);border-radius:2px"></span> reply
+        <span style="display:inline-block;width:10px;height:10px;background:var(--amber);border-radius:2px;margin-left:8px"></span> slow (≥ ${PG_SLOW} ms)
+        <span style="display:inline-block;width:10px;height:10px;background:var(--red);border-radius:2px;margin-left:8px"></span> no reply</span>
+        ${list.length > 30 ? `<button class="btn sm ghost" id="pgAll">${ui.pgAll ? 'Only devices with problems' : 'Show all devices'}</button>` : ''}</div>
+      <div style="max-height:52vh;overflow:auto;margin-top:8px"><canvas id="pgCanvas" style="display:block;width:100%"></canvas></div>
+      <div class="muted" style="font-size:11.5px;display:flex;justify-content:space-between;margin-left:170px"><span id="pgAxL"></span><span>now</span></div></div>`;
+    const b = $('#pgAll', box); if (b) b.onclick = () => { ui.pgAll = !ui.pgAll; paintPingGraph(PINGRUN.st); };
+    const cv = $('#pgCanvas', box);
+    cv.onmousemove = e => { const h = cv._hit; if (!h) return; const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      const row = h.rows[Math.floor((y - h.top) / h.rh)]; if (!row || y < h.top) { cv.title = ''; return; }
+      if (x < h.lw) { cv.title = `${row.name} (${row.r.ip}) – click to open`; cv.style.cursor = devByIp(row.r.ip) ? 'pointer' : ''; return; }
+      cv.style.cursor = ''; const hist = row.r.hist || [], c = Math.floor((x - h.lw) / h.cw), i = hist.length - (h.n - c);
+      if (i < 0 || i >= hist.length) { cv.title = `${row.name}: no result yet`; return; }
+      const ago = Math.round((hist.length - 1 - i) * h.iv), v = hist[i];
+      cv.title = `${row.name} (${row.r.ip}) · ${ago ? ago + ' s ago' : 'now'}: ${v < 0 ? 'no reply' : v + ' ms'}`; };
+    cv.onclick = e => { const h = cv._hit; if (!h) return; const r = cv.getBoundingClientRect(); if (e.clientX - r.left >= h.lw) return;
+      const row = h.rows[Math.floor((e.clientY - r.top - h.top) / h.rh)], d = row && devByIp(row.r.ip); if (d && !PINGWIN) go('switches', d.id); };
+  }
+  $('#pgHead', box).innerHTML = head + sub;
+  $('#pgAxL', box).textContent = `−${spanTxt}`;
+  const show = list.length > 30 && !ui.pgAll ? list.filter(x => x.k < 2) : list;
+  const cv = $('#pgCanvas', box), css = getComputedStyle(document.body), col = v => css.getPropertyValue(v).trim();
+  const C = { ok: col('--green') || '#3fb950', slow: col('--amber') || '#d29922', bad: col('--red') || '#f85149', none: col('--panel3') || '#2a2f37', txt: col('--text') || '#ddd', mut: col('--muted') || '#888', sum: col('--panel2') || '#1b1f24' };
+  const W = Math.max(400, cv.parentElement.clientWidth - 2), lw = 170, rh = 16, top = 34, n2 = n;
+  const H = top + Math.max(1, show.length) * rh + 2, dpr = window.devicePixelRatio || 1;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + 'px';
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const cw = (W - lw) / n2;
+  g.font = '12px system-ui, sans-serif'; g.textBaseline = 'middle';
+  // top: how many devices failed in each round (aligned on the newest result)
+  const fails = new Array(n2).fill(0), seen = new Array(n2).fill(0);
+  for (const x of list) { const h = x.r.hist || []; for (let i = 0; i < h.length; i++) { const c = n2 - h.length + i; if (c < 0) continue; seen[c]++; if (h[i] < 0) fails[c]++; } }
+  const mx = Math.max(1, ...fails);
+  g.fillStyle = C.mut; g.fillText('Failed per round', 4, 14);
+  g.fillStyle = C.sum; g.fillRect(lw, 2, W - lw, top - 8);
+  for (let c = 0; c < n2; c++) if (fails[c]) { const hh = Math.max(2, (top - 10) * fails[c] / mx); g.fillStyle = C.bad; g.fillRect(lw + c * cw, top - 6 - hh, Math.max(1, cw - 0.5), hh); }
+  g.fillStyle = C.mut; g.textAlign = 'right'; g.fillText(`max ${Math.max(0, ...fails)}`, lw - 6, 14); g.textAlign = 'left';
+  // one strip per device
+  show.forEach((x, j) => {
+    const y = top + j * rh, h = x.r.hist || [];
+    g.fillStyle = x.k === 0 ? C.bad : x.k === 1 ? C.slow : C.txt;
+    g.fillText((x.k === 0 ? '● ' : '') + (x.name.length > 22 ? x.name.slice(0, 21) + '…' : x.name), 4, y + rh / 2);
+    g.fillStyle = C.none; g.fillRect(lw, y + 2, W - lw, rh - 4);
+    for (let i = 0; i < h.length; i++) {
+      const c = n2 - h.length + i; if (c < 0) continue;
+      g.fillStyle = h[i] < 0 ? C.bad : h[i] >= PG_SLOW ? C.slow : C.ok;
+      g.fillRect(lw + c * cw, y + 2, Math.max(1, cw - (cw > 3 ? 1 : 0)), rh - 4);
+    }
+  });
+  if (!show.length) { g.fillStyle = C.mut; g.fillText(`No device with a missed reply – ${list.length} devices hidden`, lw + 6, top + rh / 2); }
+  cv._hit = { rows: show, top, rh, lw, cw, n: n2, iv };
 }
 
 /* ---------- Credentials page: all saved logins, which devices use them, edit / delete ---------- */
