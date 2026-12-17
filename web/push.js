@@ -23,7 +23,7 @@ function pushScript(p, rb, saveAfter) {
   L.push('! 2 · Save the current configuration', x.save);
   if (rb) L.push(`! 3 · Arm the automatic rollback (${rb} min)`, ...x.arm(rb));
   else L.push('! 3 · Automatic rollback: OFF');
-  L.push('! 4 · The change', ...(p.create?.length ? [`!   create on this switch: VLAN ${p.create.map(c => c.id + (c.exists ? ' (exists already)' : '')).join(', ')}`] : []), ...(p.ports.length ? ['!   per port (existing VLANs stay):'] : ['!   no port needs tagging']), ...p.ports.flatMap(x => [`!   ${x.ifName} → ${x.nb || ''}`, `!       ADD:            ${x.vlans.join(',')}`, `!       already tagged: ${x.tagTxt}${x.tagN ? ` (${x.tagN} VLAN${x.tagN > 1 ? 's' : ''} – all stay)` : ''}`, ...(x.unt ? [`!       ${(x.untLabel + ':').padEnd(16)}${x.unt} (not changed)`] : [])]), ...p.cmds);
+  L.push('! 4 · The change', ...(p.create?.length ? [`!   create on this switch: VLAN ${p.create.map(c => c.id + (c.rename ? ' (exists as ' + c.rename + ' – renamed to ' + c.name + ')' : c.exists ? ' (exists already)' : '')).join(', ')}`] : []), ...(p.ports.length ? ['!   per port (existing VLANs stay):'] : ['!   no port needs tagging']), ...p.ports.flatMap(x => [`!   ${x.ifName} → ${x.nb || ''}`, `!       ADD:            ${x.vlans.join(',')}`, `!       already tagged: ${x.tagTxt}${x.tagN ? ` (${x.tagN} VLAN${x.tagN > 1 ? 's' : ''} – all stay)` : ''}`, ...(x.unt ? [`!       ${(x.untLabel + ':').padEnd(16)}${x.unt} (not changed)`] : [])]), ...p.cmds);
   L.push('! 5 · Validate: log in again, check the new VLAN, that every port kept its old VLANs, LLDP neighbours + STP root');
   L.push(rb ? '! 6 · Only if every check passes – cancel the automatic rollback' + (saveAfter ? ' and save' : '') : '! 6 · Only if every check passes' + (saveAfter ? ' – save' : ''));
   if (rb) L.push(...x.ok);
@@ -120,9 +120,9 @@ function pushPlanFor(S, d, vlans, opts) {
     const have = Object.prototype.hasOwnProperty.call(defs, v.id) ? defs[v.id] : null;
     if (vtpClient) { if (have == null) r.block.push(`VTP client: VLAN ${v.id} must first be created on the VTP server`); continue; }
     if (d.vtpMode === 'server') r.warn.push(`VTP server: VLAN ${v.id} is also sent to the VTP clients of this domain`);
-    const rename = have && v.name && have.toLowerCase() !== v.name.toLowerCase();
-    if (rename) r.warn.push(`VLAN ${v.id} already exists as '${have}' – its name is not changed`);
-    create.push({ id: v.id, name: v.name && !rename ? v.name : '', exists: have != null });
+    const rename = !!(have && v.name && have !== v.name);
+    if (rename) r.warn.push(`VLAN ${v.id} exists as '${have}' – it is renamed to '${v.name}'`);
+    create.push({ id: v.id, name: v.name || '', exists: have != null, rename: rename ? have : '' });
   }
   r.create = create;
   // ports: uplinks / downlinks always, access points when chosen
@@ -201,7 +201,7 @@ function pushCreateHtml(p) {
   if (!p.create?.length || p.block.length) return '';
   const nw = p.create.filter(c => !c.exists), ex = p.create.filter(c => c.exists);
   return `<div style="font-size:12px;margin:0 0 6px;padding:4px 8px;border-left:3px solid var(--accent);border-radius:0 6px 6px 0;white-space:normal">
-    ${nw.length ? `<b>Creates VLAN ${esc(nw.map(c => c.id + (c.name ? ' ' + c.name : '')).join(', '))}</b> on this switch` : ''}${nw.length && ex.length ? '<br>' : ''}${ex.length ? `<span class="muted">VLAN ${esc(ex.map(c => c.id).join(', '))} already exists – sent again (no change)</span>` : ''}
+    ${nw.length ? `<b>Creates VLAN ${esc(nw.map(c => c.id + (c.name ? ' ' + c.name : '')).join(', '))}</b> on this switch` : ''}${p.create.filter(c => c.rename).map(c => `<div><b>Renames VLAN ${esc(c.id)}</b> <span class="mono">${esc(c.rename)}</span> → <span class="mono">${esc(c.name)}</span></div>`).join('')}${ex.filter(c => !c.rename).length ? `<div class="muted">VLAN ${esc(ex.filter(c => !c.rename).map(c => c.id).join(', '))} already exists – sent again (no change)</div>` : ''}
     ${!p.ports.length && p.skipped.some(x => /allows all/.test(x.reason)) ? '<div class="muted">No port needs tagging: the trunks allow all VLANs, so the VLAN only has to exist here.</div>' : ''}</div>`;
 }
 /** one port in the switch list: the VLANs added (green), then what the port already has (kept) */
@@ -308,13 +308,13 @@ function renderPushVlans(pg) {
     const sel = key ? `[data-${key}="${a.dataset[key]}"]` : inPg && a.id ? '#' + a.id : null;
     const pos = inPg && a.type === 'text' ? [a.selectionStart, a.selectionEnd] : null;
     re();
-    const n = sel && $(sel, pg);
+    const n = sel && $(sel, $('#main'));   // the page was rebuilt: look it up again
     if (n) { n.focus(); if (pos) try { n.setSelectionRange(pos[0], pos[1]); } catch (e) {} }
   }, 0);
   $$('[data-pv]', pg).forEach(i => { i.oninput = () => { st.vlans[+i.dataset.pv].id = i.value.trim(); }; i.onchange = reKeep; });
   $$('[data-pn]', pg).forEach(i => { i.oninput = () => { st.vlans[+i.dataset.pn].name = i.value.trim(); }; i.onchange = reKeep; });
   $$('[data-pdel]', pg).forEach(b => b.onclick = () => { st.vlans.splice(+b.dataset.pdel, 1); re(); });
-  if ($('#pAdd', pg)) $('#pAdd', pg).onclick = () => { st.vlans.push({ id: '', name: '' }); re(); const f = $(`[data-pv="${st.vlans.length - 1}"]`, pg); if (f) f.focus(); };
+  if ($('#pAdd', pg)) $('#pAdd', pg).onclick = () => { st.vlans.push({ id: '', name: '' }); re(); const f = $(`[data-pv="${st.vlans.length - 1}"]`, $('#main')); if (f) f.focus(); };
   if ($('#pAps', pg)) $('#pAps', pg).onchange = e => { st.aps = e.target.checked; re(); };
   if ($('#pRb', pg)) $('#pRb', pg).onchange = e => { st.rollback = +e.target.value; };
   if ($('#pSave', pg)) $('#pSave', pg).onchange = e => { st.saveAfter = e.target.checked; };
@@ -521,7 +521,10 @@ function pushApplyToData(S, after, plan, vlans) {
 function pushVerify(plan, before, after, vlans) {
   const out = [];
   const defs = after.vlanDefs || {};
-  for (const v of vlans) if (!(v.id in defs)) out.push({ t: `VLAN ${v.id} does not exist after the change` });
+  for (const v of vlans) {
+    if (!(v.id in defs)) out.push({ t: `VLAN ${v.id} does not exist after the change` });
+    else if (v.name && defs[v.id] && String(defs[v.id]).toLowerCase() !== v.name.toLowerCase()) out.push({ t: `VLAN ${v.id} is named '${defs[v.id]}', expected '${v.name}'` });
+  }
   for (const p of plan.ports) {
     const c = after.ports[p.key];
     for (const v of p.vlans) {
