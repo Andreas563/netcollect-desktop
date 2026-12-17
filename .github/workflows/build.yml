@@ -144,3 +144,36 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: dist/*
           generate_release_notes: true
+
+      # Copy the release to the public, releases-only repository, so the in-app Update works without a
+      # GitHub login while this repository stays private. Needs the secret RELEASES_REPO_TOKEN: a fine-grained
+      # token for only Andreas563/netcollect-desktop-releases with Contents: Read and write. Skipped without it.
+      - name: Check for the releases repository token
+        id: mirror
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RELEASES_REPO_TOKEN)) { "on=" | Out-File -Append $env:GITHUB_OUTPUT; Write-Host "No RELEASES_REPO_TOKEN - not copied to the public releases repository." }
+          else {
+            "on=1" | Out-File -Append $env:GITHUB_OUTPUT
+            "NETCOLLECT Desktop $env:VERSION`n`n$(git log -1 --format=%B)" | Set-Content release-notes.md -Encoding utf8
+          }
+
+      - name: Copy release v${{ env.VERSION }} to the public releases repository
+        if: steps.mirror.outputs.on == '1'
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: Andreas563/netcollect-desktop-releases
+          token: ${{ secrets.RELEASES_REPO_TOKEN }}
+          tag_name: v${{ env.VERSION }}
+          name: NETCOLLECT Desktop ${{ env.VERSION }}
+          body_path: release-notes.md
+          make_latest: true
+          files: |
+            dist/NETCOLLECT-Desktop-Setup-${{ env.VERSION }}.exe
+            dist/update-manifest.txt
+            dist/update-manifest.sig
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: false

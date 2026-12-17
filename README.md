@@ -60,11 +60,16 @@ When a newer release exists, an **⬆ Update to x.y.z** button appears in the he
 
 Before the installer runs, the program checks:
 
-- it comes from `api.github.com/repos/Andreas563/netcollect-desktop` over HTTPS (Windows certificate store, so company TLS inspection works), nothing else;
+- it comes from `api.github.com/repos/Andreas563/netcollect-desktop-releases` (or, with a token, `.../netcollect-desktop`) over HTTPS (Windows certificate store, so company TLS inspection works), nothing else;
 - the release's `update-manifest.txt` names the same version as the release tag, that version is newer than the running one (no downgrades), and the installer's size and SHA-256 match it;
 - when the program was built with an update key (`src-tauri/update-key.pub`), `update-manifest.sig` is a valid Ed25519 signature by that key. Such a program refuses unsigned or wrongly signed releases, so a release that someone else manages to put on GitHub is never installed.
 
-**While the repository is private** the program needs a GitHub token to see the releases: a fine-grained token for only this repository with *Contents: Read-only*, pasted once in *Settings → Updates* (it is stored encrypted with Windows DPAPI in `%LOCALAPPDATA%\NETCOLLECT-Desktop\update.json`).
+**No GitHub login on the PCs.** The program reads the releases from the public repository `Andreas563/netcollect-desktop-releases`, which holds only the release files (Setup, manifest, signature, SHA256SUMS), never source code. CI copies every release from `main` there. Set it up once:
+
+1. Create the public repository `netcollect-desktop-releases` with a README (GitHub → New repository → Public → *Add a README*).
+2. Create a fine-grained token for only that repository with *Contents: Read and write*, and add it to this repository as the secret `RELEASES_REPO_TOKEN`.
+
+Without the secret the copy step is skipped. A read-only token for this (private) repository can still be pasted in *Settings → Updates* as a fallback; it is stored encrypted with Windows DPAPI and only ever sent to this repository. Because anyone can read the public repository, turn on signed updates (below): then even someone who gets write access to it cannot make the PCs install anything.
 
 A copy installed from the MSI or the portable zip cannot replace itself: the button downloads the verified Setup and opens its folder.
 
