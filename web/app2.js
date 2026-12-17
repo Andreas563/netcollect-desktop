@@ -42,15 +42,15 @@ const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'De
 function render() { renderSites(); renderNav(); renderMain(); $('#projName').textContent = P.name; }
 function renderSites() {
   $('#sites').innerHTML = P.sites.map(s => `<button class="site-tab ${s.id === P.activeSiteId ? 'on' : ''}" data-site="${s.id}" title="Double-click for site settings">${esc(s.name)} <span class="cnt">${siteSw(s.id).filter(x => !x.stub).length}</span></button>`).join('') +
-    `<button class="btn ghost sm" id="addSite" title="Add a site">+ Site</button>`;
+    `<button class="btn ghost sm" id="addSite" title="Add a site">${icon('plus')}<span>Site</span></button>`;
 }
 function renderNav() {
   const sc = sugCounts(); const c = sc.urgent, w = sc.rec;
   const insts = siteInstances();
-  $('#nav').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}">${l}${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>` : ''}${k === 'insights' && (c || w) ? ` <span class="badge ${c ? 'crit' : 'warn'}" title="${c} urgent, ${w} recommended">${c || w}</span>` : ''}</button>`).join('') +
+  $('#nav').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>` : ''}${k === 'insights' && (c || w) ? ` <span class="badge ${c ? 'crit' : 'warn'}" title="${c} urgent, ${w} recommended">${c || w}</span>` : ''}</button>`).join('') +
     `<span class="spacer"></span>` + (APP ? jobPill() : '') +
-    (insts.length ? `<label class="muted" style="font-size:12px;margin-right:6px">STP instance</label><select id="instSel" style="padding:3px 6px;font-size:12px;margin-right:8px">${insts.map(i => { const n = instInfo(i); return `<option value="${i}" ${i === curInst() ? 'selected' : ''}>${i}${n.vlans ? ' · VLAN ' + esc(n.vlans.length > 30 ? n.vlans.slice(0, 30) + '…' : n.vlans) : i === 'MST0' ? ' · CIST' : ''}${!n.withData ? ' · no data yet' : ''}</option>`; }).join('')}</select>` : '') +
-    `<button class="btn ghost sm" id="siteSettings">Site settings</button>`;
+    (insts.length ? `<label class="nav-lbl" for="instSel">STP instance</label><select id="instSel" class="nav-sel">${insts.map(i => { const n = instInfo(i); return `<option value="${i}" ${i === curInst() ? 'selected' : ''}>${i}${n.vlans ? ' · VLAN ' + esc(n.vlans.length > 30 ? n.vlans.slice(0, 30) + '…' : n.vlans) : i === 'MST0' ? ' · CIST' : ''}${!n.withData ? ' · no data yet' : ''}</option>`; }).join('')}</select>` : '') +
+    `<button class="btn ghost sm" id="siteSettings" title="Rename the site or project, notes, delete the site">${icon('site')}<span>Site settings</span></button>`;
 }
 function renderMain() {
   TICK = null;
@@ -166,34 +166,46 @@ function renderTopology(m) {
     <div class="canvas-wrap" id="cw">
       <div class="toolbar">
         <div class="tb-group">
-          <button class="btn sm" id="tbAdd" title="Add a device">＋ Device</button>
-          <button class="btn sm ${ui.linkMode ? 'on' : ''}" id="tbLink" title="Draw a cable: click two switches">⟋ Cable</button>
-
-          <span id="layoutBar" class="row" style="gap:6px"></span>
-          <span class="lbl">Layout</span><select id="tbView" title="Each layout keeps its own positions – move devices freely in any of them">${LAYOUTS.map(([k, l]) => `<option value="${k}" ${layoutMode(s) === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-          <button class="btn sm" id="tbLayout" title="Calculate this layout again – nothing overlaps afterwards">↻ Re-arrange</button>
-          <button class="btn sm" id="tbFit" title="Zoom to fit">Fit</button>
-          <button class="btn sm" id="tbCols" title="Choose what each device box shows">Columns ▾</button>
-          ${APP ? `<button class="btn sm" id="tbCollectAll" title="Collect all switches with an IP in this site">⟳ Collect all</button>` : ''}
+          <button class="btn sm" id="tbAdd" title="Add a device">${icon('plus')}<span>Device</span></button>
+          <button class="btn sm ${ui.linkMode ? 'on' : ''}" id="tbLink" title="Draw a cable: click two switches">${icon('cable')}<span>Cable</span></button>
         </div>
-        <div class="tb-group" style="position:relative"><input type="search" id="tbFind" placeholder="🔍 Find device (name, IP, serial, model)…" value="${esc(ui.find || '')}" autocomplete="off" spellcheck="false" style="width:250px;padding:3px 8px;font-size:12px"><div id="findList" class="findlist" hidden></div></div>
+        <span id="layoutBar" class="tb-group"></span>
         <div class="tb-group">
-          <span class="lbl">Colour</span>
-          <select id="tbColor">${[['stp', 'STP role'], ['tc', 'Topology changes'], ['vendor', 'Vendor'], ['role', 'Device role']].map(([k, l]) => `<option value="${k}" ${ui.colorBy === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-          <label class="chk"><input type="checkbox" id="tbPorts" ${ui.showPorts ? 'checked' : ''}>Ports</label>
-          <label class="chk" title="Add access points found via LLDP to the drawing"><input type="checkbox" id="tbAps" ${setting('showAPs', true) ? 'checked' : ''}>Access points</label>
-          <label class="chk"><input type="checkbox" id="tbEnd" ${ui.showEnd ? 'checked' : ''}>Other endpoints</label>
+          <label class="tb-ic" for="tbView" title="Layout">${icon('layout')}</label><select id="tbView" title="Layout – each layout keeps its own positions, move devices freely in any of them">${LAYOUTS.map(([k, l]) => `<option value="${k}" ${layoutMode(s) === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <button class="btn sm icon-only" id="tbLayout" title="Re-arrange: calculate this layout again – nothing overlaps afterwards" aria-label="Re-arrange">${icon('refresh')}</button>
         </div>
         <div class="tb-group">
-          <span class="lbl">Map</span>
-          <button class="btn sm" id="tbBg" title="Upload a floor plan / site map image">${s.bg ? 'Replace' : 'Upload'}</button>
-          ${s.bg ? `<button class="btn sm ${ui.bgEdit ? 'on' : ''}" id="tbBgEdit" title="Move and scale the map">${ui.bgEdit ? 'Done' : 'Move map'}</button>
-          <input type="range" id="tbBgOp" min="0.05" max="1" step="0.05" value="${s.bg.opacity}" title="Map opacity" style="width:70px">
-          ${ui.bgEdit ? `<input type="range" id="tbBgScale" min="0.1" max="4" step="0.02" value="${(s.bg.scale || 1)}" title="Map scale" style="width:90px">` : ''}
-          <button class="btn sm ghost" id="tbBgDel" title="Remove map">✕</button>` : ''}
+          <label class="tb-ic" for="tbColor" title="Colour devices and cables by">${icon('eye')}</label><select id="tbColor" title="Colour devices and cables by">${[['stp', 'STP role'], ['tc', 'Topology changes'], ['vendor', 'Vendor'], ['role', 'Device role']].map(([k, l]) => `<option value="${k}" ${ui.colorBy === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <div class="tb-menu"><button class="btn sm" data-pop="tbShowPop" title="What is drawn">Show ${icon('chevron')}</button>
+            <div class="tb-pop" id="tbShowPop" hidden>
+              <div class="tb-pop-h">On the drawing</div>
+              <label class="chk"><input type="checkbox" id="tbPorts" ${ui.showPorts ? 'checked' : ''}>Port names on cables</label>
+              <label class="chk" title="Add access points found via LLDP to the drawing"><input type="checkbox" id="tbAps" ${setting('showAPs', true) ? 'checked' : ''}>Access points</label>
+              <label class="chk"><input type="checkbox" id="tbEnd" ${ui.showEnd ? 'checked' : ''}>Other endpoints (LLDP)</label>
+              <label class="chk"><input type="checkbox" id="tbMini" ${setting('minimap', true) ? 'checked' : ''}>Overview map</label>
+              <label class="chk"><input type="checkbox" id="tbLegendOn" ${setting('legend', true) ? 'checked' : ''}>Legend</label>
+            </div></div>
+          <button class="btn sm" id="tbCols" title="Choose what each device box shows">${icon('columns')}<span>Labels</span></button>
         </div>
+        <div class="tb-group tb-find" style="position:relative">${icon('search')}<input type="search" id="tbFind" placeholder="Find device – name, IP, serial, model" value="${esc(ui.find || '')}" autocomplete="off" spellcheck="false"><div id="findList" class="findlist" hidden></div></div>
+        <span class="tb-spacer"></span>
+        ${APP ? `<div class="tb-group"><button class="btn sm" id="tbCollectAll" title="Collect all switches with an IP in this site">${icon('collect')}<span>Collect all</span></button></div>` : ''}
         <div class="tb-group">
-          <button class="btn sm" id="tbPng">PNG</button><button class="btn sm" id="tbSvg">SVG</button><button class="btn sm" id="tbDrawio" title="Export to draw.io / diagrams.net with vendor icons (Cisco, Fortinet, Aruba)">draw.io</button>
+          <div class="tb-menu"><button class="btn sm ${s.bg ? 'on' : ''}" data-pop="tbMapPop" title="Floor plan / site map behind the drawing">${icon('map')}<span>Map</span> ${icon('chevron')}</button>
+            <div class="tb-pop" id="tbMapPop" hidden>
+              <div class="tb-pop-h">Site map</div>
+              <button class="btn sm" id="tbBg" title="Upload a floor plan / site map image">${icon('image')}<span>${s.bg ? 'Replace image…' : 'Upload image…'}</span></button>
+              ${s.bg ? `<button class="btn sm ${ui.bgEdit ? 'on' : ''}" id="tbBgEdit" title="Move and scale the map">${ui.bgEdit ? 'Done moving' : 'Move / scale map'}</button>
+              <label class="tb-range">Opacity<input type="range" id="tbBgOp" min="0.05" max="1" step="0.05" value="${s.bg.opacity}" title="Map opacity"></label>
+              <button class="btn sm danger" id="tbBgDel" title="Remove map">Remove map</button>` : ''}
+            </div></div>
+          <div class="tb-menu"><button class="btn sm" data-pop="tbExpPop" title="Export the drawing">${icon('download')}<span>Export</span> ${icon('chevron')}</button>
+            <div class="tb-pop right" id="tbExpPop" hidden>
+              <div class="tb-pop-h">Export this drawing</div>
+              <button class="btn sm" id="tbPng" title="Image for reports and e-mail">PNG image</button>
+              <button class="btn sm" id="tbSvg" title="Scalable vector image">SVG vector</button>
+              <button class="btn sm" id="tbDrawio" title="Export to draw.io / diagrams.net with vendor icons (Cisco, Fortinet, Aruba)">draw.io diagram…</button>
+            </div></div>
         </div>
       </div>
       <svg id="svg" class="${ui.linkMode ? 'linking' : ''}">
@@ -202,12 +214,23 @@ function renderTopology(m) {
           .nd:hover rect.box{stroke:#5b7088}
           text{font-family:${TH().font}}
           .pl{font-family:Consolas,ui-monospace,monospace;font-size:10.5px;fill:${TH().pl};paint-order:stroke;stroke:${TH().plStroke};stroke-width:3px}
+          .plp rect{fill:${TH().node};stroke:${TH().nodeStroke};stroke-width:1}.plp .pl{stroke:none;font-size:10px}
+          .lkg .ln{transition:stroke-width .1s}.lkg:hover .ln{stroke-width:3.4px}
         </style>
-        <g id="vp"><g id="gbg"><image id="bgImg" preserveAspectRatio="none"/><rect id="bgEdge" fill="none" stroke="#3fb6a8" stroke-dasharray="8 6" stroke-width="2"/></g><g id="glinks"></g><g id="gend"></g><g id="gnodes"></g></g>
+        <g id="vp"><defs><filter id="ndShadow" x="-20%" y="-20%" width="140%" height="160%"><feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000" flood-opacity="${TH().canvas === '#f3f5f8' ? '.12' : '.35'}"/></filter></defs><g id="gbg"><image id="bgImg" preserveAspectRatio="none"/><rect id="bgEdge" fill="none" stroke="#3fb6a8" stroke-dasharray="8 6" stroke-width="2"/></g><g id="glinks"></g><g id="gend"></g><g id="gnodes"></g></g>
       </svg>
-      <div class="legend" id="legend"></div>
+      <div class="legend" id="legend" ${setting('legend', true) ? '' : 'hidden'}></div>
+      <div class="mapdock">
+        <div class="minimap" id="minimap" ${setting('minimap', true) ? '' : 'hidden'}><svg id="mmSvg"><g id="mmContent"></g><rect id="mmView"/></svg></div>
+        <div class="zoomctl">
+          <button id="zIn" title="Zoom in (mouse wheel)" aria-label="Zoom in">${icon('plus')}</button>
+          <button id="zPct" title="Zoom to 100 %">100%</button>
+          <button id="zOut" title="Zoom out" aria-label="Zoom out">${icon('minus')}</button>
+          <button id="tbFit" title="Zoom to fit everything" aria-label="Fit">${icon('fit')}</button>
+        </div>
+      </div>
       ${ui.linkMode ? `<div class="hint">${ui.linkFrom ? 'Now click the second switch' : 'Click the first switch for the new cable'} · Esc to cancel</div>` : ''}
-      ${ui.bgEdit ? `<div class="hint">Drag to move the map · slider scales it · Done when finished</div>` : ''}
+      ${ui.bgEdit ? `<div class="hint">Drag to move the map <input type="range" id="tbBgScale" min="0.1" max="4" step="0.02" value="${(s.bg.scale || 1)}" title="Map scale" style="width:110px;vertical-align:middle"> scale <button class="btn sm primary" id="tbBgDone">Done</button></div>` : ''}
       ${!siteSw().length ? `<div class="empty"><div class="card"><h3>No devices in “${esc(s.name)}” yet</h3><p class="muted">${APP ? 'Collect from your switches: enter a login and a subnet on the Collect tab and the program finds the switches, reads them (read-only) and draws the topology.' : 'Import the files from the SecureCRT collector, import a scan CSV, or add switches by hand.'} You can also upload a site map first and place devices on it.</p>
         <div class="row" style="justify-content:center">${APP ? `<button class="btn primary" onclick="go('collect')">Collect switches</button><button class="btn" onclick="ui.impOpen=true;go('collect')">Import files</button>` : `<button class="btn primary" onclick="go('collect')">Import files</button>`}<button class="btn" onclick="addSwitchDialog()">Add device</button><button class="btn" onclick="loadDemo();render()">Load demo site</button></div></div></div>` : ''}
     </div>
@@ -226,7 +249,7 @@ function bindTopo() {
   bindFind(); updateLayoutBar();
   $('#tbView').onchange = e => switchLayout(e.target.value);
   $('#tbFit').onclick = fit;
-  $('#tbCols').onclick = e => columnsMenu(e.target);
+  $('#tbCols').onclick = e => columnsMenu(e.currentTarget);
   if ($('#tbCollectAll')) $('#tbCollectAll').onclick = () => collectAll();
   $('#tbColor').onchange = e => { ui.colorBy = e.target.value; P.settings ||= {}; P.settings.colorBy = ui.colorBy; save(); drawTopo(); };
   $('#tbPorts').onchange = e => { ui.showPorts = e.target.checked; P.settings ||= {}; P.settings.showPorts = ui.showPorts; save(); drawTopo(); };
@@ -237,8 +260,16 @@ function bindTopo() {
     $('#tbBgEdit').onclick = () => { ui.bgEdit = !ui.bgEdit; renderTopology($('#main')); };
     $('#tbBgOp').oninput = e => { s.bg.opacity = +e.target.value; drawBg(); save(); };
     if ($('#tbBgScale')) $('#tbBgScale').oninput = e => { scaleBg(+e.target.value); };
+    if ($('#tbBgDone')) $('#tbBgDone').onclick = () => { ui.bgEdit = false; renderTopology($('#main')); };
     $('#tbBgDel').onclick = async () => { if (await confirmBox('Remove map', 'Remove the background map from this site?', 'Remove', true)) { s.bg = null; ui.bgEdit = false; save(); renderTopology($('#main')); } };
   }
+  bindTbMenus();
+  $('#tbMini').onchange = e => { P.settings ||= {}; P.settings.minimap = e.target.checked; $('#minimap').hidden = !e.target.checked; save(); drawMinimap(); };
+  $('#tbLegendOn').onchange = e => { P.settings ||= {}; P.settings.legend = e.target.checked; $('#legend').hidden = !e.target.checked; save(); };
+  $('#zIn').onclick = () => zoomBy(1.25);
+  $('#zOut').onclick = () => zoomBy(0.8);
+  $('#zPct').onclick = () => zoomBy(1 / site().view.k);
+  bindMinimap();
   $('#tbPng').onclick = () => exportImage('png');
   $('#tbSvg').onclick = () => exportImage('svg');
   $('#tbDrawio').onclick = () => drawioDialog();
@@ -356,7 +387,61 @@ function onWheel(e) {
   v.x = mx - (mx - v.x) * k / v.k; v.y = my - (my - v.y) * k / v.k; v.k = k;
   applyView(); clearTimeout(onWheel.t); onWheel.t = setTimeout(save, 400);
 }
-function applyView() { const v = site().view; $('#vp')?.setAttribute('transform', `translate(${v.x},${v.y}) scale(${v.k})`); }
+function applyView() {
+  const v = site().view; $('#vp')?.setAttribute('transform', `translate(${v.x},${v.y}) scale(${v.k})`);
+  const z = $('#zPct'); if (z) z.textContent = Math.round(v.k * 100) + '%';
+  mmViewRect();
+}
+/** zoom around the middle of the canvas (toolbar buttons) */
+function zoomBy(f) {
+  const s = site(), v = s.view, r = $('#svg')?.getBoundingClientRect(); if (!r) return;
+  const k = Math.min(4, Math.max(0.08, v.k * f)), mx = r.width / 2, my = r.height / 2;
+  v.x = mx - (mx - v.x) * k / v.k; v.y = my - (my - v.y) * k / v.k; v.k = k;
+  applyView(); clearTimeout(zoomBy.t); zoomBy.t = setTimeout(save, 400);
+}
+/** toolbar drop-downs (Show, Map, Export): the controls stay in the page, only their box opens and closes */
+function bindTbMenus() {
+  const closeAll = except => $$('.tb-pop').forEach(p => { if (p !== except) p.hidden = true; });
+  $$('[data-pop]').forEach(b => b.onclick = e => { e.stopPropagation(); const p = $('#' + b.dataset.pop); const open = p.hidden; closeAll(p); p.hidden = !open; });
+  $$('.tb-pop').forEach(p => p.addEventListener('click', e => { if (e.target.closest('button')) p.hidden = true; }));
+  if (!bindTbMenus.doc) { bindTbMenus.doc = true; document.addEventListener('mousedown', e => { if (!e.target.closest('.tb-menu')) $$('.tb-pop').forEach(p => p.hidden = true); }, true); }
+}
+/* ---------- overview map (bottom right): the whole site small, the visible part as a frame; click or drag to move there ---------- */
+const MM = { W: 200, H: 132, b: null, k: 1, ox: 0, oy: 0 };
+function drawMinimap() {
+  const box = $('#minimap'), g = $('#mmContent'); if (!box || !g) return;
+  const sws = siteSw().filter(S => !schemHidden(S));
+  if (box.hidden || sws.length < 2) { g.innerHTML = ''; box.classList.toggle('none', sws.length < 2); MM.b = null; return; }
+  box.classList.remove('none');
+  const b = bbox(); if (!b) return;
+  const pad = 10, k = Math.min((MM.W - 2 * pad) / (b.x1 - b.x0), (MM.H - 2 * pad) / (b.y1 - b.y0));
+  MM.b = b; MM.k = k; MM.ox = (MM.W - (b.x1 - b.x0) * k) / 2 - b.x0 * k; MM.oy = (MM.H - (b.y1 - b.y0) * k) / 2 - b.y0 * k;
+  const X = x => (x * k + MM.ox).toFixed(1), Y = y => (y * k + MM.oy).toFixed(1);
+  const lines = siteLinks().map(l => { const A = swById(l.a.sw), B = swById(l.b.sw); return A && B && !schemHidden(A) && !schemHidden(B) ? `<line x1="${X(A.x)}" y1="${Y(A.y)}" x2="${X(B.x)}" y2="${Y(B.y)}"/>` : ''; }).join('');
+  const R = rootInfo();
+  const nodes = sws.map(S => { const w = Math.max(3, nodeW(S) * k), h = Math.max(2.5, nodeH(S) * k * 0.6); return `<rect x="${X(S.x - nodeW(S) / 2)}" y="${Y(S.y) - h / 2}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="1.5" class="${R.sw?.id === S.id ? 'root' : S.kind === 'ap' ? 'ap' : ''}"/>`; }).join('');
+  g.innerHTML = `<g class="mm-l">${lines}</g><g class="mm-n">${nodes}</g>`;
+  mmViewRect();
+}
+function mmViewRect() {
+  const r = $('#mmView'), svg = $('#svg'); if (!r || !svg || !MM.b) { r?.setAttribute('width', 0); return; }
+  const v = site().view, c = svg.getBoundingClientRect();
+  const x0 = -v.x / v.k, y0 = -v.y / v.k, x1 = (c.width - v.x) / v.k, y1 = (c.height - v.y) / v.k;
+  const X = x => x * MM.k + MM.ox, Y = y => y * MM.k + MM.oy;
+  const ax = Math.max(1, X(x0)), ay = Math.max(1, Y(y0)), bx = Math.min(MM.W - 1, X(x1)), by = Math.min(MM.H - 1, Y(y1));
+  r.setAttribute('x', ax); r.setAttribute('y', ay); r.setAttribute('width', Math.max(0, bx - ax)); r.setAttribute('height', Math.max(0, by - ay));
+}
+function bindMinimap() {
+  const m = $('#mmSvg'); if (!m) return;
+  const go2 = e => {
+    if (!MM.b) return; const r = m.getBoundingClientRect(), svg = $('#svg').getBoundingClientRect(), v = site().view;
+    const wx = (e.clientX - r.left - MM.ox) / MM.k, wy = (e.clientY - r.top - MM.oy) / MM.k;
+    v.x = svg.width / 2 - wx * v.k; v.y = svg.height / 2 - wy * v.k; applyView();
+  };
+  m.addEventListener('pointerdown', e => { m.setPointerCapture(e.pointerId); m._drag = true; go2(e); });
+  m.addEventListener('pointermove', e => { if (m._drag) go2(e); });
+  m.addEventListener('pointerup', () => { m._drag = false; save(); });
+}
 function drawBg() {
   const s = site(), img = $('#bgImg'), edge = $('#bgEdge'); if (!img) return;
   if (!s.bg) { img.setAttribute('width', 0); edge.setAttribute('width', 0); return; }
@@ -414,7 +499,7 @@ function drawTopo() {
     L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}">
       <path d="${d}" stroke="transparent" stroke-width="14" fill="none"/>
       ${isSel ? `<path d="${d}" stroke="#3fb6a8" stroke-opacity=".35" stroke-width="${width + 7}" fill="none"/>` : ''}
-      <path d="${d}" stroke="${col}" stroke-width="${width}" fill="none" ${dash ? `stroke-dasharray="${dash}"` : ''} stroke-linecap="round"/>
+      <path class="ln" d="${d}" stroke="${col}" stroke-width="${width}" fill="none" ${dash ? `stroke-dasharray="${dash}"` : ''} stroke-linecap="round"/>
       ${l.label || l.media ? `<text x="${hx}" y="${hy - 9}" text-anchor="middle" class="pl" style="fill:#8a9aab">${esc(l.label || l.media)}</text>` : ''}
       <circle class="hdl" data-handle="${l.id}" cx="${hx}" cy="${hy}" r="6" fill="#0e1318" stroke="#3fb6a8" stroke-width="2" style="cursor:move"><title>Drag to bend the cable · double-click to straighten</title></circle>
     </g>`;
@@ -436,9 +521,11 @@ function drawTopo() {
     }
     // port names on cables to access points only when ticked under Columns › Access points
     if (ui.showPorts && badgeOn('bPorts') && port && (apPorts || (S.kind !== 'ap' && O?.kind !== 'ap'))) {
-      const side = Math.abs(ux) > Math.abs(uy) ? -1 : 1; // nudge label off the cable
-      const lx = S.x + ux * (t + (letter ? 30 : 16)) + (-uy) * 11 * side, ly = S.y + uy * (t + (letter ? 30 : 16)) + ux * 11 * side + 3.5;
-      E += `<text x="${lx}" y="${ly}" text-anchor="middle" class="pl">${esc(port)}</text>`;
+      // the port name sits on its own cable, as a small tag next to the device, so it is clear which cable it belongs to
+      const txt = String(port), w = txt.length * 6.1 + 10, h = 15;
+      const dist = t + (letter ? 20 : 5) + Math.abs(ux) * w / 2 + Math.abs(uy) * h / 2;
+      const lx = S.x + ux * dist, ly = S.y + uy * dist;
+      E += `<g class="plp"><rect x="${(lx - w / 2).toFixed(1)}" y="${(ly - h / 2).toFixed(1)}" width="${w.toFixed(1)}" height="${h}" rx="4"/><text x="${lx.toFixed(1)}" y="${(ly + 3.6).toFixed(1)}" text-anchor="middle" class="pl">${esc(txt)}</text></g>`;
     }
   }
   // endpoints
@@ -473,11 +560,14 @@ function drawTopo() {
     else if (ui.colorBy === 'tc') fill = tcColor(I?.tcCount);
     else if (ui.colorBy === 'vendor') fill = VCOLOR[S.vendor || ''] + '33';
     else if (ui.colorBy === 'role') fill = ROLECOL[S.role] || ROLECOL.other;
-    else if (ui.colorBy === 'stp') fill = isRoot ? th.root : I && Object.values(I.ports).some(p => ['Alternate', 'Backup'].includes(p.role)) ? th.blockedNode : th.node;
+    const blockedHere = I && Object.values(I.ports).some(p => ['Alternate', 'Backup'].includes(p.role));
+    // STP colouring: a neutral box with a status bar (amber = root, red = blocks a port) instead of a tinted box
+    const accent = ui.colorBy === 'stp' ? (isRoot ? '#e3a83f' : blockedHere ? '#e5574f' : null) : ui.colorBy === 'vendor' ? VCOLOR[S.vendor || ''] : null;
     const stroke = isSel ? '#3fb6a8' : isRoot ? '#e3a83f' : S.rogue ? '#e5574f' : kind === 'firewall' ? '#c2566b' : kind === 'router' ? '#a07be0' : kind === 'ap' ? '#4c9be8' : S.stub ? '#5f6f80' : th.nodeStroke;
-    N += nodeSvg(S, { I, isRoot, isSel, fill, stroke, th, instId: id });
+    N += nodeSvg(S, { I, isRoot, isSel, fill, stroke, th, instId: id, accent, shadow: sws.length <= 200 });
   }
   $('#glinks').innerHTML = groupOutlines(sws) + pairOutlines(sws) + fhrpLines(sws) + L; $('#gend').innerHTML = EP + E; $('#gnodes').innerHTML = N;
+  drawMinimap();
   // legend
   const lg = $('#legend');
   if (lg) lg.innerHTML = `<span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#3fb6a8" stroke-width="2.5"/></svg>Forwarding</span>

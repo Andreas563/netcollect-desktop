@@ -121,7 +121,7 @@ function setSaveState(t, bad) {
   const el = $('#saveState'); if (!el) return;
   // layout changes are saved by hand - say so instead of "Saved"
   const lay = !bad && typeof layoutDirty === 'function' && P.sites.some(layoutDirty);
-  el.textContent = lay ? '● Layout not saved – press 💾 Save layout' : t;
+  el.textContent = lay ? '● Layout not saved' : t;
   el.style.color = bad ? 'var(--red)' : lay ? 'var(--amber)' : '';
   el.style.fontWeight = lay ? '650' : '';
 }

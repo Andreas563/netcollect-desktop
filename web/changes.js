@@ -54,7 +54,7 @@ function pendBadge() {
   const b = $('#btnPush'); if (!b) return;
   b.hidden = !APP;
   const n = pendSite().length;
-  b.innerHTML = `⇪ Install wizard${n ? ` <span class="badge warn">${n}</span>` : ''}`;
+  b.innerHTML = `${icon('push')}<span>Install wizard</span>${n ? ` <span class="badge warn">${n}</span>` : ''}`;
   b.classList.toggle('on', ui.tab === 'push');
   b.title = n ? `${n} change(s) waiting to be pushed to the switches – review and push them here` : 'Review and push changes to switches: pending edits, VLANs, statistics reset';
   b.onclick = () => { ui.pushMode = pendSite().length ? 'pending' : (ui.pushMode || 'pending'); go('push'); };

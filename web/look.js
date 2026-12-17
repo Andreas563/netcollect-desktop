@@ -407,7 +407,7 @@ function stackIcon(n, color) {
 }
 /** one device in the drawing (everything except compact access points) */
 function nodeSvg(S, o) {
-  const { I, isRoot, isSel, fill, stroke, th } = o;
+  const { I, isRoot, isSel, fill, stroke, th, accent, shadow } = o;
   const kind = S.kind || 'switch'; const W = nodeW(S), H = nodeH(S);
   const lines = nodeLines(S, I);
   const x = S.x - W / 2, y = S.y - H / 2, ix = (W - ICON_W) / 2;
@@ -429,7 +429,9 @@ function nodeSvg(S, o) {
   return `<g class="nd" data-node="${S.id}" transform="translate(${x},${y})" style="cursor:${ui.linkMode ? 'crosshair' : 'pointer'}" ${findDim(S) ? 'opacity=".18"' : S.stub ? 'opacity=".85"' : ''}>
     <defs>${ic.defs}</defs>
     ${frame ? `<rect x="-4" y="${LABEL_Y - 4}" width="${W + 8}" height="${H - LABEL_Y + 8}" rx="10" fill="none" stroke="${frame}" stroke-width="2" opacity=".85"/>` : ''}
-    <rect class="box" x="0" y="${LABEL_Y}" width="${W}" height="${H - LABEL_Y}" rx="7" fill="${fill}" stroke="${frame && !isSel ? frame : stroke}" stroke-width="${isSel || isRoot || frame ? 2.2 : 1.2}" ${S.stub ? 'stroke-dasharray="5 4"' : ''}/>
+    ${isSel ? `<rect x="-4" y="${LABEL_Y - 4}" width="${W + 8}" height="${H - LABEL_Y + 8}" rx="10" fill="none" stroke="#3fb6a8" stroke-opacity=".3" stroke-width="3"/>` : ''}
+    <rect class="box" x="0" y="${LABEL_Y}" width="${W}" height="${H - LABEL_Y}" rx="7" fill="${fill}" stroke="${frame && !isSel ? frame : stroke}" stroke-width="${isSel || isRoot || frame ? 2 : 1.1}" ${S.stub ? 'stroke-dasharray="5 4"' : ''} ${shadow && !S.stub ? 'filter="url(#ndShadow)"' : ''}/>
+    ${accent ? `<rect x="3.5" y="${LABEL_Y + 6 + hy}" width="3" height="${Math.max(8, H - LABEL_Y - 12 - hy)}" rx="1.5" fill="${accent}"/>` : ''}
     ${head ? `<path d="M0 ${LABEL_Y + 7}a7 7 0 0 1 7-7H${W - 7}a7 7 0 0 1 7 7V${LABEL_Y + hy}H0Z" fill="${frame}" opacity=".9"/><text x="${W / 2}" y="${LABEL_Y + 11}" text-anchor="middle" font-size="9.5" font-weight="800" fill="#0e1318">${esc(head)}</text>` : ''}
     <g transform="translate(${ix},0)">${iconSvg}</g>
     <text x="${W / 2}" y="${LABEL_Y + 18 + hy}" text-anchor="middle" font-size="12.5" font-weight="700" fill="${th.text}">${esc(lines[0])}</text>
@@ -516,7 +518,7 @@ function updateLayoutBar(dirty) {
   const el = $('#layoutBar'); if (!el) return;
   dirty ||= new Set(P.sites.filter(layoutDirty).map(s => s.id));
   const here = dirty.has(site().id), others = [...dirty].filter(i => i !== site().id).length;
-  el.innerHTML = here ? `<button class="btn sm primary pulse" id="tbSaveLayout" title="Write the positions, layout and map of this site to the project">💾 Save layout</button><button class="btn sm" id="tbDiscard" title="Go back to the last saved layout">↶ Discard</button><span class="muted" style="font-size:11.5px">unsaved layout${others ? ` · ${others} other site(s) too` : ''}</span>`
+  el.innerHTML = here ? `<button class="btn sm primary pulse" id="tbSaveLayout" title="Write the positions, layout and map of this site to the project${others ? ` (${others} other site(s) have unsaved layout changes too)` : ''}">Save layout</button><button class="btn sm" id="tbDiscard" title="Go back to the last saved layout">${icon('undo')}<span>Discard</span></button>`
     : others ? `<span class="muted" style="font-size:11.5px">${others} other site(s) have unsaved layout changes</span>` : '';
   if ($('#tbSaveLayout')) $('#tbSaveLayout').onclick = saveLayout;
   if ($('#tbDiscard')) $('#tbDiscard').onclick = discardLayout;
@@ -825,6 +827,7 @@ function drawSchematic() {
       <title>${esc(name)}${S.ip ? '\n' + esc(S.ip) : ''}\nRegion: ${esc(regionKey(S))}${I_txt(S, id)}</title></g>`;
   }
   $('#glinks').innerHTML = L; $('#gend').innerHTML = E; $('#gnodes').innerHTML = N;
+  drawMinimap();
   const lg = $('#legend');
   if (lg) lg.innerHTML = `<b style="margin-right:6px">Regions</b>${Object.entries(RC).map(([k, c]) => `<span style="display:inline-flex;align-items:center;gap:4px;margin-right:10px"><span style="width:10px;height:10px;border-radius:2px;background:${c}"></span>${esc(k)}</span>`).join('')}
     <span style="margin-left:6px"><span style="color:#e5574f;font-weight:800">✕ - - -</span> blocked / alternate path</span><span style="margin-left:10px;color:#7d8a98">· · · other cable</span><span class="muted" style="margin-left:10px">Instance ${esc(id)}</span>`;
