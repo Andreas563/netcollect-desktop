@@ -327,7 +327,7 @@ function renderPushVlans(pg) {
   $$('[data-pcol]', pg).forEach(b => b.onclick = () => { const sw = swById(b.dataset.pcol); if (!sw) return; const keep = P.activeSiteId; P.activeSiteId = sw.siteId; startCollect([sw]); P.activeSiteId = keep; });
   if ($('#pAll', pg)) $('#pAll', pg).onclick = () => { for (const p of plans) if (!p.block.length) st.sel[p.S.id] = true; re(); };
   if ($('#pNone', pg)) $('#pNone', pg).onclick = () => { st.sel = {}; re(); };
-  if ($('#pLogs', pg)) $('#pLogs', pg).onclick = () => api('/api/open', { what: 'changes' }).catch(e => toast(esc(e.message), { err: true }));
+  if ($('#pLogs', pg)) $('#pLogs', pg).onclick = () => dataFilesDialog('changes');
   $$('[data-pone]', pg).forEach(b => b.onclick = () => pushReview(plans.filter(p => p.S.id === b.dataset.pone), vlans, false, pg));
   $$('[data-pdry]', pg).forEach(b => b.onclick = () => pushReview(plans.filter(p => p.S.id === b.dataset.pdry), vlans, true, pg));
   if ($('#pGo', pg)) $('#pGo', pg).onclick = () => pushReview(selPlans, vlans, false, pg);

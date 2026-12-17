@@ -418,7 +418,7 @@ document.addEventListener('drop', e => {
 /** a separate window (opened from Push changes) that only shows the running ping; it never saves the project */
 const PINGWIN = APP && /^#pingwin/.test(location.hash) ? (decodeURIComponent(location.hash.split('=')[1] || '') || true) : null;
 async function initPingWin() {
-  try { const r = await fetch('/api/state', { headers: { 'X-STP-Token': APP.token } }); const d = await r.json(); if (d && Array.isArray(d.sites) && d.sites.length) P = d; } catch (e) { console.error(e); }
+  try { const r = await fetch('/api/state', { headers: { 'X-STP-Token': APP.token } }); const d = await r.json(); if (r.ok && d && Array.isArray(d.sites) && d.sites.length) P = d; } catch (e) { console.error(e); }
   APP.ready = false;   // save() does nothing in this window
   normalizeProject();
   if (PINGWIN !== true && P.sites.some(x => x.id === PINGWIN)) P.activeSiteId = PINGWIN;
@@ -433,12 +433,17 @@ async function initPingWin() {
 async function init() {
   if (PINGWIN) return initPingWin();
   if (APP) {
-    try {
-      const r = await fetch('/api/state', { headers: { 'X-STP-Token': APP.token } });
-      const d = await r.json();
-      if (d && Array.isArray(d.sites) && d.sites.length) P = d;
-    } catch (e) { console.error(e); }
-    APP.ready = true;
+    // the project file is encrypted by the vault: with a vault passphrase it can only be read after unlocking.
+    // Until then nothing is saved, so the empty start project never replaces the real one.
+    for (;;) {
+      let r = null;
+      try { r = await fetch('/api/state', { headers: { 'X-STP-Token': APP.token } }); } catch (e) { console.error(e); break; }
+      if (r.status === 423) { await vaultUnlockDialog(true); continue; }
+      try { const d = await r.json(); if (d && Array.isArray(d.sites) && d.sites.length) P = d; } catch (e) { console.error(e); }
+      if (!r.ok) { APP.loadFailed = true; toast('The project file could not be opened – nothing will be saved over it. See the Logs.', { err: true, ms: 15000 }); }
+      break;
+    }
+    APP.ready = !APP.loadFailed;
     try { learnModelNames(); } catch (e) { }
     appChrome();
   }

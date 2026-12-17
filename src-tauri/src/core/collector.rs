@@ -35,6 +35,24 @@ pub fn known_hosts_path() -> String {
     let _ = std::fs::create_dir_all(&app().local_dir);
     app().local_dir.join("known_hosts").display().to_string().replace('\\', "/")
 }
+/// known_hosts has to stay a plain file for ssh, so the host names / IP addresses in it are hashed
+/// (`HashKnownHosts=yes` for new entries; entries of older versions are hashed once with ssh-keygen -H).
+pub fn hash_known_hosts() {
+    let kh = app().local_dir.join("known_hosts");
+    let Ok(t) = std::fs::read_to_string(&kh) else { return };
+    if t.lines().all(|l| l.trim().is_empty() || l.starts_with("|1|") || l.starts_with('#')) { return; }
+    let Some(ssh) = app().ssh_path.clone() else { return };
+    let keygen = ssh.with_file_name(if cfg!(windows) { "ssh-keygen.exe" } else { "ssh-keygen" });
+    if !keygen.is_file() { return; }
+    let mut c = std::process::Command::new(&keygen);
+    c.arg("-H").arg("-f").arg(&kh).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
+    match c.status() {
+        Ok(s) if s.success() => { let _ = std::fs::remove_file(kh.with_extension("old")); log::info("known_hosts: host names hashed"); }
+        _ => log::warn("known_hosts: could not hash the host names (ssh-keygen -H)"),
+    }
+}
 pub fn known_hosts_arg(kh: &str) -> String {
     if kh.contains(' ') { format!("UserKnownHostsFile=\"{kh}\"") } else { format!("UserKnownHostsFile={kh}") }
 }
@@ -104,7 +122,7 @@ impl Collector {
         ].into_iter().map(String::from).collect();
         a.push("-o".into());
         a.push(known_hosts_arg(&self.known_hosts));
-        for x in ["-o", "PubkeyAuthentication=no", "-o", "GSSAPIAuthentication=no", "-o"] { a.push(x.into()); }
+        for x in ["-o", "HashKnownHosts=yes", "-o", "PubkeyAuthentication=no", "-o", "GSSAPIAuthentication=no", "-o"] { a.push(x.into()); }
         a.push(if batch { "BatchMode=yes" } else { "PreferredAuthentications=keyboard-interactive,password" }.into());
         // all switches connect at once - give slow ones time
         for x in ["-o", "NumberOfPasswordPrompts=1", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=1", "-o", "ServerAliveCountMax=30"] { a.push(x.into()); }
@@ -353,7 +371,7 @@ impl Collector {
                 return Err(CErr::Failed("authentication failed - check username/password".into()));
             }
             if re!(r"(?i)REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed").is_match(&fresh) {
-                return Err(CErr::Failed(format!("host key changed - if expected, delete the line for {} in known_hosts in the data folder", self.ip)));
+                return Err(CErr::Failed(format!("host key changed - if expected, remove the old key with: ssh-keygen -R {} -f \"{}\"", self.ip, self.known_hosts)));
             }
             if re!(r"(?im)^\s*(ssh: )?(connect to host .*|Connection (timed out|refused|reset|closed).*|Connection to \S+ closed.*|Could not resolve.*|kex_exchange_identification.*|Bad SSH2.*|Bad key types.*|Bad protocol.*)$").is_match(&fresh) {
                 return Err(CErr::Failed(first_line(&fresh, re!(r"(?i)Connection|Could not|No route|Network|kex_|Bad "))));
@@ -680,7 +698,7 @@ fn write_summary(job: &Job, run_dir: &Path) {
         sb.push_str(&["ip", "hostname", "vendor", "status", "msg", "file"].iter().map(|k| util::csv(&util::s(h, k))).collect::<Vec<_>>().join(","));
         sb.push_str("\r\n");
     }
-    let _ = util::write_bom(&run_dir.join("_summary.csv"), &sb);
+    let _ = vault::write_text(&run_dir.join("_summary.csv"), &sb);
     let ok = items.iter().filter(|i| util::s(i, "status") == "done").count();
     job.add_log(&format!("Finished: {ok} ok, {} not ok.", items.len() - ok));
 }

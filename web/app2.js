@@ -38,7 +38,7 @@ const safeName = s => String(s || 'site').replace(/[^\w\- .]+/g, '_').trim().rep
 
 /* ---------- shell ---------- */
 const HIDDEN_TABS = ['ifaces', 'push'];   // still reachable: Interfaces from Devices, Push changes from the header button
-const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['l3', 'Layer 3'], ['lldp', 'LLDP'], ...(APP ? [['ping', 'Ping']] : []), ['insights', 'Suggestions'], ['export', 'Export']];
+const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['l3', 'Layer 3'], ['lldp', 'LLDP'], ...(APP ? [['ping', 'Ping']] : []), ['insights', 'Suggestions'], ...(APP ? [['history', 'Config history']] : []), ['export', 'Export']];
 function render() { renderSites(); renderNav(); renderMain(); $('#projName').textContent = P.name; }
 function renderSites() {
   $('#sites').innerHTML = P.sites.map(s => `<button class="site-tab ${s.id === P.activeSiteId ? 'on' : ''}" data-site="${s.id}" title="Double-click for site settings">${esc(s.name)} <span class="cnt">${siteSw(s.id).filter(x => !x.stub).length}</span></button>`).join('') +
@@ -81,7 +81,7 @@ function renderMain() {
     let ro = null; try { ro = new ResizeObserver(back); ro.observe(pg); } catch (e) { }
     requestAnimationFrame(back); setTimeout(back, 120); setTimeout(back, 400); setTimeout(back, 1200); setTimeout(quit, 3000);
   }
-  ({ settings: renderSettings, creds: renderCreds, collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, l3: renderL3, push: renderPush, lldp: renderLldp, insights: renderSuggestions, ping: renderPing, export: renderExport })[ui.tab](pg);
+  ({ settings: renderSettings, creds: renderCreds, collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, l3: renderL3, push: renderPush, lldp: renderLldp, insights: renderSuggestions, ping: renderPing, history: renderHistory, export: renderExport })[ui.tab](pg);
 }
 function go(tab, selId) {
   ui.tab = tab; if (selId) ui.sel = { type: 'sw', id: selId };
@@ -1125,7 +1125,8 @@ new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) i
 
 /* ============================== running-config / startup-config ============================== */
 // The config text is never part of the project file: the desktop program keeps it encrypted (vault) in
-// <data>\configs\<id>.txt, the browser version keeps it in memory only.
+// <data>\configs\<id>.txt plus every changed version in the config history (history.js), the browser version
+// keeps it in memory only.
 const CFGMEM = new Map();
 const cfgStore = {
   put(id, text) { if (!id || text == null) return; if (APP) return api('/api/cfgstore', { id, text }).catch(e => toast('Could not store the running-config: ' + esc(e.message), { kind: 'err' })); CFGMEM.set(id, text); },
@@ -1139,6 +1140,7 @@ function cfgKeep(sw, d) {
     d.cfgId = newUuid(); d.cfgAt = new Date().toISOString(); d.cfgLines = d.cfgText.split('\n').length;
     cfgStore.put(d.cfgId, d.cfgText);
     if (d.startText != null) cfgStore.put(d.cfgId + '-s', d.startText);
+    cfgRevAdd(sw, d);   // and as a revision in the config history (only stored when it changed)
     if (old && old !== d.cfgId) { cfgStore.drop(old); cfgStore.drop(old + '-s'); }
   }
   delete d.cfgText; delete d.startText;
@@ -1175,11 +1177,13 @@ function cfgPanelHtml(sw) {
       ${row('SSH', onoff(i.ssh, true))}${row('Telnet', onoff(i.telnet, false))}${row('Web UI', onoff(i.web, false))}
       ${row('VLANs', i.vlans ? String(i.vlans) : '')}${row('Banner', i.banner ? 'yes' : '')}${row('Mgmt VLAN', esc(i.mgmtVlan || ''))}
     </div>
-    ${d.cfgId ? `<div class="row" style="margin-top:8px;gap:6px"><button class="btn sm" data-cfgview>View running-config</button><button class="btn sm" data-cfgdl>Download</button>${d.cfgDiff?.checked ? '<button class="btn sm" data-cfgstart>View startup-config</button>' : ''}</div>` : ''}`;
+    ${d.cfgRev && !d.cfgRev.first ? `<div style="margin-top:8px">${d.cfgRev.changed ? `<span class="flag warn">changed at the last collect</span> <span class="hd-add">+${d.cfgRev.added}</span> <span class="hd-del">−${d.cfgRev.removed}</span>` : '<span class="flag ok">unchanged since the previous collect</span>'}</div>` : ''}
+    ${d.cfgId ? `<div class="row" style="margin-top:8px;gap:6px"><button class="btn sm" data-cfgview>View running-config</button>${APP ? '<button class="btn sm" data-cfghist title="Every collected revision of this configuration and what changed">History…</button>' : ''}<button class="btn sm" data-cfgdl>Download</button>${d.cfgDiff?.checked ? '<button class="btn sm" data-cfgstart>View startup-config</button>' : ''}</div>` : ''}`;
 }
 function bindCfgPanel(root, sw) {
   root.querySelector('[data-cfgview]')?.addEventListener('click', () => showConfig(sw));
   root.querySelector('[data-cfgdl]')?.addEventListener('click', () => downloadConfig(sw));
+  root.querySelector('[data-cfghist]')?.addEventListener('click', () => cfgHistDialog(sw));
   root.querySelector('[data-cfgstart]')?.addEventListener('click', () => showConfig(sw, true));
   root.querySelector('[data-cfgdiff]')?.addEventListener('click', () => showCfgDiff(sw));
 }
