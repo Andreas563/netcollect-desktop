@@ -49,6 +49,28 @@ Download `NETCOLLECT-Desktop-Setup-<version>.exe` (or the `.zip` with the same i
 
 If antivirus or SmartScreen blocks it, see **Code signing** below.
 
+## Update (one click)
+
+When a newer release exists, an **⬆ Update to x.y.z** button appears in the header (the program asks GitHub on start and every 6 hours; *Settings → Updates* has *Check now* and the switch to turn automatic checks off). One click downloads the Setup, checks it, installs it silently and NETCOLLECT opens again on the new version. It only asks first if a job is running or the layout has unsaved changes.
+
+Before the installer runs, the program checks:
+
+- it comes from `api.github.com/repos/Andreas563/netcollect-desktop` over HTTPS (Windows certificate store, so company TLS inspection works), nothing else;
+- the release's `update-manifest.txt` names the same version as the release tag, that version is newer than the running one (no downgrades), and the installer's size and SHA-256 match it;
+- when the program was built with an update key (`src-tauri/update-key.pub`), `update-manifest.sig` is a valid Ed25519 signature by that key. Such a program refuses unsigned or wrongly signed releases, so a release that someone else manages to put on GitHub is never installed.
+
+**While the repository is private** the program needs a GitHub token to see the releases: a fine-grained token for only this repository with *Contents: Read-only*, pasted once in *Settings → Updates* (it is stored encrypted with Windows DPAPI in `%LOCALAPPDATA%\NETCOLLECT-Desktop\update.json`).
+
+A copy installed from the MSI or the portable zip cannot replace itself: the button downloads the verified Setup and opens its folder.
+
+**Turn on signed updates (once):**
+
+```powershell
+python tools\update_sign.py keygen
+```
+
+It writes `src-tauri\update-key.pub` (commit it) and prints the private key: add it as the repository secret `UPDATE_SIGNING_KEY` and keep a copy offline. Every build from then on signs its manifest, the programs built with the key only accept signed updates, and a push to `main` without the secret fails instead of publishing a release nobody can install.
+
 ## Code signing
 
 A brand-new, unsigned Windows app has no reputation, so antivirus and SmartScreen often quarantine it (Microsoft Defender flags it as a generic Trojan). The fix is a code signature from a publisher the PC trusts. With a self-signed certificate that is **trusted on a PC**, Windows and most antivirus treat the installer and the app as a known, signed program and stop blocking them on that PC.

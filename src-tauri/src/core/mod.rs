@@ -29,6 +29,7 @@ pub mod scheduler;
 pub mod session;
 pub mod sys;
 pub mod terminal;
+pub mod update;
 pub mod util;
 pub mod vault;
 pub mod vt;

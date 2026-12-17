@@ -197,6 +197,10 @@ fn route(method: &str, path: &str, q: &HashMap<String, String>, body: &[u8]) -> 
             ok(json!({ "ok": true }))
         }
         "/api/savefile" => save_file(&b),
+        // one-click update from the NETCOLLECT GitHub releases (see update.rs for what is checked)
+        "/api/update" => { if method == "POST" { crate::update::save_settings(&b)?; } ok(crate::update::status()) }
+        "/api/update/check" => ok(crate::update::check(util::b(&b, "auto"))?),
+        "/api/update/install" if method == "POST" => ok(crate::update::install()?),
         _ => Ok(Response::json(&json!({ "error": "unknown endpoint" }), 404)),
     }
 }
