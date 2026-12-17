@@ -156,6 +156,24 @@ fn route(method: &str, path: &str, q: &HashMap<String, String>, body: &[u8]) -> 
             ok(crate::change::approve(&b, l)?)
         }
         "/api/change/step" => ok(crate::change::step(&b)?),
+        // firmware updates (Update switch) - see firmware.rs and tftp.rs
+        "/api/fw/pick" => {
+            let Some(h) = crate::hooks() else { return Err("no window".into()) };
+            match (h.open_dialog)("Choose the firmware image", &["swi", "bin"]) {
+                None => ok(json!({ "cancelled": true })),
+                Some(p) => ok(json!({ "image": crate::firmware::inspect(&p)?.json() })),
+            }
+        }
+        "/api/fw/inspect" => ok(json!({ "image": crate::firmware::inspect(Path::new(util::s(&b, "path").trim().trim_matches('"')))?.json() })),
+        "/api/fw/firewall" => ok(if util::s(&b, "action") == "open" { crate::firmware::firewall_open()? } else { crate::firmware::firewall_status() }),
+        "/api/fw/check" => {
+            if app().ssh_path.is_none() { return Err("OpenSSH client (ssh) not found".into()); }
+            let l = login_from(&b)?;
+            ok(crate::firmware::check(&b, l)?)
+        }
+        "/api/fw/plan" => ok(crate::firmware::get(&util::s(&b, "id"))?),
+        "/api/fw/run" => ok(crate::firmware::run(&b)?),
+        "/api/fw/status" => ok(crate::firmware::status()),
         "/api/change/finish" => { crate::change::finish(&util::s(&b, "id")); ok(json!({ "ok": true })) }
         "/api/job" => {
             let Some(job) = jobs::get(q.get("id").map(String::as_str).unwrap_or("")) else { return Ok(Response::json(&json!({ "error": "unknown job" }), 404)) };

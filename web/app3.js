@@ -45,14 +45,14 @@ function renderSwitches(pg) {
     { k: 'cf', h: 'Config', v: s => ({ diff: 0, unknown: 1, same: 2, '': 3 })[cfgState(s)], html: s => { const st = cfgState(s); if (!st) return '';
       return `${st === 'diff' ? '<a href="#" data-cfgdiff="' + s.id + '"><span class="flag crit" title="running-config ≠ startup-config: write memory">⚑ not saved</span></a>' : st === 'same' ? '<span class="flag ok">saved</span>' : '<span class="flag">not checked</span>'}${s.data?.cfgId ? ` <a href="#" data-cfgv="${s.id}" title="View running-config">view</a> · <a href="#" data-cfgd="${s.id}" title="Download running-config">⤓</a>` : ''}`; } },
     { k: 'c', h: 'Collected', v: s => s.data?.collected || s.importedAt || '', html: s => esc((s.data?.collected || s.importedAt || '').slice(0, 16).replace('T', ' ')) },
-    { k: 'a', h: '', v: () => '', html: s => `<span class="row-acts"><a href="#" class="ia" data-goto="${s.id}" title="Show on topology" aria-label="Show on topology">${icon('topology')}</a><a href="#" class="ia danger" data-del="${s.id}" title="Remove" aria-label="Remove">${icon('close')}</a></span>` },
+    { k: 'a', h: '', v: () => '', html: s => `<span class="row-acts"><a href="#" class="ia" data-goto="${s.id}" title="Show on topology" aria-label="Show on topology">${icon('topology')}</a>${fwOk(s) ? `<a href="#" class="ia" data-fwup="${s.id}" title="Update switch firmware…" aria-label="Update switch firmware">⬆</a>` : ''}<a href="#" class="ia danger" data-del="${s.id}" title="Remove" aria-label="Remove">${icon('close')}</a></span>` },
   ];
   pg.innerHTML = `<h2>Devices · ${esc(site().name)}</h2><p class="lead">Every switch, router, firewall and access point in this site. Edit name, management IP and type here. Expand ▸ a collected switch to change its interfaces – changes wait in the Install wizard until you push them. Values read from a switch (vendor, model, serial, MAC) are locked; “LLDP discovered” devices are neighbours that are not collected yet.</p>
     <div class="row" style="margin-bottom:10px"><input type="text" id="swFilter" placeholder="Filter…" value="${esc(ui.filter)}" style="width:220px">
-    <button class="btn primary" onclick="addSwitchDialog()">${icon('plus')}<span>Add device</span></button><button class="btn" id="bulkAdd">Paste list…</button>${APP ? '<button class="btn" id="swReset" title="Zero the interface and spanning-tree topology-change counters for a fresh view (Cisco, ArubaOS-Switch, AOS-CX – statistics only)">⟲ Reset statistics…</button>' : ''}
+    <button class="btn primary" onclick="addSwitchDialog()">${icon('plus')}<span>Add device</span></button><button class="btn" id="bulkAdd">Paste list…</button>${APP ? '<button class="btn" id="swReset" title="Zero the interface and spanning-tree topology-change counters for a fresh view (Cisco, ArubaOS-Switch, AOS-CX – statistics only)">⟲ Reset statistics…</button><button class="btn" id="swFw" title="Upload a firmware image to Cisco, ArubaOS-Switch or AOS-CX switches (TFTP / SCP / FTP / SFTP), check it and set it as boot image">⬆ Update switch…</button>' : ''}
     <span class="muted" style="margin-left:auto">${rows.length} device(s) · ${rows.filter(s => s.ip).length} with IP</span></div>
     <div id="bulkBar" class="bulkbar" style="${rows.some(r => ui.multi.has(r.id)) ? '' : 'display:none'}"><b id="bulkN"></b>
-      <button class="btn sm" id="bkEdit">✎ Edit…</button>${APP ? '<button class="btn sm" id="bkCollect">⟳ Collect</button><button class="btn sm" id="bkLogin">🔑 Login…</button><button class="btn sm" id="bkReset" title="Reset statistics on the selected switches (review the commands first)">⟲ Reset statistics…</button>' : ''}
+      <button class="btn sm" id="bkEdit">✎ Edit…</button>${APP ? '<button class="btn sm" id="bkCollect">⟳ Collect</button><button class="btn sm" id="bkLogin">🔑 Login…</button><button class="btn sm" id="bkReset" title="Reset statistics on the selected switches (review the commands first)">⟲ Reset statistics…</button><button class="btn sm" id="bkFw" title="Update the firmware of the selected switches">⬆ Update switch…</button>' : ''}
       <button class="btn sm" id="bkShow">◎ Show in topology</button><button class="btn sm danger" id="bkDel">✕ Remove</button><button class="btn ghost sm" id="bkClear">Clear selection</button></div>
     ${tableHtml('sw', cols, rows)}`;
   bindSort(pg, () => renderSwitches(pg)); bindGoto(pg);
@@ -65,6 +65,9 @@ function renderSwitches(pg) {
   if ($('#bkLogin')) $('#bkLogin').onclick = () => bulkLoginDialog(picked());
   if ($('#bkReset')) $('#bkReset').onclick = () => { const c = picked().filter(resetStatsOk); if (!c.length) { toast('Select one or more Cisco, ArubaOS-Switch or AOS-CX switches with a management IP.', { err: true }); return; } resetStatsReview(c); };
   if ($('#swReset')) $('#swReset').onclick = () => resetStatsDialog(null);
+  if ($('#swFw')) $('#swFw').onclick = () => fwDialog([]);
+  if ($('#bkFw')) $('#bkFw').onclick = () => fwDialog(picked());
+  $$('[data-fwup]', pg).forEach(a => a.onclick = e => { e.preventDefault(); fwDialog([swById(a.dataset.fwup)]); });
   $('#bkDel').onclick = () => deleteDevices(picked().map(s => s.id));
   $('#bkClear').onclick = () => { ui.multi.clear(); renderSwitches(pg); };
   $('#bkShow').onclick = () => { selectIds(picked().map(s => s.id), false); go('topology'); };
