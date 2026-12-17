@@ -35,6 +35,8 @@ header{display:flex;align-items:center;gap:14px;padding:8px 14px;background:var(
 .hdr-right{display:flex;gap:6px;align-items:center}
 .undo-btns{display:inline-flex;gap:3px;margin-right:6px}.undo-btns .btn{min-width:30px;font-size:15px;line-height:1;padding:3px 7px}.undo-btns .btn:disabled{opacity:.35;cursor:default}
 .save-state{font-size:11px;color:var(--dim);margin-right:4px;white-space:nowrap}
+#btnPush{background:color-mix(in srgb,var(--green) 16%,var(--panel2));border-color:color-mix(in srgb,var(--green) 45%,var(--border2));color:color-mix(in srgb,var(--green) 55%,var(--text))}
+#btnPush:hover,#btnPush.on{background:color-mix(in srgb,var(--green) 26%,var(--panel2));border-color:color-mix(in srgb,var(--green) 65%,var(--border2))}
 nav{display:flex;gap:2px;padding:0 14px;background:var(--bg);border-bottom:1px solid var(--border);align-items:center}
 nav button{background:none;border:none;padding:9px 13px;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
 nav button:hover{color:var(--text)}
@@ -338,9 +340,9 @@ nav button[data-tab="ifaces"]{--tc:#4c9be8}nav button[data-tab="lldp"]{--tc:#4fb
     </div>
     <div class="sites" id="sites"></div>
     <div class="hdr-right">
-      <span class="undo-btns"><button class="btn sm" id="btnUndo" title="Undo (Ctrl+Z)" disabled>↶</button><button class="btn sm" id="btnRedo" title="Redo (Ctrl+Y)" disabled>↷</button></span>
-      <button class="btn sm" id="btnPush" hidden>⇪ Push changes</button>
       <span class="save-state" id="saveState"></span>
+      <span class="undo-btns"><button class="btn sm" id="btnUndo" title="Undo (Ctrl+Z)" disabled>↶</button><button class="btn sm" id="btnRedo" title="Redo (Ctrl+Y)" disabled>↷</button></span>
+      <button class="btn sm" id="btnPush" hidden>⇪ Install wizard</button>
       <span id="appBtns"></span>
     </div>
   </header>

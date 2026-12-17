@@ -213,12 +213,18 @@ function pushPortHtml(x) {
     ${row('already tagged', `<span class="mono" title="${esc(x.tagTxt)}">${esc(short)}</span>${x.tagN ? ` <span class="muted">(${x.tagN} VLAN${x.tagN > 1 ? 's' : ''}, all stay)</span>` : ''}`)}
     ${x.unt ? row(x.untLabel, `<span class="mono">${esc(x.unt)}</span> <span class="muted">(not changed)</span>`) : ''}</div>`;
 }
+/** redraw without jumping to the top of the page (the page is rebuilt, so the scroll position is put back) */
+function keepScroll(draw) {
+  const v = $('#main .view'), top = v ? v.scrollTop : 0, left = v ? v.scrollLeft : 0;
+  draw();
+  const w = $('#main .view'); if (w) { w.scrollTop = top; w.scrollLeft = left; }
+}
 /** the Push changes page: one place for everything that is sent to switches */
 const PUSH_MODES = [['pending', 'Pending changes'], ['vlans', 'Add VLANs'], ['stats', 'Clear statistics']];
 function renderPush(pg) {
   const n = pendSite().length;
   ui.pushMode ||= n ? 'pending' : 'vlans';
-  pg.innerHTML = `<h2>Push changes · ${esc(site().name)}</h2>
+  pg.innerHTML = `<h2>Install wizard · ${esc(site().name)}</h2>
     <div style="border:1px solid var(--amber);border-radius:10px;padding:10px 14px;margin:6px 0 12px;max-width:1100px">
       <b style="color:var(--amber)">This page changes switches.</b> Nothing is sent until you have read every line for every switch, ticked that you read them and typed the number of switches.
       Each switch runs through fixed steps: read it again and compare with what was collected → save → arm an automatic rollback → apply → log in again → check every change and that nothing else broke → cancel the rollback and save.</div>
@@ -250,10 +256,7 @@ function renderPushVlans(pg) {
   const stepTxt = s => ({ connect: 'connecting', pre: 'pre-check', save: 'saving', arm: 'arming rollback', apply: 'applying', reconnect: 'reconnecting', post: 'post-check', confirm: 'confirming', done: 'done', failed: 'FAILED', stopped: 'stopped', dry: 'dry run OK', skipped: 'skipped' })[s] || s || '';
   const rs = id => st.run?.sw?.[id];
   pg.innerHTML = `<div style="display:none"></div>
-    <div style="border:1px solid var(--amber);border-radius:10px;padding:10px 14px;margin:6px 0 14px;max-width:1100px">
-      <b style="color:var(--amber)">This page changes switches.</b> Nothing is sent until you have read the commands and approved them. Each switch is done on its own, edge switches first, and the run stops at the first problem:
-      read the switch again and compare with the plan → save → arm an automatic rollback → apply → log in again → compare before / after → cancel the rollback and save.
-      Only these commands are possible: create a VLAN, name it, and add it to ports that already are trunks.</div>
+    <p class="muted" style="margin:0 0 12px;max-width:1100px">Creates the VLANs on every switch and adds them to ports that already are trunks (existing VLANs stay). Switches are done one by one, edge switches first; the run stops at the first problem.</p>
     ${!APP ? '<p class="muted">Pushing needs the desktop program.</p>' : ''}
     <div class="grid2" style="max-width:1100px;align-items:start">
       <div class="card"><h3 style="margin-top:0">1 · New VLANs</h3>
@@ -297,7 +300,7 @@ function renderPushVlans(pg) {
     ${st.run ? `<h3 class="tch">Run log ${st.run.dry ? '(dry run)' : ''}</h3><pre class="cli" id="pLog" style="max-height:420px">${esc(st.run.log.join('\n'))}</pre>
       ${st.run.state !== 'running' && st.run.changed?.length ? `<button class="btn" id="pRecollect">Collect the changed switch(es) again</button>` : ''}` : ''}`;
 
-  const re = () => renderMain();
+  const re = () => keepScroll(renderMain);
   // VLAN fields: store on every keystroke, redraw after the focus has moved, then put the focus back (Tab / Shift+Tab / click)
   const reKeep = () => setTimeout(() => {
     const a = document.activeElement, inPg = a && pg.contains(a);

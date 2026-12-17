@@ -47,7 +47,7 @@ function renderSwitches(pg) {
     { k: 'c', h: 'Collected', v: s => s.data?.collected || s.importedAt || '', html: s => esc((s.data?.collected || s.importedAt || '').slice(0, 16).replace('T', ' ')) },
     { k: 'a', h: '', v: () => '', html: s => `<a href="#" data-goto="${s.id}" title="Show on topology">◎</a> &nbsp;<a href="#" data-del="${s.id}" title="Remove" style="color:var(--red)">✕</a>` },
   ];
-  pg.innerHTML = `<h2>Devices · ${esc(site().name)}</h2><p class="lead">Switches, routers, firewalls and access points in this site. Edit names, management IPs and type here – collecting, SSH and the SecureCRT export use this list. Open ▸ on a collected switch to see and change its interfaces; changes to a switch wait under ⇪ Push changes until you review and push them. Values read from a switch (vendor, model, serial, MAC) cannot be edited. “LLDP discovered” devices were seen as neighbours but not collected yet.</p>
+  pg.innerHTML = `<h2>Devices · ${esc(site().name)}</h2><p class="lead">Switches, routers, firewalls and access points in this site. Edit names, management IPs and type here – collecting, SSH and the SecureCRT export use this list. Open ▸ on a collected switch to see and change its interfaces; changes to a switch wait in the ⇪ Install wizard until you review and push them. Values read from a switch (vendor, model, serial, MAC) cannot be edited. “LLDP discovered” devices were seen as neighbours but not collected yet.</p>
     <div class="row" style="margin-bottom:10px"><input type="text" id="swFilter" placeholder="Filter…" value="${esc(ui.filter)}" style="width:220px">
     <button class="btn primary" onclick="addSwitchDialog()">＋ Add device</button><button class="btn" id="bulkAdd">Paste list…</button>${APP ? '<button class="btn" id="swReset" title="Zero the interface and spanning-tree topology-change counters for a fresh view (Cisco, ArubaOS-Switch, AOS-CX – statistics only)">⟲ Reset statistics…</button>' : ''}
     <span class="muted" style="margin-left:auto">${rows.length} device(s) · ${rows.filter(s => s.ip).length} with IP</span></div>
@@ -63,7 +63,7 @@ function renderSwitches(pg) {
   $('#bkEdit').onclick = () => bulkEditDialog(picked());
   if ($('#bkCollect')) $('#bkCollect').onclick = () => startCollect(picked().filter(s => s.ip));
   if ($('#bkLogin')) $('#bkLogin').onclick = () => bulkLoginDialog(picked());
-  if ($('#bkReset')) $('#bkReset').onclick = () => { const c = picked().filter(resetStatsOk); if (!c.length) { toast('Select one or more Cisco, ArubaOS-Switch or AOS-CX switches with a management IP.', { err: true }); return; } resetStatsDialog(null, c.map(s => s.id)); };
+  if ($('#bkReset')) $('#bkReset').onclick = () => { const c = picked().filter(resetStatsOk); if (!c.length) { toast('Select one or more Cisco, ArubaOS-Switch or AOS-CX switches with a management IP.', { err: true }); return; } resetStatsReview(c); };
   if ($('#swReset')) $('#swReset').onclick = () => resetStatsDialog(null);
   $('#bkDel').onclick = () => deleteDevices(picked().map(s => s.id));
   $('#bkClear').onclick = () => { ui.multi.clear(); renderSwitches(pg); };

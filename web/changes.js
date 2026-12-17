@@ -54,7 +54,7 @@ function pendBadge() {
   const b = $('#btnPush'); if (!b) return;
   b.hidden = !APP;
   const n = pendSite().length;
-  b.innerHTML = `⇪ Push changes${n ? ` <span class="badge warn">${n}</span>` : ''}`;
+  b.innerHTML = `⇪ Install wizard${n ? ` <span class="badge warn">${n}</span>` : ''}`;
   b.classList.toggle('on', ui.tab === 'push');
   b.title = n ? `${n} change(s) waiting to be pushed to the switches – review and push them here` : 'Review and push changes to switches: pending edits, VLANs, statistics reset';
   b.onclick = () => { ui.pushMode = pendSite().length ? 'pending' : (ui.pushMode || 'pending'); go('push'); };
@@ -116,7 +116,7 @@ function portEditable(S, b) {
 function askRecordOrPush(S, field, from, to, apply) {
   const what = field === 'hostname' ? 'hostname' : 'management IP';
   return modal({ title: `Change the ${what}`, width: 620, body: `<p style="margin-top:0"><b>${esc(S.hostname)}</b>: ${esc(what)} <span class="mono">${esc(from)}</span> → <span class="mono">${esc(to)}</span></p>
-    <p>Do you want to change it <b>on the switch</b> (it becomes a pending change you review and push on the Push changes page) or only <b>in NETCOLLECT</b> (the record was wrong, the switch already has it)?</p>
+    <p>Do you want to change it <b>on the switch</b> (it becomes a pending change you review and push in the Install wizard) or only <b>in NETCOLLECT</b> (the record was wrong, the switch already has it)?</p>
     ${field === 'ip' ? '<p class="muted">Changing the management IP on the switch moves your own connection to the new address. It must stay in the same subnet (the default gateway is not changed), and it needs the rollback timer: if the switch cannot be reached on the new address, it goes back by itself.</p>' : ''}`,
     buttons: [{ label: 'Cancel', onClick: () => apply('cancel') }, { label: 'Only in NETCOLLECT', onClick: () => apply('record') }, { label: 'On the switch (pending)', cls: 'primary', onClick: () => apply('push') }] });
 }
@@ -213,7 +213,8 @@ function chgPlan(S, items) {
   for (const sc of items.filter(x => x.type === 'script')) {
     const lines = (Array.isArray(sc.to) ? sc.to : []).map(l => String(l).replace(/\s+$/, '')).filter(l => l.trim());
     L.push(...lines);
-    W(sc.sev || 'warn', `${sc.label || 'Command block'}${sc.source ? ` (from ${sc.source})` : ''}: ${lines.length} line(s) sent as written – read them before you approve.`);
+    const timeOnly = lines.every(l => /^\s*(no\s+)?(ntp|sntp|clock|timesync|time(\s|$)|timezone)/i.test(l) || /^\s*(exit|end|config\s+system\s+ntp|edit|next|set\s+(ntpsync|server|ntpserver|type|syncinterval|timezone)\b)/i.test(l));
+    W(timeOnly ? 'info' : (sc.sev || 'warn'), `${sc.label || 'Command block'}${sc.source ? ` (from ${sc.source})` : ''}: ${lines.length} line(s) sent as written – read them before you approve.`);
   }
   // ---- management IP (always last: the connection moves to the new address)
   let ipAfter = '', block = [];
@@ -294,7 +295,7 @@ function renderPending(el, pg) {
       ${plans.length ? `<div class="row"><button class="btn sm danger" id="cgDropAll" ${running ? 'disabled' : ''}>Discard all pending changes</button></div>` : ''}
       ${st.run ? `<h4>Run log</h4><pre class="cli" id="cgLog" style="max-height:40vh;white-space:pre-wrap">${esc(st.run.log.join('\n'))}</pre>` : ''}
     </div>`;
-  const re = () => renderPush(pg);
+  const re = () => keepScroll(() => renderPush(pg));
   $$('[data-cgsel]', el).forEach(c => c.onchange = () => { st.sel[c.dataset.cgsel] = c.checked; re(); });
   $$('[data-cgdrop]', el).forEach(a => a.onclick = e => { e.preventDefault(); pendDrop([a.dataset.cgdrop]); re(); });
   $$('[data-cgcmd]', el).forEach(b => b.onclick = () => { (ui.cgOpen ||= {})[b.dataset.cgcmd] = !ui.cgOpen[b.dataset.cgcmd]; re(); });

@@ -266,7 +266,8 @@ function bindTopo() {
       if (sw.group) grpItems.push({ key: 'ungrp', label: `Ungroup “${groupName(sw)}”`, fn: () => ungroup(sw) });
       const tagItems = [...grpItems, { key: 'tag', label: many ? `Add tag to ${ui.multi.size} devices…` : 'Add tag…', fn: () => tagDialog(sw) },
         ...(sw.tags || []).map(t => ({ key: 'rt' + t.t, label: `Remove tag “${t.t}”`, fn: () => removeTag(sw, t.t) }))];
-      showCtx(e.clientX, e.clientY, [...tagItems, ...(many ? [{ key: 'bedit', label: 'Edit selected…', fn: () => bulkEditDialog(multiList()) }, { key: 'bdel', label: `Remove ${ui.multi.size} devices…`, cls: 'danger', fn: () => deleteDevices(multiList().map(x => x.id)) }] : deviceActions(sw))], many ? `${ui.multi.size} devices` : sw.hostname);
+      const rsMany = many ? multiList().filter(resetStatsOk) : [];
+      showCtx(e.clientX, e.clientY, [...tagItems, ...(many ? [{ key: 'bedit', label: 'Edit selected…', fn: () => bulkEditDialog(multiList()) }, ...(rsMany.length ? [{ key: 'brs', label: `Reset statistics on ${rsMany.length} switch${rsMany.length > 1 ? 'es' : ''}…`, fn: () => resetStatsReview(rsMany) }] : []), { key: 'bdel', label: `Remove ${ui.multi.size} devices…`, cls: 'danger', fn: () => deleteDevices(multiList().map(x => x.id)) }] : deviceActions(sw))], many ? `${ui.multi.size} devices` : sw.hostname);
     }
     else { const l = P.links.find(x => x.id === lk.dataset.link); ui.sel = { type: 'link', id: l.id }; drawTopo(); renderPanel();
       showCtx(e.clientX, e.clientY, [{ key: 'edit', label: 'Edit ports / label', fn: () => linkDialog(l.a.sw, l.b.sw, l) }, { key: 'str', label: 'Straighten', fn: () => { l.bend = null; save(); drawTopo(); } },
@@ -606,7 +607,7 @@ function deviceActions(sw) {
   const acts = [];
   if (sw.ip) acts.push({ key: 'ssh', label: 'SSH', cls: 'primary', title: 'Open an SSH session (also: double-click)', fn: () => openSsh(sw) });
   if (APP && sw.ip && (!sw.kind || sw.kind === 'switch')) acts.push({ key: 'collect', label: 'Collect now', title: 'Read this switch again (read-only)', fn: () => { const keep = P.activeSiteId; P.activeSiteId = sw.siteId; startCollect([sw]); P.activeSiteId = keep; } });
-  if (resetStatsOk(sw)) acts.push({ key: 'resetstats', label: 'Reset statistics…', title: 'Zero the interface and spanning-tree topology-change counters for a fresh view (statistics only – no config change)', fn: () => resetStatsDialog(sw) });
+  if (resetStatsOk(sw)) acts.push({ key: 'resetstats', label: 'Reset statistics…', title: 'Zero the interface and spanning-tree topology-change counters for a fresh view (statistics only – no config change)', fn: () => resetStatsReview([sw]) });
   if (sw.data?.cfgId) {
     acts.push({ key: 'cfgview', label: 'Show running-config', title: 'The configuration collected from the switch (kept encrypted on this PC)', fn: () => showConfig(sw) });
     acts.push({ key: 'cfgdl', label: 'Download running-config', fn: () => downloadConfig(sw) });
