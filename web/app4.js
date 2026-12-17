@@ -862,12 +862,12 @@ function bindVaultCard(pg, again) {
       const a = $('#vP1', bg).value, b = $('#vP2', bg).value;
       if (a.length < 12) { $('#vErr', bg).textContent = 'Use at least 12 characters.'; return false; }
       if (a !== b) { $('#vErr', bg).textContent = 'The two entries differ.'; return false; }
-      api('/api/vault', { action: 'setpass', passphrase: a }).then(r => { JOB.vault = r; toast('Vault passphrase set – the key is no longer protected by Windows DPAPI'); again(); }).catch(e => toast(e.message, { kind: 'err' }));
+      api('/api/vault', { action: 'setpass', passphrase: a }).then(r => { JOB.vault = r; toast('Vault passphrase set – the key is no longer protected by Windows DPAPI'); again(); }).catch(e => toast(esc(e.message), { kind: 'err' }));
     } }] });
   $('#vSet', pg)?.addEventListener('click', set);
   $('#vChange', pg)?.addEventListener('click', set);
   $('#vRemove', pg)?.addEventListener('click', async () => { if (!await confirmBox('Remove passphrase', 'Protect the vault key with your Windows login (DPAPI) again? NETCOLLECT then opens without a passphrase.', 'Remove passphrase')) return;
-    try { JOB.vault = await api('/api/vault', { action: 'setpass', passphrase: '' }); again(); } catch (e) { toast(e.message, { kind: 'err' }); } });
+    try { JOB.vault = await api('/api/vault', { action: 'setpass', passphrase: '' }); again(); } catch (e) { toast(esc(e.message), { kind: 'err' }); } });
   $('#vLock', pg)?.addEventListener('click', async () => { JOB.vault = await api('/api/vault', { action: 'lock' }); again(); });
   $('#vUnlock', pg)?.addEventListener('click', () => vaultUnlockDialog().then(again));
 }
