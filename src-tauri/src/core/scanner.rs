@@ -226,7 +226,8 @@ fn finish(job: &Job) {
         sb.push_str(&row.iter().map(|v| util::csv(v)).collect::<Vec<_>>().join(","));
         sb.push_str("\r\n");
     }
-    if let Err(e) = util::write_bom(&file, &sb) { log::error(&format!("scan file: {e}")); }
+    // sealed like the rest of the data folder (it lists the customer's devices); Export on the page gives a plain CSV
+    if let Err(e) = crate::vault::write_text(&file, &sb) { log::error(&format!("scan file: {e}")); }
     job.d.lock().unwrap().result_file = file.display().to_string();
     let sw = items.iter().filter(|i| !util::s(i, "vendor").is_empty()).count();
     job.add_log(&format!("Done. {sw} look like switches. Saved {}", file.file_name().unwrap().to_string_lossy()));

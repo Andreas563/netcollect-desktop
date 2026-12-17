@@ -24,11 +24,8 @@ impl Response {
     pub fn text(status: u16, t: &str) -> Self { Response { status, ctype: "text/plain; charset=utf-8", body: t.as_bytes().to_vec() } }
 }
 
-static SAVE_LOCK: Mutex<()> = Mutex::new(());
 static LOGIN_KEY: Lazy<Regex> = Lazy::new(|| Regex::new(r"^site-[A-Za-z0-9\-]+$").unwrap());
 static CFG_ID: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[A-Za-z0-9\-]{8,64}$").unwrap());
-
-fn project_file() -> PathBuf { app().data_dir.join("project.json") }
 
 /// the page with `window.__APP__` filled in (replaces the /*APPCONFIG*/ placeholder)
 pub fn inject_config(html: &str) -> String {
@@ -92,6 +89,20 @@ fn route(method: &str, path: &str, q: &HashMap<String, String>, body: &[u8]) -> 
             }
             ok(json!({ "text": if file.is_file() { Value::String(vault::read_text(&file)?) } else { Value::Null } }))
         }
+        // configuration history (revisions of the running-config per device) - see revisions.rs
+        "/api/cfgrev" => {
+            let dev = util::s(&b, "dev");
+            match util::s(&b, "action").as_str() {
+                "add" => ok(crate::revisions::add(&b)?),
+                "list" => ok(crate::revisions::list(&dev)?),
+                "get" => ok(crate::revisions::get(&dev, util::i(&b, "n", 0))?),
+                "remove" => { crate::revisions::remove(&dev)?; ok(json!({ "ok": true })) }
+                _ => ok(crate::revisions::overview()?),
+            }
+        }
+        // the sealed files of the data folder, opened for the viewer on the page (logs, change audit logs, scans)
+        "/api/files" => ok(list_files(&util::s(&b, "what"))?),
+        "/api/files/read" => ok(read_file(&util::s(&b, "what"), &util::s(&b, "path"))?),
         "/api/vault" => {
             match util::s(&b, "action").as_str() {
                 "unlock" => {
@@ -117,11 +128,14 @@ fn route(method: &str, path: &str, q: &HashMap<String, String>, body: &[u8]) -> 
         }
         "/api/state" => {
             if method == "GET" {
-                let t = std::fs::read(project_file()).unwrap_or_else(|_| b"null".to_vec());
-                Ok(Response { status: 200, ctype: "application/json; charset=utf-8", body: t })
+                match crate::store::load()? {
+                    crate::store::Loaded::Json(t) => Ok(Response { status: 200, ctype: "application/json; charset=utf-8", body: t }),
+                    // 423 Locked: the page asks for the vault passphrase, then loads again
+                    crate::store::Loaded::Locked => Ok(Response::json(&json!({ "locked": true }), 423)),
+                }
             } else {
-                save_state(&body_s)?;
-                ok(json!({ "ok": true, "file": project_file().display().to_string() }))
+                crate::store::save(&body_s)?;
+                ok(json!({ "ok": true, "file": crate::store::project_file().display().to_string() }))
             }
         }
         "/api/scan" => scan(&b),
@@ -228,22 +242,40 @@ fn save_file(b: &Obj) -> Result<Response, String> {
     }
 }
 
-fn save_state(body: &str) -> Result<(), String> {
-    if !body.trim_start().starts_with('{') { return Err("not a project".into()); }
-    if body.len() > 512 * 1024 * 1024 { return Err(format!("project too large to save ({} MB)", body.len() / 1024 / 1024)); }
-    let _g = SAVE_LOCK.lock().unwrap();
-    let pf = project_file();
-    util::write_atomic(&pf, body.as_bytes()).map_err(|e| e.to_string())?;
-    let bdir = app().data_dir.join("backups");
-    let _ = std::fs::create_dir_all(&bdir);
-    let bk = bdir.join(format!("project-{}.json", chrono::Local::now().format("%Y%m%d-%H")));
-    if !bk.exists() { let _ = std::fs::copy(&pf, &bk); }
-    let mut olds: Vec<PathBuf> = std::fs::read_dir(&bdir).map(|r| r.flatten().map(|e| e.path())
-        .filter(|p| { let n = p.file_name().unwrap().to_string_lossy(); n.starts_with("project-") && n.ends_with(".json") }).collect()).unwrap_or_default();
-    olds.sort();
-    olds.reverse();
-    for o in olds.into_iter().skip(96) { let _ = std::fs::remove_file(o); }
-    Ok(())
+fn files_root(what: &str) -> Result<PathBuf, String> {
+    let d = &app().data_dir;
+    Ok(match what { "logs" => d.join("logs"), "changes" => d.join("changes"), "scans" => d.join("scans"), _ => return Err("unknown folder".into()) })
+}
+fn list_files(what: &str) -> Result<Value, String> {
+    let root = files_root(what)?;
+    let mut out: Vec<(String, Value)> = vec![];
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() { stack.push(p); continue; }
+            let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("");
+            if !["log", "json", "csv", "txt"].contains(&ext) { continue; }
+            let rel = p.strip_prefix(&root).unwrap().to_string_lossy().replace('/', "\\");
+            let md = e.metadata().ok();
+            let time = md.as_ref().and_then(|m| m.modified().ok()).map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%dT%H:%M:%S").to_string()).unwrap_or_default();
+            out.push((time.clone(), json!({ "path": rel, "time": time, "size": md.map(|m| m.len()).unwrap_or(0) })));
+        }
+    }
+    out.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(Value::Array(out.into_iter().take(400).map(|x| x.1).collect()))
+}
+fn read_file(what: &str, rel: &str) -> Result<Value, String> {
+    let root = files_root(what)?;
+    let f = rel_path(rel).map(|r| root.join(r)).filter(|p| p.is_file()).ok_or("file not found")?;
+    let ext = f.extension().and_then(|x| x.to_str()).unwrap_or("");
+    let text = if ext == "log" { vault::read_lines(&f)? } else { vault::read_text(&f)? };
+    const MAX: usize = 4 * 1024 * 1024;
+    let cut = text.len() > MAX;
+    // the end of a long log is the interesting part
+    let text = if cut { let mut i = text.len() - MAX; while !text.is_char_boundary(i) { i += 1; } text[i..].to_string() } else { text };
+    Ok(json!({ "text": text, "cut": cut }))
 }
 
 fn runs() -> Value {

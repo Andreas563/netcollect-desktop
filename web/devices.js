@@ -304,7 +304,7 @@ async function cleanupFiles(siteId, devices, wholeSite, siteName, keepSites) {
   const st = P.sites.find(s => s.id === siteId);
   const keepIps = [...new Set(P.switches.map(s => s.ip).filter(Boolean))];   // IPs still used by other devices
   try {
-    const r = await api('/api/cleanup', { siteId, siteName: siteName || st?.name || '', deleteSite: !!wholeSite, keepIps, keepSites: keepSites || P.sites.filter(x => x.id !== siteId).map(x => x.name), devices: devices.map(s => ({ ip: s.ip || '', hostname: s.hostname || '' })) });
+    const r = await api('/api/cleanup', { siteId, siteName: siteName || st?.name || '', deleteSite: !!wholeSite, keepIps, keepSites: keepSites || P.sites.filter(x => x.id !== siteId).map(x => x.name), devices: devices.map(s => ({ ip: s.ip || '', hostname: s.hostname || '' })), revIds: devices.map(revKey).filter(Boolean) });
     const parts = [r.files && `${r.files} file(s)`, r.folders && `${r.folders} folder(s)`, r.lines && `${r.lines} line(s) in scans/logs`, r.logins && `${r.logins} saved login(s)`].filter(Boolean);
     if (parts.length) toast('Cleaned up in the data folder: ' + parts.join(', ') + '.');
   } catch (e) { toast('Clean-up of the data folder failed: ' + esc(e.message), { err: true }); }

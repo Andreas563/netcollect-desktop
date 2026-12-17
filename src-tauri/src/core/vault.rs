@@ -160,7 +160,7 @@ pub fn open_string(x: &str) -> Result<String, String> {
 
 /// sealed text file (collect output, running-config); plain files from older versions are still read
 pub fn write_text(file: &Path, text: &str) -> Result<(), String> {
-    std::fs::write(file, seal_bytes(text.as_bytes())?).map_err(|e| e.to_string())
+    write_sealed(file, text.as_bytes())
 }
 pub fn read_text(file: &Path) -> Result<String, String> {
     let b = std::fs::read(file).map_err(|e| e.to_string())?;
@@ -171,29 +171,133 @@ pub fn read_text(file: &Path) -> Result<String, String> {
     }
 }
 
-/// seals the plain files that older versions left (collect output, saved configs)
+/// seals and writes a file atomically (temp file + rename), so a crash never leaves half a file
+pub fn write_sealed(file: &Path, plain: &[u8]) -> Result<(), String> {
+    let b = seal_bytes(plain)?;
+    util::write_atomic(file, &b).map_err(|e| format!("{}: {e}", file.display()))
+}
+/// a file that may be sealed: its plain bytes. A sealed file while the vault is locked is an error,
+/// never "empty", so nothing is overwritten with an empty copy by mistake.
+pub fn read_plain(file: &Path) -> Result<Option<Vec<u8>>, String> {
+    let b = match std::fs::read(file) { Ok(b) => b, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(e.to_string()) };
+    if is_sealed(&b) { return open_bytes(&b).map(Some); }
+    Ok(Some(if b.starts_with(&[0xEF, 0xBB, 0xBF]) { b[3..].to_vec() } else { b }))
+}
+/// JSON object file that may be sealed (missing file = empty object)
+pub fn read_json(file: &Path) -> Result<Obj, String> {
+    match read_plain(file)? {
+        None => Ok(Obj::new()),
+        Some(b) => match serde_json::from_slice::<Value>(&b) {
+            Ok(Value::Object(o)) => Ok(o),
+            Ok(_) => Ok(Obj::new()),
+            Err(e) => { log::error(&format!("{}: {e}", file.display())); Ok(Obj::new()) }
+        },
+    }
+}
+pub fn write_json(file: &Path, d: &Obj) -> Result<(), String> {
+    write_sealed(file, serde_json::to_string(d).unwrap().as_bytes())
+}
+
+/// Append-only text files (program log, change audit log): every line is sealed on its own as `nc2:<base64>`,
+/// so lines can be added without rewriting the file. Without the key (passphrase not entered yet, or while the
+/// vault itself is being opened) the line is written plain; those lines never carry passwords.
+pub const LINE_PREFIX: &str = "nc2:";
+pub fn seal_line(line: &str) -> Option<String> {
+    let g = KEY.try_lock().ok()?;
+    let k = g.as_ref()?;
+    Some(format!("{LINE_PREFIX}{}", B64.encode(seal(k, line.as_bytes()))))
+}
+pub fn append_line(file: &Path, line: &str) {
+    use std::io::Write;
+    let rec = seal_line(line).unwrap_or_else(|| line.replace('\n', "\n    "));
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+        let _ = write!(f, "{rec}\r\n");
+    }
+}
+/// one stored line back as text (sealed or plain); None = sealed and the vault is locked / the line is damaged
+pub fn open_line(rec: &str) -> Option<String> {
+    let rec = rec.trim_end_matches(['\r', '\n']);
+    match rec.strip_prefix(LINE_PREFIX) {
+        Some(b) => B64.decode(b).ok().and_then(|x| open_bytes(&x).ok()).map(|x| String::from_utf8_lossy(&x).into_owned()),
+        None => Some(rec.to_string()),
+    }
+}
+/// a line-sealed file as plain text
+pub fn read_lines(file: &Path) -> Result<String, String> {
+    let b = std::fs::read(file).map_err(|e| e.to_string())?;
+    if is_sealed(&b) { return Ok(String::from_utf8_lossy(&open_bytes(&b)?).into_owned()); }
+    let t = String::from_utf8_lossy(&b);
+    let mut out = String::with_capacity(t.len());
+    for l in t.trim_start_matches('\u{feff}').lines() {
+        out.push_str(&open_line(l).unwrap_or_else(|| "[encrypted line - unlock the vault]".into()));
+        out.push('\n');
+    }
+    Ok(out)
+}
+/// writes lines back line-sealed (used when lines are removed by the clean-up)
+pub fn write_lines(file: &Path, lines: &[String]) -> Result<(), String> {
+    let k = k()?;
+    let mut body = String::new();
+    for l in lines { body.push_str(LINE_PREFIX); body.push_str(&B64.encode(seal(&k, l.as_bytes()))); body.push_str("\r\n"); }
+    util::write_atomic(file, body.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() { walk(&p, out); } else { out.push(p); }
+    }
+}
+
+/// Seals what older versions (and NETCOLLECT 3.x) left as plain files: collect output, saved configs, the project and
+/// its backups, scan results, collect summaries, the schedule, change plans and logs. Runs at start-up and after unlock.
 pub fn seal_old_files() -> usize {
     if !unlocked() { return 0; }
+    let d = &app().data_dir;
     let mut n = 0;
-    for sub in ["collected", "configs"] {
-        let mut stack = vec![app().data_dir.join(sub)];
-        while let Some(dir) = stack.pop() {
-            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_dir() { stack.push(p); continue; }
-                if p.extension().and_then(|x| x.to_str()) != Some("txt") { continue; }
-                let Ok(b) = std::fs::read(&p) else { continue };
-                if is_sealed(&b) { continue; }
-                let plain = if b.starts_with(&[0xEF, 0xBB, 0xBF]) { &b[3..] } else { &b[..] };
-                match seal_bytes(plain).and_then(|s| std::fs::write(&p, s).map_err(|e| e.to_string())) {
-                    Ok(()) => n += 1,
-                    Err(e) => log::error(&format!("seal {}: {e}", p.display())),
-                }
-            }
+    let mut whole = vec![];
+    for sub in ["collected", "configs", "scans", "backups", "changes"] { walk(&d.join(sub), &mut whole); }
+    for f in ["schedule.json", "schedule-results.json"] { whole.push(d.join(f)); }
+    for p in whole {
+        let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+        if !["txt", "csv", "json", "log"].contains(&ext.as_str()) { continue; }
+        // audit logs of changes are line-sealed (append-only)
+        let lines = ext == "log";
+        let Ok(b) = std::fs::read(&p) else { continue };
+        if is_sealed(&b) { continue; }
+        if lines {
+            let t = String::from_utf8_lossy(&b);
+            if t.lines().all(|l| l.is_empty() || l.starts_with(LINE_PREFIX)) { continue; }
+            let all: Vec<String> = t.trim_start_matches('\u{feff}').lines().map(|l| open_line(l).unwrap_or_default()).collect();
+            match write_lines(&p, &all) { Ok(()) => n += 1, Err(e) => log::error(&format!("seal {}: {e}", p.display())) }
+            continue;
+        }
+        let plain = if b.starts_with(&[0xEF, 0xBB, 0xBF]) { &b[3..] } else { &b[..] };
+        match write_sealed(&p, plain) {
+            Ok(()) => n += 1,
+            Err(e) => log::error(&format!("seal {}: {e}", p.display())),
         }
     }
-    if n > 0 { log::info(&format!("vault: sealed {n} older collect/config files")); }
+    n += crate::store::seal_project();
+    n += seal_old_logs();
+    if n > 0 { log::info(&format!("vault: sealed {n} older plain file(s)")); }
+    n
+}
+
+/// program logs: plain lines of earlier days are sealed line by line (today's file is left to the logger)
+fn seal_old_logs() -> usize {
+    let mut n = 0;
+    let today = format!("app-{}.log", chrono::Local::now().format("%Y%m%d"));
+    let Ok(rd) = std::fs::read_dir(app().data_dir.join("logs")) else { return 0 };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("log") || p.file_name().map(|f| f == today.as_str()).unwrap_or(true) { continue; }
+        let Ok(t) = std::fs::read_to_string(&p) else { continue };
+        if t.lines().all(|l| l.is_empty() || l.starts_with(LINE_PREFIX)) { continue; }
+        let all: Vec<String> = t.trim_start_matches('\u{feff}').lines().map(|l| open_line(l).unwrap_or_default()).collect();
+        if write_lines(&p, &all).is_ok() { n += 1; }
+    }
     n
 }
 
@@ -209,6 +313,31 @@ mod tests {
         bad[30] ^= 1;
         assert!(open(&k, &bad).is_err());
         assert!(open(&util::random_bytes(32), &b).is_err());
+    }
+    #[test]
+    fn lines_and_files() {
+        *KEY.lock().unwrap() = Some(util::random_bytes(32));
+        let dir = std::env::temp_dir().join(format!("nc-vault-{}", util::random_hex(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        // line-sealed log: nothing readable on disk, every line comes back
+        let f = dir.join("a.log");
+        append_line(&f, "10.0.0.1 collected");
+        append_line(&f, "second line");
+        let raw = std::fs::read_to_string(&f).unwrap();
+        assert!(!raw.contains("10.0.0.1") && raw.lines().all(|l| l.starts_with(LINE_PREFIX)));
+        assert_eq!(read_lines(&f).unwrap(), "10.0.0.1 collected\nsecond line\n");
+        // whole-file sealed JSON
+        let j = dir.join("x.json");
+        let mut o = Obj::new();
+        o.insert("site".into(), json!("Customer HQ"));
+        write_json(&j, &o).unwrap();
+        assert!(!String::from_utf8_lossy(&std::fs::read(&j).unwrap()).contains("Customer"));
+        assert_eq!(read_json(&j).unwrap(), o);
+        assert!(read_json(&dir.join("missing.json")).unwrap().is_empty());
+        // plain files of older versions are still read
+        std::fs::write(&j, b"{\"a\":1}").unwrap();
+        assert_eq!(read_json(&j).unwrap().get("a"), Some(&json!(1)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
