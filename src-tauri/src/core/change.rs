@@ -18,7 +18,6 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -82,9 +81,8 @@ pub fn cli_error(out: &str) -> Option<String> {
 
 fn audit(p: &Plan, host: &str, line: &str) {
     let f = p.dir.join(format!("{}.log", util::safe_name(host)));
-    if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(&f) {
-        let _ = writeln!(fh, "{}  {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), line.replace('\n', "\n                     "));
-    }
+    // sealed line by line (the commands and switch output contain configuration)
+    crate::vault::append_line(&f, &format!("{}  {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), line.replace('\n', "\n                     ")));
     p.job.add_log(&format!("{host} \u{203a} {}", line.lines().next().unwrap_or("")));
 }
 
@@ -153,7 +151,7 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
         "summary": util::s(b, "summary"), "tool": format!("NETCOLLECT Desktop {}", crate::VERSION),
         "switches": sws_in.iter().map(|s| json!({ "hostname": util::s(s, "hostname"), "ip": util::s(s, "ip"), "vendor": util::s(s, "vendor"), "commands": s.get("commands") })).collect::<Vec<_>>(),
     });
-    std::fs::write(dir.join("plan.json"), serde_json::to_string_pretty(&plan_json).unwrap()).map_err(|e| e.to_string())?;
+    crate::vault::write_sealed(&dir.join("plan.json"), serde_json::to_string_pretty(&plan_json).unwrap().as_bytes())?;
     let job = jobs::create("change", &util::s(b, "siteId"), &site);
     let plan = Plan { id: id.clone(), kind: kind.clone(), site, dir: dir.clone(), rollback_min, save_after: util::b(b, "saveAfter"), dry_run, login, sws, job };
     log::info(&format!("change {id} ({kind}) approved{}: {} switch(es), rollback {} min, audit log {}", if dry_run { " (dry run)" } else { "" }, plan.sws.len(), rollback_min, dir.display()));

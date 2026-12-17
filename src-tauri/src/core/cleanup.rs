@@ -100,7 +100,11 @@ pub fn run(b: &Obj) -> Value {
     if !ips.is_empty() { for f in files(&app().data_dir.join("logs"), "log") { nlines += strip(&f, &ips, false); } }
     // 5. saved logins of the devices
     for ip in &ips { if creds::has(ip) { creds::remove(ip); logins += 1; } }
-    // 6. schedule and scheduled-run results
+    // 6. configuration history of the deleted devices
+    let mut revs = 0;
+    for dev in util::l2(b, "revIds") { if crate::revisions::remove(&dev).is_ok() { revs += 1; } }
+    if revs > 0 { ndirs += revs; }
+    // 7. schedule and scheduled-run results
     if site && !site_id.is_empty() { let _ = scheduler::save(&crate::obj! { "siteId" => site_id, "remove" => true }); }
     scheduler::drop_pending(&site_id, site);
     log::info(&format!("cleanup: {} - {nfiles} file(s), {ndirs} folder(s), {nlines} line(s), {logins} login(s)",
@@ -108,12 +112,13 @@ pub fn run(b: &Obj) -> Value {
     json!({ "files": nfiles, "folders": ndirs, "lines": nlines, "logins": logins })
 }
 
-/// removes the lines that mention one of the IPs; a CSV that is left with only its header is deleted
+/// removes the lines that mention one of the IPs; a CSV that is left with only its header is deleted.
+/// Files may be sealed whole (scans, summaries), line by line (logs) or plain (older versions).
 fn strip(file: &Path, ips: &[String], csv: bool) -> usize {
     if !inside(file) { return 0; }
     let Ok(bytes) = std::fs::read(file) else { return 0 };
-    let sealed = !csv && vault::is_sealed(&bytes);
-    let text = if sealed { match vault::read_text(file) { Ok(t) => t, Err(_) => return 0 } } else { String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_string() };
+    let whole = vault::is_sealed(&bytes);
+    let text = if csv || whole { match vault::read_text(file) { Ok(t) => t, Err(_) => return 0 } } else { match vault::read_lines(file) { Ok(t) => t, Err(_) => return 0 } };
     let all: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
     let all: Vec<&str> = if all.last() == Some(&"") { all[..all.len() - 1].to_vec() } else { all };
     let mut keep = vec![];
@@ -124,10 +129,10 @@ fn strip(file: &Path, ips: &[String], csv: bool) -> usize {
     }
     if n == 0 { return 0; }
     if csv && keep.len() <= 1 { let _ = std::fs::remove_file(file); }
-    else if sealed { let _ = vault::write_text(file, &keep.join("\r\n")); }
+    else if csv || whole { let _ = vault::write_text(file, &keep.join("\r\n")); }
     else {
-        let body = keep.iter().map(|l| format!("{l}\r\n")).collect::<String>();
-        let _ = if csv { util::write_bom(file, &body) } else { std::fs::write(file, body) };
+        let keep: Vec<String> = keep.iter().map(|l| l.to_string()).collect();
+        if vault::write_lines(file, &keep).is_err() { return 0; }
     }
     n
 }

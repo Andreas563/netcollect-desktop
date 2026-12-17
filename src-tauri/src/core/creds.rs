@@ -1,6 +1,7 @@
 //! Saved logins in credentials.json, passwords sealed by the vault (same file format as NETCOLLECT 3.x).
 //! Key "" = shared default login of older sites, "site-..." = a site's default login, otherwise an IP address.
-//! Passwords are never sent back to the page.
+//! Passwords are never sent back to the page. Each password is sealed on its own (`nc2:`), and the whole file is
+//! sealed again, so not even the user names and IP addresses are readable on disk.
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -15,10 +16,9 @@ const ENTROPY: &[u8] = b"STP-Topology/credentials/v1";
 pub const ASKPASS_ENTROPY: &[u8] = b"STP-Topology/askpass/v1";
 
 fn file() -> PathBuf { app().local_dir.join("credentials.json") }
-fn load() -> Obj { util::read_json_obj(&file()) }
-fn save(d: &Obj) -> Result<(), String> {
-    util::write_atomic(&file(), serde_json::to_string(d).unwrap().as_bytes()).map_err(|e| e.to_string())
-}
+/// an error (never an empty list) when the file is sealed and the vault is locked, so it is never overwritten
+fn load() -> Result<Obj, String> { vault::read_json(&file()) }
+fn save(d: &Obj) -> Result<(), String> { vault::write_json(&file(), d) }
 fn k(key: &str) -> String { key.trim().to_lowercase() }
 fn find(d: &Obj, key: &str) -> Option<String> {
     let kk = k(key);
@@ -38,7 +38,7 @@ fn unprotect(b: &str) -> String {
 pub fn set(key: &str, user: &str, pw: &str, en: &str, keep_secrets: bool) -> Result<(), String> {
     {
         let _g = LK.lock().unwrap();
-        let mut d = load();
+        let mut d = load()?;
         let kk = k(key);
         if let Some(fk) = find(&d, key) {
             if fk != kk { let v = d.remove(&fk).unwrap(); d.insert(kk.clone(), v); }
@@ -54,11 +54,11 @@ pub fn set(key: &str, user: &str, pw: &str, en: &str, keep_secrets: bool) -> Res
     log::info(&format!("login saved for {} (user {user})", if key.is_empty() { "default" } else { key }));
     Ok(())
 }
-pub fn has(key: &str) -> bool { let _g = LK.lock().unwrap(); find(&load(), key).is_some() }
+pub fn has(key: &str) -> bool { let _g = LK.lock().unwrap(); load().map(|d| find(&d, key).is_some()).unwrap_or(false) }
 pub fn remove(key: &str) {
     {
         let _g = LK.lock().unwrap();
-        let mut d = load();
+        let Ok(mut d) = load() else { return };
         if let Some(fk) = find(&d, key) { d.remove(&fk); let _ = save(&d); }
     }
     log::info(&format!("login removed for {}", if key.is_empty() { "default" } else { key }));
@@ -66,18 +66,19 @@ pub fn remove(key: &str) {
 /// (user, password, enable password) when a login with a user or password is saved for the key
 pub fn get(key: &str) -> Option<(String, String, String)> {
     let _g = LK.lock().unwrap();
-    let d = load();
+    let d = load().ok()?;
     let fk = find(&d, key)?;
     let x = d.get(&fk)?.as_object()?;
     let (u, p, e) = (util::s(x, "user"), unprotect(&util::s(x, "pw")), unprotect(&util::s(x, "en")));
     if u.is_empty() && p.is_empty() { None } else { Some((u, p, e)) }
 }
 
-/// re-seals logins saved by older versions (DPAPI only) with the vault key
+/// re-seals logins saved by older versions (DPAPI only) with the vault key, and seals a plain credentials file
 pub fn upgrade() -> Result<usize, String> {
     if !vault::unlocked() { return Ok(0); }
     let _g = LK.lock().unwrap();
-    let mut d = load();
+    let plain_file = std::fs::read(file()).map(|b| !vault::is_sealed(&b)).unwrap_or(false);
+    let mut d = load()?;
     let mut n = 0;
     for (_, v) in d.iter_mut() {
         let Some(x) = v.as_object_mut() else { continue };
@@ -90,13 +91,14 @@ pub fn upgrade() -> Result<usize, String> {
             n += 1;
         }
     }
-    if n > 0 { save(&d)?; log::info(&format!("vault: re-sealed {n} saved passwords")); }
+    if n > 0 || plain_file { save(&d)?; }
+    if n > 0 { log::info(&format!("vault: re-sealed {n} saved passwords")); }
     Ok(n)
 }
 
 pub fn list() -> Value {
     let _g = LK.lock().unwrap();
-    let d = load();
+    let d = load().unwrap_or_default();
     Value::Array(d.iter().map(|(key, v)| {
         let x = v.as_object().cloned().unwrap_or_default();
         json!({ "key": key, "user": util::s(&x, "user"), "hasPassword": !util::s(&x, "pw").is_empty(), "hasEnable": !util::s(&x, "en").is_empty(), "updated": util::s(&x, "updated") })

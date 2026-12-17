@@ -65,7 +65,7 @@ pub fn open(ip: &str, client: &str, site_key: &str) -> Result<(String, String, S
     }
     let ssh = app().ssh_path.clone().ok_or("OpenSSH client not found")?;
     let mut args: Vec<String> = vec!["-F".into(), "none".into(), "-o".into(), "StrictHostKeyChecking=accept-new".into(), "-o".into(),
-        crate::collector::known_hosts_arg(&crate::collector::known_hosts_path()), "-o".into(),
+        crate::collector::known_hosts_arg(&crate::collector::known_hosts_path()), "-o".into(), "HashKnownHosts=yes".into(), "-o".into(),
         format!("NumberOfPasswordPrompts={}", if pw.is_empty() { 3 } else { 1 }), "-o".into(), "ConnectTimeout=5".into()];
     args.extend(crate::collector::legacy_args());
     if !user.is_empty() { args.push("-l".into()); args.push(user.clone()); }

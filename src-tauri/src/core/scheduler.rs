@@ -15,7 +15,10 @@ use crate::{app, jobs, log, sys, vault};
 static LK: Mutex<()> = Mutex::new(());
 fn file() -> PathBuf { app().data_dir.join("schedule.json") }
 fn pending_file() -> PathBuf { app().data_dir.join("schedule-results.json") }
-fn store(f: &PathBuf, d: &Obj) { if let Err(e) = util::write_atomic(f, serde_json::to_string(d).unwrap().as_bytes()) { log::error(&format!("schedule: {e}")); } }
+// both files are sealed by the vault (site names, IPs, results); while the vault is locked they cannot be read,
+// and nothing is written over them
+fn store(f: &PathBuf, d: &Obj) { if let Err(e) = vault::write_json(f, d) { log::error(&format!("schedule: {e}")); } }
+fn load(f: &PathBuf) -> Result<Obj, String> { vault::read_json(f) }
 const FMT: &str = "%Y-%m-%dT%H:%M:%S";
 
 pub fn start() {
@@ -28,12 +31,12 @@ pub fn start() {
     }).unwrap();
 }
 
-pub fn list() -> Value { let _g = LK.lock().unwrap(); Value::Array(util::read_json_obj(&file()).values().cloned().collect()) }
+pub fn list() -> Value { let _g = LK.lock().unwrap(); Value::Array(load(&file()).unwrap_or_default().values().cloned().collect()) }
 
 /// drops scheduled-run results of a deleted site, and results whose collected folder no longer exists
 pub fn drop_pending(site_id: &str, site: bool) {
     let _g = LK.lock().unwrap();
-    let mut d = util::read_json_obj(&pending_file());
+    let Ok(mut d) = load(&pending_file()) else { return };
     let before = d.len();
     d.retain(|_, v| {
         let Some(o) = v.as_object() else { return true };
@@ -49,7 +52,7 @@ pub fn save(b: &Obj) -> Result<(), String> {
     let site_id = util::s(b, "siteId");
     if site_id.is_empty() { return Err("siteId missing".into()); }
     let _g = LK.lock().unwrap();
-    let mut d = util::read_json_obj(&file());
+    let mut d = load(&file())?;
     if util::b(b, "remove") { d.remove(&site_id); store(&file(), &d); return Ok(()); }
     let mut o = d.get(&site_id).and_then(|v| v.as_object().cloned()).unwrap_or_default();
     o.insert("siteId".into(), json!(site_id));
@@ -92,7 +95,8 @@ fn tick() {
     let due: Vec<Obj> = {
         let _g = LK.lock().unwrap();
         let now = Local::now().naive_local();
-        util::read_json_obj(&file()).values().filter_map(|v| v.as_object().cloned())
+        let Ok(d) = load(&file()) else { return }; // locked: scheduled collects wait for the passphrase
+        d.values().filter_map(|v| v.as_object().cloned())
             .filter(|o| util::b(o, "enabled") && NaiveDateTime::parse_from_str(&util::s(o, "next"), FMT).map(|n| n <= now).unwrap_or(false)).collect()
     };
     for o in due {
@@ -111,17 +115,17 @@ pub fn run_now(site_id: String) -> Result<(), String> {
 fn run_site(site_id: &str, scheduled: bool) {
     let o = {
         let _g = LK.lock().unwrap();
-        let mut d = util::read_json_obj(&file());
+        let mut d = load(&file()).unwrap_or_default();
         let mut o = d.get(site_id).and_then(|v| v.as_object().cloned())
             .unwrap_or_else(|| crate::obj! { "siteId" => site_id, "siteName" => site_id, "legacy" => true, "parallel" => 6 });
-        if scheduled {
+        if scheduled && vault::unlocked() {
             o.insert("next".into(), json!(next_run(&o, Local::now().naive_local()).format(FMT).to_string()));
             d.insert(site_id.into(), Value::Object(o.clone()));
             store(&file(), &d);
         }
         o
     };
-    let proj = util::read_json_obj(&app().data_dir.join("project.json"));
+    let proj = crate::store::load_obj();
     let mut site_name = util::s(&o, "siteName");
     let (mut stel, mut skey) = (false, String::new());
     for site in util::l(&proj, "sites") {
@@ -157,14 +161,14 @@ fn finish_site(site_id: &str, site_name: &str, job: &Arc<jobs::Job>) {
     let _g = LK.lock().unwrap();
     let items = job.items_copy();
     let ok = items.iter().filter(|i| util::s(i, "status") == "done").count();
-    let mut d = util::read_json_obj(&file());
+    let Ok(mut d) = load(&file()) else { return };
     if let Some(Value::Object(so)) = d.get_mut(site_id) {
         so.insert("lastRun".into(), json!(util::now_s()));
         so.insert("lastResult".into(), json!(format!("{ok} ok / {} switches", items.len())));
         store(&file(), &d);
     }
     // results wait here until the window imports them (also after a restart)
-    let mut pend = util::read_json_obj(&pending_file());
+    let mut pend = load(&pending_file()).unwrap_or_default();
     let root = app().data_dir.join("collected");
     let rf = job.d.lock().unwrap().result_file.clone();
     let rel = std::path::Path::new(&rf).strip_prefix(&root).map(|p| p.to_string_lossy().replace('/', "\\")).unwrap_or(rf);
@@ -173,10 +177,10 @@ fn finish_site(site_id: &str, site_name: &str, job: &Arc<jobs::Job>) {
     store(&pending_file(), &pend);
 }
 
-pub fn pending() -> Value { let _g = LK.lock().unwrap(); Value::Array(util::read_json_obj(&pending_file()).values().cloned().collect()) }
+pub fn pending() -> Value { let _g = LK.lock().unwrap(); Value::Array(load(&pending_file()).unwrap_or_default().values().cloned().collect()) }
 pub fn ack(id: &str) {
     let _g = LK.lock().unwrap();
-    let mut p = util::read_json_obj(&pending_file());
+    let Ok(mut p) = load(&pending_file()) else { return };
     if p.remove(id).is_some() { store(&pending_file(), &p); }
 }
 
