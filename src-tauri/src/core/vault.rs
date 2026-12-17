@@ -321,9 +321,14 @@ fn seal_old_logs() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Tests that set the process-wide vault key (KEY, or crate::init) take this lock, so they never swap
+    /// the key under each other when the test runner runs them in parallel.
+    static GLOBAL_KEY: Mutex<()> = Mutex::new(());
+    fn global_key() -> std::sync::MutexGuard<'static, ()> { GLOBAL_KEY.lock().unwrap_or_else(|e| e.into_inner()) }
     #[test]
     fn passphrase_leaves_no_dpapi_copy() {
         let dir = std::env::temp_dir().join(format!("nc-vault-test-{}", util::random_hex(6)));
+        let _g = global_key();
         let local = crate::init(dir.join("data"), dir.join("local")).local_dir.clone();
         assert!(unlocked());
         set_passphrase("correct horse battery staple").unwrap();
@@ -345,6 +350,7 @@ mod tests {
     }
     #[test]
     fn lines_and_files() {
+        let _g = global_key();
         *KEY.lock().unwrap() = Some(util::random_bytes(32));
         let dir = std::env::temp_dir().join(format!("nc-vault-{}", util::random_hex(4)));
         std::fs::create_dir_all(&dir).unwrap();
