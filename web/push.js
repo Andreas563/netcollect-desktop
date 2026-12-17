@@ -4,17 +4,19 @@
    Commands are limited to: create VLAN, name it, add it to ports that already are trunks (never replace a list,
    never turn an access port into a trunk). Port-channels / LAGs are changed on the channel, never on a member. */
 
-const PUSH_VENDORS = ['cisco', 'arubacx', 'aruba'];
+const PUSH_VENDORS = ['cisco', 'arubacx', 'aruba', 'fortinet'];
 const PUSH_PRE = {
   cisco: ['show running-config', 'show startup-config', 'show vlan brief', 'show vtp status', 'show lldp neighbors detail', 'show cdp neighbors detail', 'show spanning-tree'],
   arubacx: ['show running-config', 'show startup-config', 'show vlan', 'show lldp neighbor-info', 'show spanning-tree'],
   aruba: ['show running-config', 'show config', 'show vlans', 'show lldp info remote-device', 'show spanning-tree'],
+  fortinet: ['get system status', 'get system global', 'show', 'get switch interface', 'get switch vlan', 'get switch lldp neighbors-detail', 'diagnose stp instance list'],
 };
 const PUSH_STEPS = {   // what the program sends besides the approved commands (shown in the review and under "Commands")
   ios: { save: 'write memory', arm: m => [`reload in ${m}`, "!   (answers [confirm]; checked with 'show reload')"], ok: ['reload cancel', "!   (checked with 'show reload' – the reload must be gone)"], revert: m => `the reload is NOT cancelled – the switch reloads after ${m} min with the config saved before the change` },
   nxos: { save: 'copy running-config startup-config', arm: () => ['checkpoint netcollect-<id>', '!   (NX-OS has no timed rollback)'], ok: ['!   (nothing to cancel on NX-OS)'], revert: () => 'rollback running-config checkpoint netcollect-<id> while still connected; a lost connection needs manual action (console / out-of-band)' },
   arubacx: { save: 'write memory', arm: m => [`checkpoint auto ${m}`], ok: ['checkpoint auto confirm'], revert: m => `the checkpoint is NOT confirmed – the switch restores it after ${m} min` },
   aruba: { save: 'write memory', arm: m => [`reload after ${m}`, '!   (answers y)'], ok: ['no reload'], revert: m => `the reload is NOT cancelled – the switch reloads after ${m} min with the config saved before the change` },
+  fortinet: { save: 'execute cfg save', arm: m => ['config system global', `set cfg-revert-timeout ${m * 60}`, 'set cfg-save revert', 'end', "!   (the old cfg-save mode is read first with 'get system global' and put back afterwards)"], ok: ['execute cfg save', 'config system global', 'set cfg-save <the mode it had before>', 'end', 'execute cfg save'], revert: m => `nothing is saved – with cfg-save revert the switch goes back to the saved configuration after ${m} min (FortiSwitchOS may restart for it)` },
 };
 /** every line the program sends to one switch, in order. Lines starting with '!' explain; they are not sent. */
 function pushScript(p, rb, saveAfter) {
@@ -27,7 +29,7 @@ function pushScript(p, rb, saveAfter) {
   L.push('! 5 · Validate: log in again, check the new VLAN, that every port kept its old VLANs, LLDP neighbours + STP root');
   L.push(rb ? '! 6 · Only if every check passes – cancel the automatic rollback' + (saveAfter ? ' and save' : '') : '! 6 · Only if every check passes' + (saveAfter ? ' – save' : ''));
   if (rb) L.push(...x.ok);
-  if (saveAfter) L.push(x.save); else if (!rb) L.push('!   (nothing – saving after success is off)');
+  if (saveAfter && !(p.os === 'fortinet' && rb)) L.push(x.save); else if (!rb) L.push('!   (nothing – saving after success is off)');
   L.push(rb ? `! If a check fails or the connection is lost: ${x.revert(rb)}` : '! If a check fails: the run stops; nothing is undone automatically');
   return L;
 }
@@ -35,7 +37,7 @@ const pushScriptHtml = L => L.map(l => l.startsWith('!') ? `<span style="color:v
 const pushOs = S => S.vendor === 'cisco' ? (/nx-?os|nexus|^n\dk|^n[3579]\d{3}/i.test([S.data?.version, S.model, S.data?.model].join(' ')) ? 'nxos' : 'ios') : S.vendor;
 function vlanSpecHas(spec, v) {
   if (!spec) return false;
-  return String(spec).split(',').some(p => { const m = p.trim().match(/^(\d+)(?:-(\d+))?$/); return m && v >= +m[1] && v <= +(m[2] || m[1]); });
+  return String(spec).split(/[,\s]+/).some(p => { const m = p.trim().match(/^(\d+)(?:-(\d+))?$/); return m && v >= +m[1] && v <= +(m[2] || m[1]); });
 }
 const pbadge = (t, c = '') => `<span class="badge ${c}">${esc(t)}</span>`;
 const pushName = n => String(n || '').trim();
@@ -48,6 +50,7 @@ function pushSt() {
 /** the LAG interface a member port belongs to */
 function pushLag(vendor, os, d, lag) {
   const n = (String(lag).match(/(\d+)$/) || [])[1]; if (!n) return null;
+  if (vendor === 'fortinet') { const k = Parser.normPort(lag); return { key: k, name: d.ports[k]?.name || String(lag) }; }
   if (vendor === 'aruba') { const k = 'trk' + n; return { key: k, name: d.ports[k]?.name || 'Trk' + n }; }
   if (vendor === 'arubacx') { const k = Parser.normPort('lag ' + n); return { key: k, name: d.ports[k]?.name || 'lag ' + n }; }
   const k = Parser.normPort('Port-channel' + n); return { key: k, name: d.ports[k]?.name || (os === 'nxos' ? 'port-channel' + n : 'Port-channel' + n) };
@@ -136,7 +139,12 @@ function pushPlanFor(S, d, vlans, opts) {
     if (excl[S.id + '|' + ifKey]) { r.skipped.push({ ...item, reason: 'unticked by you' }); continue; }
     if (!c) { r.skipped.push({ ...item, reason: 'port not found in the configuration' }); continue; }
     if (c.shutdown) { r.skipped.push({ ...item, reason: 'port is shut down' }); continue; }
-    if (vendor === 'aruba') {
+    if (vendor === 'fortinet') {
+      // FortiSwitch: native-vlan (untagged) + allowed-vlans (tagged); a port without allowed VLANs is an access port
+      if (c.allowedAll) { r.skipped.push({ ...item, reason: 'port allows all VLANs – no tagging needed; it carries the VLAN once the VLAN exists on this switch (it is created below)' }); continue; }
+      if (!c.allowed) { r.skipped.push({ ...item, reason: `access port (native VLAN ${c.native || c.access || 1}) – not changed` }); continue; }
+      item.vlans = vlans.filter(v => !vlanSpecHas(c.allowed, v.id)).map(v => v.id);
+    } else if (vendor === 'aruba') {
       const tagged = (c.tagged || []).map(String);
       if (!tagged.length) { r.skipped.push({ ...item, reason: c.untagged?.length ? `access port (untagged VLAN ${c.untagged.join(',')}) – not changed` : 'not a member of any tagged VLAN – not changed' }); continue; }
       item.vlans = vlans.filter(v => !tagged.includes(String(v.id))).map(v => v.id);
@@ -153,7 +161,14 @@ function pushPlanFor(S, d, vlans, opts) {
   }
   if (!create.length && !r.ports.length && !r.block.length) r.block.push('nothing to do');
   // commands
-  if (vendor === 'aruba') {
+  if (vendor === 'fortinet') {
+    // FortiSwitchOS has no VLAN name: the description is used as one. "set allowed-vlans" replaces the list, so it is
+    // the full list (the VLANs the port carries now + the new ones); the pre-check stops the run if the port changed.
+    const mk = create.filter(cr => !cr.exists || cr.rename);
+    if (mk.length) { r.cmds.push('config switch vlan'); for (const cr of mk) { r.cmds.push(`edit ${cr.id}`); if (cr.name) r.cmds.push(`set description ${cr.name}`); r.cmds.push('next'); } r.cmds.push('end'); }
+    if (r.ports.length) { r.cmds.push('config switch interface'); for (const p of r.ports) r.cmds.push(`edit ${p.ifName}`, `set allowed-vlans ${p.after}`, 'next'); r.cmds.push('end'); }
+    if (!r.cmds.length && !r.block.length) r.block.push('nothing to do');
+  } else if (vendor === 'aruba') {
     r.cmds.push('configure');
     for (const v of vlans) {
       const cr = create.find(x => x.id === v.id), tag = r.ports.filter(p => p.vlans.includes(v.id)).map(p => p.ifName);
@@ -241,7 +256,7 @@ function renderPush(pg) {
 function renderStatsMode(el) {
   el.innerHTML = `<div class="card" style="max-width:1100px"><h3 style="margin-top:0">Clear statistics</h3>
     <p>Zeroes the interface and spanning-tree counters on the switches you pick, so you get a fresh view to find bad ports and rogue switches. Only counters are cleared: no configuration change, nothing is saved. Afterwards each switch is read again (read-only) to show the fresh counters.</p>
-    <p class="muted">Cisco IOS / NX-OS, ArubaOS-Switch and AOS-CX. You review the exact lines for every switch before anything runs.</p>
+    <p class="muted">Cisco IOS / NX-OS, ArubaOS-Switch, AOS-CX and standalone FortiSwitch. You review the exact lines for every switch before anything runs.</p>
     <button class="btn primary" id="stPick">Pick switches…</button></div>`;
   $('#stPick', el).onclick = () => resetStatsDialog(null);
 }

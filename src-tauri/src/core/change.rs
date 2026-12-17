@@ -51,6 +51,8 @@ struct Sw {
     allow_access: bool,     // config changes: the user allowed login / management access lines for this push
     set_clock: bool,        // config changes: set the clock to this PC's time once, in exec mode, after the change
     tail: usize,            // config changes with a new management IP: the last lines, sent together (they may end the session)
+    forti_mode: String,     // FortiSwitch: cfg-save mode before the rollback was armed (restored afterwards)
+    forti_timeout: String,  // FortiSwitch: cfg-revert-timeout before the rollback was armed
     verified: bool,
     done: bool,
 }
@@ -75,7 +77,7 @@ static SESS: Lazy<Mutex<HashMap<String, Arc<Mutex<Collector>>>>> = Lazy::new(|| 
 fn rx(p: &str) -> Regex { Regex::new(p).unwrap() }
 
 /// errors a switch prints for a configuration line
-static CLI_ERR: Lazy<Regex> = Lazy::new(|| rx(r"(?im)^\s*(%\s*\S.*|.*invalid input.*|.*incomplete command.*|.*ambiguous command.*|error\b.*|.*not allowed.*|.*\bfailed\b.*|.*unrecognized command.*|.*unknown command.*|.*cannot be .*|.*permission denied.*|.*command authorization failed.*|.*not supported.*)$"));
+static CLI_ERR: Lazy<Regex> = Lazy::new(|| rx(r"(?im)^\s*(%\s*\S.*|.*invalid input.*|.*incomplete command.*|.*ambiguous command.*|error\b.*|.*not allowed.*|.*\bfailed\b.*|.*unrecognized command.*|.*unknown command.*|.*cannot be .*|.*permission denied.*|.*command authorization failed.*|.*not supported.*|.*command parse error.*|.*command fail\b.*|.*return code -\d+.*|.*entry not found in datasource.*|.*node_check_object fail.*|.*value parse error.*)$"));
 
 pub fn cli_error(out: &str) -> Option<String> {
     CLI_ERR.find(out).map(|m| m.as_str().trim().to_string())
@@ -123,7 +125,7 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
             continue;
         }
         if kind == "config" {
-            if !["cisco", "arubacx", "aruba"].contains(&vendor.as_str()) { return Err(format!("{hostname}: pushing changes is not supported for '{vendor}'")); }
+            if !["cisco", "arubacx", "aruba", "fortinet"].contains(&vendor.as_str()) { return Err(format!("{hostname}: pushing changes is not supported for '{vendor}'")); }
             let commands: Vec<String> = s.get("commands").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|y| y.trim().to_string())).filter(|y| !y.is_empty()).collect()).unwrap_or_default();
             if commands.is_empty() && !util::b(s, "setClock") { return Err(format!("{hostname}: no commands")); }
             if commands.len() > 2000 { return Err(format!("{hostname}: too many commands")); }
@@ -134,6 +136,7 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
             if !hostname_after.is_empty() && !Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,62}$").unwrap().is_match(&hostname_after) { return Err(format!("{hostname}: invalid new hostname '{hostname_after}'")); }
             let ip_after = util::s(s, "ipAfter").trim().to_string();
             if !ip_after.is_empty() && !util::is_ipv4(&ip_after) { return Err(format!("{hostname}: invalid new IP '{ip_after}'")); }
+            if !ip_after.is_empty() && vendor == "fortinet" { return Err(format!("{hostname}: changing the management IP of a FortiSwitch is not offered from here")); }
             let set_clock = util::b(s, "setClock");
             if set_clock && !["cisco", "arubacx"].contains(&vendor.as_str()) { return Err(format!("{hostname}: setting the clock from here is offered for Cisco IOS and AOS-CX")); }
             let tail = util::i(s, "tail", 0).max(0) as usize;
@@ -142,7 +145,7 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
             sws.insert(id.clone(), Sw { id, ip, hostname, vendor, commands, hostname_after, ip_after, set_clock, allow_access, tail, ..Default::default() });
             continue;
         }
-        if !["cisco", "arubacx", "aruba"].contains(&vendor.as_str()) { return Err(format!("{hostname}: VLAN push is not supported for '{vendor}'")); }
+        if !["cisco", "arubacx", "aruba", "fortinet"].contains(&vendor.as_str()) { return Err(format!("{hostname}: VLAN push is not supported for '{vendor}'")); }
         let commands: Vec<String> = s.get("commands").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|y| y.trim().to_string())).collect()).unwrap_or_default();
         if commands.is_empty() { return Err(format!("{hostname}: no commands")); }
         if commands.len() > 400 { return Err(format!("{hostname}: too many commands")); }
@@ -179,7 +182,7 @@ fn run_cfg(c: &mut Collector, cmd: &str, answers: &[(&Regex, &str)], timeout_ms:
 fn run_cfg_alt(c: &mut Collector, cmd: &str, answers: &[(&Regex, &str)], timeout_ms: u128, alt: Option<&str>) -> Result<String, String> {
     let host = base_host(&c.prompt);
     let hosts = match alt { Some(a) if !a.is_empty() => format!("(?:{}|{})", regex::escape(&host), regex::escape(a)), _ => regex::escape(&host) };
-    let prx = rx(&format!(r"(?i)^{hosts}(\([^)]*\))?\s*[#>]$"));
+    let prx = rx(&format!(r"(?i)^{hosts}\s*(\([^)]*\))?\s*[#>]$"));
     let start = c.s().len();
     let nl = c.s().newline();
     c.s().write_raw(&format!("{cmd}{nl}"))?;
@@ -215,7 +218,7 @@ fn run_cfg_alt(c: &mut Collector, cmd: &str, answers: &[(&Regex, &str)], timeout
 fn paste_block(c: &mut Collector, lines: &[String], timeout_ms: u128, alt: Option<&str>) -> Result<(String, bool), String> {
     let host = base_host(&c.prompt);
     let hosts = match alt { Some(a) if !a.is_empty() => format!("(?:{}|{})", regex::escape(&host), regex::escape(a)), _ => regex::escape(&host) };
-    let prx = rx(&format!(r"(?i)^{hosts}(\([^)]*\))?\s*[#>]"));
+    let prx = rx(&format!(r"(?i)^{hosts}\s*(\([^)]*\))?\s*[#>]"));
     let start = c.s().len();
     let nl = c.s().newline();
     let text: String = lines.iter().map(|l| format!("{l}{nl}")).collect();
@@ -249,7 +252,31 @@ fn os_of(vendor: &str, show_version: &str) -> String {
     }
 }
 
-fn save_cmd(os: &str) -> &'static str { if os == "nxos" { "copy running-config startup-config" } else { "write memory" } }
+fn save_cmd(os: &str) -> &'static str { match os { "nxos" => "copy running-config startup-config", "fortinet" => "execute cfg save", _ => "write memory" } }
+
+/// FortiSwitch: "cfg-save" and "cfg-revert-timeout" from "get system global"
+fn forti_cfg_save(global: &str) -> (String, String) {
+    let g = |k: &str| rx(&format!(r"(?mi)^\s*{k}\s*:\s*(\S+)")).captures(global).map(|m| m[1].to_lowercase()).unwrap_or_default();
+    (g("cfg-save"), g("cfg-revert-timeout"))
+}
+/// FortiSwitch: set the cfg-save mode (and the revert timeout) - the only "config system global" lines the engine sends itself
+fn forti_set_mode(c: &mut Collector, mode: &str, timeout_s: Option<&str>) -> Result<String, String> {
+    let yn = rx(r"(?i)\(y/n\)\s*$|\[y/n\]\s*$");
+    let mut out = String::new();
+    let mut lines = vec!["config system global".to_string()];
+    if let Some(t) = timeout_s { lines.push(format!("set cfg-revert-timeout {t}")); }
+    lines.push(format!("set cfg-save {mode}"));
+    lines.push("end".into());
+    for l in &lines {
+        let o = run_cfg(c, l, &[(&yn, "y\r")], 30000)?;
+        out.push_str(&format!("{l}\n{}", if o.trim().is_empty() { String::new() } else { format!("{o}\n") }));
+        if let Some(e) = cli_error(&o) {
+            if c.prompt.contains('(') { let _ = run_cfg(c, "end", &[], 20000); }
+            return Err(format!("'{l}': {e}"));
+        }
+    }
+    Ok(out)
+}
 
 /// one step for one switch, in the enforced order
 pub fn step(b: &Obj) -> Result<Value, String> {
@@ -336,6 +363,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
             if let Some(e) = cli_error(&o) { return Err(format!("saving failed: {e}")); }
             if sw.os == "ios" && !o.contains("[OK]") { return Err(format!("saving was not confirmed by the switch ([OK] missing): {}", util::trunc(o.trim(), 160))); }
             if sw.os == "nxos" && !o.to_lowercase().contains("copy complete") { return Err(format!("saving was not confirmed by the switch: {}", util::trunc(o.trim(), 160))); }
+            if sw.os == "fortinet" && !rx(r"(?i)config saved|no config to be saved").is_match(&o) && !o.trim().is_empty() { return Err(format!("saving was not confirmed by the switch: {}", util::trunc(o.trim(), 160))); }
             sw.saved = true;
             json!({ "ok": true, "output": o })
         }
@@ -386,6 +414,32 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                     sw.checkpoint = name.clone();
                     note = format!("NX-OS has no timed rollback: checkpoint '{name}' was created - if the check fails, NETCOLLECT rolls back to it while connected");
                 }
+                "fortinet" => {
+                    // FortiSwitchOS has no timed reload; "cfg-save revert" keeps changes unsaved and, if they are not
+                    // saved within cfg-revert-timeout, the switch goes back to the saved configuration by itself
+                    let g = c.run_cmd("get system global", 30000).map_err(cerr)?;
+                    let (mode, tmo) = forti_cfg_save(&g);
+                    if mode.is_empty() { return Err("could not read cfg-save from 'get system global' - stopped before changing anything".into()); }
+                    sw.forti_mode = mode.clone();
+                    sw.forti_timeout = tmo.clone();
+                    let secs = (rollback_min * 60).to_string();
+                    match forti_set_mode(&mut c, "revert", Some(&secs)) {
+                        Ok(o) => aud(&format!("(cfg-save was {mode}, cfg-revert-timeout {tmo})\n{o}")),
+                        Err(e) => {
+                            aud(&format!("arming the revert failed: {e}"));
+                            let back = forti_set_mode(&mut c, &mode, if tmo.is_empty() { None } else { Some(&tmo) });
+                            aud(&format!("restore cfg-save {mode}: {}", match &back { Ok(o) => o.clone(), Err(e) => e.clone() }));
+                            return Err(format!("could not arm the automatic revert ({e}) - stopped before changing anything"));
+                        }
+                    }
+                    let chk = c.run_cmd("get system global", 30000).map_err(cerr)?;
+                    if forti_cfg_save(&chk).0 != "revert" {
+                        let back = forti_set_mode(&mut c, &mode, if tmo.is_empty() { None } else { Some(&tmo) });
+                        aud(&format!("cfg-save is not 'revert' after setting it - restored {mode}: {}", match &back { Ok(o) => o.clone(), Err(e) => e.clone() }));
+                        return Err("the switch did not switch to cfg-save revert - stopped before changing anything".into());
+                    }
+                    note = format!("cfg-save revert: unless confirmed, the switch goes back to the saved configuration at {until} (FortiSwitchOS may restart for it)");
+                }
                 x => return Err(format!("no rollback for '{x}'")),
             }
             sw.armed = sw.os != "nxos";
@@ -396,6 +450,17 @@ pub fn step(b: &Obj) -> Result<Value, String> {
             if !sw.armed || sw.applied { return Err("nothing to disarm".into()); }
             let s = session(&key)?;
             let mut c = s.lock().unwrap();
+            if sw.os == "fortinet" {
+                // nothing was changed: restore the old cfg-save mode (the saved configuration is the one from before)
+                let (mode, tmo) = (if sw.forti_mode.is_empty() { "automatic".to_string() } else { sw.forti_mode.clone() }, sw.forti_timeout.clone());
+                let o = forti_set_mode(&mut c, &mode, if tmo.is_empty() { None } else { Some(&tmo) });
+                aud(&format!("restore cfg-save {mode}   (nothing was changed - the revert is no longer needed)\n{}", match &o { Ok(x) => x.clone(), Err(e) => e.clone() }));
+                if let Err(e) = o { return Err(format!("could not switch cfg-save back ({e}) - run 'execute cfg save' on the switch before {}", sw.arm_until)); }
+                let s2 = run_cfg(&mut c, "execute cfg save", &[], 120000).unwrap_or_else(|e| e);
+                aud(&format!("execute cfg save\n{s2}"));
+                sw.armed = false;
+                return Ok({ plan.lock().unwrap().sws.insert(sw_id, sw); json!({ "ok": true }) });
+            }
             let cmd = match sw.os.as_str() { "ios" => "reload cancel", "aruba" => "no reload", "arubacx" => "checkpoint auto confirm", _ => return Err("nothing to disarm".into()) };
             let o = run_cfg(&mut c, cmd, &[], 60000)?;
             aud(&format!("{cmd}   (nothing was changed - the rollback is no longer needed)\n{o}"));
@@ -419,10 +484,14 @@ pub fn step(b: &Obj) -> Result<Value, String> {
             let mut dropped = false; // the connection went away on the management-IP line (expected)
             if kind == "config" {
                 // the engine enters configuration mode; every line of the change must run inside it
-                let enter = if sw.vendor == "aruba" { "configure" } else { "configure terminal" };
-                match run_cfg(&mut c, enter, &[], 30000) {
-                    Ok(o) => { aud(&format!("{} {enter}", exec_prompt.trim_end())); if let Some(e) = cli_error(&o) { failed = Some(format!("'{enter}': {e}")); } }
-                    Err(e) => failed = Some(e),
+                // (FortiSwitchOS has no configuration mode: its lines open "config ..." blocks and close them with "end")
+                let forti = sw.vendor == "fortinet";
+                if !forti {
+                    let enter = if sw.vendor == "aruba" { "configure" } else { "configure terminal" };
+                    match run_cfg(&mut c, enter, &[], 30000) {
+                        Ok(o) => { aud(&format!("{} {enter}", exec_prompt.trim_end())); if let Some(e) = cli_error(&o) { failed = Some(format!("'{enter}': {e}")); } }
+                        Err(e) => failed = Some(e),
+                    }
                 }
                 let alt = sw.hostname_after.clone();
                 let cmds = sw.commands.clone();
@@ -448,7 +517,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                         }
                         break;
                     }
-                    if !c.prompt.contains('(') { failed = Some(format!("the switch left configuration mode before '{cmd}' - stopped (a line like 'exit' at the top level ends configuration mode)")); break; }
+                    if !forti && !c.prompt.contains('(') { failed = Some(format!("the switch left configuration mode before '{cmd}' - stopped (a line like 'exit' at the top level ends configuration mode)")); break; }
                     let at = c.prompt.clone();
                     let ipline = !sw.ip_after.is_empty() && i + 1 == cmds.len(); // the management-IP line is always the last one
                     let o = match run_cfg_alt(&mut c, cmd, &[], if ipline { 15000 } else { 60000 }, if alt.is_empty() { None } else { Some(alt.as_str()) }) {
@@ -480,7 +549,10 @@ pub fn step(b: &Obj) -> Result<Value, String> {
             }
             // always leave configuration mode
             // (configuration prompts carry a context in brackets on every vendor: (config), (config-if), (vlan-10), (eth-1))
-            if !dropped && (c.prompt.trim() != exec_prompt.trim() && (kind != "config" || c.prompt.contains('('))) { let _ = run_cfg_alt(&mut c, "end", &[], 20000, if sw.hostname_after.is_empty() { None } else { Some(sw.hostname_after.as_str()) }); }
+            if sw.vendor == "fortinet" {
+                // close every "config" block that is still open (after a refused line)
+                for _ in 0..6 { if dropped || !c.prompt.contains('(') { break; } if run_cfg_alt(&mut c, "end", &[], 20000, if sw.hostname_after.is_empty() { None } else { Some(sw.hostname_after.as_str()) }).is_err() { break; } }
+            } else if !dropped && (c.prompt.trim() != exec_prompt.trim() && (kind != "config" || c.prompt.contains('('))) { let _ = run_cfg_alt(&mut c, "end", &[], 20000, if sw.hostname_after.is_empty() { None } else { Some(sw.hostname_after.as_str()) }); }
             // the clock is not part of the configuration: if it fails, the change itself still counts
             let mut clock_err: Option<String> = None;
             // a one-time clock set (exec mode), built here from this PC's clock at the moment it runs - never text from the page
@@ -575,6 +647,20 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                         aud(&format!("no reload\n{o}"));
                         if let Some(e) = cli_error(&o) { return Err(format!("cancelling the scheduled reload failed ({e}) - cancel it on the switch NOW with 'no reload' (it reloads at {})", sw.arm_until)); }
                     }
+                    "fortinet" => {
+                        // saving stops the revert; then the old cfg-save mode comes back and is saved too
+                        let o = run_cfg(&mut c, "execute cfg save", &[], 180000)?;
+                        aud(&format!("execute cfg save\n{o}"));
+                        if let Some(e) = cli_error(&o) { return Err(format!("saving failed ({e}) - save it on the switch NOW with 'execute cfg save' (it reverts at {})", sw.arm_until)); }
+                        let (mode, tmo) = (if sw.forti_mode.is_empty() { "automatic".to_string() } else { sw.forti_mode.clone() }, sw.forti_timeout.clone());
+                        match forti_set_mode(&mut c, &mode, if tmo.is_empty() { None } else { Some(&tmo) }) {
+                            Ok(x) => aud(&format!("restore cfg-save {mode}\n{x}")),
+                            Err(e) => { aud(&format!("restore cfg-save {mode} failed: {e}")); notes.push(format!("cfg-save is still 'revert' - set it back to {mode} on the switch")); }
+                        }
+                        let o = run_cfg(&mut c, "execute cfg save", &[], 180000)?;
+                        aud(&format!("execute cfg save\n{o}"));
+                        notes.push("saved".into());
+                    }
                     "arubacx" => {
                         let o = run_cfg(&mut c, "checkpoint auto confirm", &[], 60000)?;
                         aud(&format!("checkpoint auto confirm\n{o}"));
@@ -584,7 +670,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                 }
                 notes.push("rollback cancelled".to_string());
             }
-            if save_after {
+            if save_after && !(sw.os == "fortinet" && sw.armed) {
                 let cmd = save_cmd(&sw.os);
                 let o = run_cfg(&mut c, cmd, &[], 180000)?;
                 aud(&format!("{cmd}\n{o}"));

@@ -323,7 +323,7 @@ function sugLocked(sw) {
   if (sugFortiManaged(sw)) return 'Managed by a FortiGate - make the change on the FortiGate';
   if (!sw.data) return 'Not collected yet';
   if (typeof APP !== 'undefined' && !APP) return 'The install wizard needs the NETCOLLECT Desktop app - copy the commands';
-  if (typeof chgOk === 'function' && !chgOk(sw)) return sw.vendor === 'fortinet' ? 'The install wizard does not support FortiSwitch yet - copy the commands' : 'The install wizard is not available for this device';
+  if (typeof chgOk === 'function' && !chgOk(sw)) return sw.vendor === 'fortinet' ? (sw.data?.fortiManaged ? 'This FortiSwitch is managed by a FortiGate - make the change on the FortiGate' : 'Collect this FortiSwitch first') : 'The install wizard is not available for this device';
   return '';
 }
 /** the commands of a suggestion: lines (config mode, go to the wizard) and exec (run by hand, once) */
