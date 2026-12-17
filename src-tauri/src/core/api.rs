@@ -55,7 +55,7 @@ fn rel_path(rel: &str) -> Option<PathBuf> {
 
 pub fn handle(method: &str, path: &str, q: &HashMap<String, String>, token: Option<&str>, body: &[u8]) -> Response {
     if !path.starts_with("/api/") { return Response::text(404, "not found"); }
-    if token != Some(app().token.as_str()) { return Response::text(403, "bad token"); }
+    if !token_ok(token) { return Response::text(403, "bad token"); }
     match route(method, path, q, body) {
         Ok(r) => r,
         Err(e) => {
@@ -63,6 +63,12 @@ pub fn handle(method: &str, path: &str, q: &HashMap<String, String>, token: Opti
             Response::json(&json!({ "error": e }), 500)
         }
     }
+}
+
+/// constant-time comparison, so the token cannot be guessed byte by byte from response times
+fn token_ok(token: Option<&str>) -> bool {
+    let (Some(t), want) = (token, app().token.as_bytes()) else { return false };
+    t.len() == want.len() && t.bytes().zip(want).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0
 }
 
 fn ok(v: Value) -> Result<Response, String> { Ok(Response::json(&v, 200)) }
