@@ -44,6 +44,9 @@ jobs:
       - name: Parser tests (synthetic sample output)
         run: node web/test.js
 
+      - name: Config history diff tests
+        run: node web/test-cfgdiff.js
+
       # MAC vendor names: official IEEE registry (MA-L, MA-M, MA-S), Wireshark's copy as fallback
       - name: MAC vendor table (IEEE registry)
         shell: pwsh

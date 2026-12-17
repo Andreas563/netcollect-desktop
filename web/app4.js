@@ -197,9 +197,9 @@ function renderCollect(pg) {
       <div class="card"><h3>Program</h3>
         <div class="kv"><div>Version</div><div>${esc(APP.version)}</div><div>Data folder</div><div class="mono" style="word-break:break-all">${esc(APP.dataDir)}</div>
           <div>OpenSSH</div><div class="mono">${esc(info ? (info.ssh ? (info.sshVersion || info.ssh) : 'not found') : '…')}</div></div>
-        <div class="row"><button class="btn sm" onclick="api('/api/open',{what:'data'})">Data folder</button><button class="btn sm" onclick="api('/api/open',{what:'collected'})">Collected output</button><button class="btn sm" onclick="api('/api/open',{what:'logs'})">Logs</button></div>
+        <div class="row"><button class="btn sm" onclick="api('/api/open',{what:'data'})">Data folder</button><button class="btn sm" onclick="api('/api/open',{what:'collected'})">Collected output</button><button class="btn sm" onclick="dataFilesDialog('logs')">Logs</button></div>
         <h3>Privacy</h3>
-        <p class="muted" style="font-size:12.5px;margin:0">Everything stays on this PC: project, collected configurations, scans and logs in the data folder (outside OneDrive), saved logins and collected configurations encrypted in a local AES-256 vault, and this window runs in its own local Edge profile without sign-in, sync or online spell-check. The program only talks to the switches you collect from (SSH), SNMP/DNS for a scan, this window on 127.0.0.1, and api.github.com to look for a new NETCOLLECT version (turn it off in Settings → Updates).</p>
+        <p class="muted" style="font-size:12.5px;margin:0">Everything stays on this PC, in the data folder (outside OneDrive), and all of it is encrypted in a local AES-256 vault: the project and its backups, saved logins, collected configurations and their history, scans, schedules, change logs and program logs, and this window runs in its own local Edge profile without sign-in, sync or online spell-check. The program only talks to the switches you collect from (SSH), SNMP/DNS for a scan, this window on 127.0.0.1, and api.github.com to look for a new NETCOLLECT version (turn it off in Settings → Updates).</p>
         <h3>Previous collections</h3><div id="runsList" class="muted">Loading…</div>
       </div>
     </div>`;
@@ -833,23 +833,24 @@ async function vaultCheck(quiet) {
   try { JOB.vault = await api('/api/vault'); } catch (e) { return; }
   if (!JOB.vault.unlocked && !quiet && !document.querySelector('#vPass')) await vaultUnlockDialog();
 }
-function vaultUnlockDialog() {
+function vaultUnlockDialog(required) {
   return new Promise(res => {
-    modal({ title: 'Unlock the NETCOLLECT vault', body: `<p style="margin-top:0">Saved logins and collected configurations are protected with your vault passphrase.</p>
+    const mm = modal({ title: 'Unlock the NETCOLLECT vault', body: `<p style="margin-top:0">${required ? 'The project, saved logins and collected configurations are encrypted with your vault passphrase. Enter it to open them.' : 'Saved logins and collected configurations are protected with your vault passphrase.'}</p>
       <div class="form"><label>Passphrase</label><input type="password" id="vPass" autocomplete="current-password"></div><p class="muted" id="vErr" style="color:var(--red)"></p>`,
-      buttons: [{ label: 'Later', onClick: () => res(false) }, { label: 'Unlock', cls: 'primary', onClick: bg => {
+      buttons: [...(required ? [] : [{ label: 'Later', onClick: () => res(false) }]), { label: 'Unlock', cls: 'primary', onClick: bg => {
         const pass = $('#vPass', bg).value;
         api('/api/vault', { action: 'unlock', passphrase: pass }).then(r => { if (!r.ok) { $('#vErr', bg).textContent = r.error || 'Wrong passphrase'; return; } JOB.vault = r; bg.remove(); toast('Vault unlocked'); loadCreds(); res(true); })
           .catch(e => { $('#vErr', bg).textContent = e.message; });
         return false;
       } }] });
+    if (required) mm.el.addEventListener('mousedown', e => { if (e.target === mm.el) e.stopImmediatePropagation(); }, true);   // no closing by a click beside it
     setTimeout(() => { const i = $('#vPass'); if (i) i.onkeydown = e => { if (e.key === 'Enter') i.closest('.modal').querySelector('.btn.primary').click(); }; }, 50);
   });
 }
 function vaultCardHtml() {
   const v = JOB.vault; if (!APP || !v) return '';
   return `<div class="card" style="margin-top:16px"><h3 style="margin-top:0">Local vault ${v.unlocked ? '<span class="badge ok">open</span>' : '<span class="badge crit">locked</span>'} ${v.passphrase ? '<span class="badge info">passphrase</span>' : '<span class="badge">Windows login</span>'}</h3>
-    <p class="muted" style="margin-top:0;font-size:12.5px">Saved logins, the collected running-configs and the raw collect files are encrypted on this PC with <b>${esc(v.cipher)}</b> using one random 256-bit key.
+    <p class="muted" style="margin-top:0;font-size:12.5px">Everything NETCOLLECT keeps on this PC – the project and its backups, saved logins, collected configurations and their revision history, raw collect files, scans, schedules, change audit logs and program logs – is encrypted with <b>${esc(v.cipher)}</b> using one random 256-bit key. Host keys in <span class="mono">known_hosts</span> are stored with hashed names.
       Only symmetric cryptography is used, which is considered safe against quantum computers (no RSA or elliptic curves that a quantum computer could break).
       The key itself is protected by <b>${esc(v.kdf)}</b>.${v.passphrase ? ' No Windows key backup is involved – without the passphrase nothing can be opened, so keep it safe: it cannot be recovered.' :
       ' On a domain PC, Windows also keeps a backup of that protection encrypted with the domain’s RSA key. Set a vault passphrase to remove that path too – then you type it once each time NETCOLLECT starts (scheduled collects wait until it is entered).'}</p>

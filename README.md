@@ -28,7 +28,8 @@ NETCOLLECT 3.x (the C# + Edge version in the `netcollect` repository) is kept as
   - **read-only guard** (`guard.rs`): every line sent to a switch must be a `show`/`get` command, paging-off or `enable`; anything else is refused and logged.
   - **collecting** (`collector.rs`, `session.rs`): the OpenSSH client (`ssh.exe`) in a Windows pseudo console (ConPTY), with login, enable, vendor detection, the queue (“Parallel sessions”), legacy algorithms and the optional telnet fallback.
   - **scan** (`scanner.rs`): up to 254 addresses at once – ping, SSH (and telnet), banner, reverse DNS, ARP MAC vendor, SNMP v2c sysName/sysDescr.
-  - **vault** (`vault.rs`, `creds.rs`, `dpapi.rs`): AES-256-CBC + HMAC-SHA-512, the key wrapped by Windows DPAPI or by a passphrase (PBKDF2-HMAC-SHA-512). Same file format as 3.x.
+  - **vault** (`vault.rs`, `creds.rs`, `dpapi.rs`, `store.rs`): AES-256-CBC + HMAC-SHA-512, the key wrapped by Windows DPAPI or by a passphrase (PBKDF2-HMAC-SHA-512). Same item format as 3.x. Every file NETCOLLECT writes is sealed with it (see **Data**).
+  - **config history** (`revisions.rs`, `web/history.js`, `web/cfgdiff.js`): every collect keeps each switch's running- and startup-config as a revision when it changed since the previous collect (timestamp comments and other lines that change by themselves are ignored). The *Config history* page lists the changes per site; the diff viewer shows added / removed lines grouped by interface, VLAN or block, compares any two revisions, and can download a revision or a `.diff`.
   - ping monitor, scheduler, clean-up and SSH console launch (SecureCRT or OpenSSH with askpass) work as in 3.x.
   - **Push VLANs** (`change.rs`, `web/push.js`) – the only feature that changes switches. The page plans the change (new VLANs on the uplink / downlink ports from LLDP, optionally AP ports; port-channels on the channel; only ports that already are trunks; never a replaced allowed list), shows every command, and needs the number of switches typed to approve. The program then refuses anything outside a narrow allowlist (`guard::check_change`) and runs each switch, edge first, through fixed steps: connect (the hostname must match) → read and compare with the plan → save → arm the rollback (IOS `reload in`, ProVision `reload after`, AOS-CX `checkpoint auto`, NX-OS checkpoint) → apply → log in again → compare before / after (VLAN, ports, LLDP neighbours, STP root) → cancel the rollback and save. Every line is written to `<data>\changes\<date>_<site>\`.
 - `src-tauri/src/main.rs` – window, tray icon, single instance and the `nc://` protocol.
@@ -38,8 +39,12 @@ NETCOLLECT 3.x (the C# + Edge version in the `netcollect` repository) is kept as
 
 | | Folder |
 |---|---|
-| Project, collected output, scans, backups, logs | `%USERPROFILE%\NETCOLLECT-Desktop` |
+| Project, collected output, config history, scans, backups, change logs, logs | `%USERPROFILE%\NETCOLLECT-Desktop` |
 | Vault key, saved logins, known_hosts | `%LOCALAPPDATA%\NETCOLLECT-Desktop` |
+
+Everything in these folders is encrypted by the vault: the project and its hourly backups, saved logins (the whole file, not only the passwords), stored configurations and their revisions, raw collect output and summaries, scan results, the schedule and scheduled-run results, change plans and audit logs. Logs are encrypted line by line (the first start-up lines before the vault is open stay readable; they hold no customer data). `known_hosts` has to stay a plain file for `ssh.exe`, so its host names and IP addresses are hashed (`HashKnownHosts`). Plain files of older versions and of 3.x are encrypted at the next start. Logs, change logs and scans are opened inside the app (*Logs* on the Collect page, *Change logs* on the Install wizard page); *Export* there, and every download, writes a normal unencrypted file where you choose.
+
+With a vault passphrase the project itself is encrypted with it, so NETCOLLECT asks for the passphrase before it opens the project, and nothing is saved until it is entered.
 
 On the very first start the project, vault key, saved logins, stored configs and collected output of NETCOLLECT 3.x are **copied** (not moved) from `%USERPROFILE%\NETCOLLECT` and `%LOCALAPPDATA%\NETCOLLECT`, so you start where 3.x is and both programs keep working on their own copy. Schedules are not copied, so a site is never collected twice by both programs.
 

@@ -9,7 +9,8 @@
 //!   ([`change`]): its own, narrower allowlist, a plan the user approved, and fixed save / rollback steps.
 //! * Logs in to switches with the OpenSSH client (ssh.exe on Windows) inside a pseudo console (ConPTY),
 //!   exactly like a person typing in a terminal; optional telnet fallback per site.
-//! * Saved logins, running-configs and collect output are sealed in a local vault
+//! * Everything kept on disk - the project and its backups, saved logins, running-configs and their revision
+//!   history, collect output, scans, schedules, change plans and logs - is sealed in a local vault
 //!   (AES-256-CBC + HMAC-SHA-512, key wrapped by Windows DPAPI or a passphrase). All data stays on this PC.
 
 pub mod api;
@@ -26,7 +27,9 @@ pub mod log;
 pub mod ping;
 pub mod scanner;
 pub mod scheduler;
+pub mod revisions;
 pub mod session;
+pub mod store;
 pub mod sys;
 pub mod terminal;
 pub mod update;
@@ -94,7 +97,7 @@ pub fn init(data_dir: PathBuf, local_dir: PathBuf) -> &'static App {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("netcollect-desktop"));
     let program_dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     let first_start = !data_dir.join("project.json").exists() && !local_dir.join("vault.key").exists();
-    for sub in ["", "collected", "scans", "backups", "logs", "configs"] {
+    for sub in ["", "collected", "scans", "backups", "logs", "configs", "revisions"] {
         let _ = std::fs::create_dir_all(data_dir.join(sub));
     }
     let _ = std::fs::create_dir_all(&local_dir);
@@ -139,6 +142,7 @@ pub fn init(data_dir: PathBuf, local_dir: PathBuf) -> &'static App {
             log::error(&format!("vault upgrade: {e}"));
         }
         vault::seal_old_files();
+        collector::hash_known_hosts();
     });
     scheduler::start();
     a

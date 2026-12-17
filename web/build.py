@@ -5,7 +5,7 @@ parser=open('parser.js',encoding='utf-8').read().replace("if (typeof module !== 
 import os
 # MAC vendor table: generated from the IEEE registry by tools/gen_oui.py (CI does this on every build)
 oui=open('oui-data.js',encoding='utf-8').read() if os.path.exists('oui-data.js') else "const OUI_DATA = '';\n"
-app=oui+'\n'.join(open(f,encoding='utf-8').read() for f in ['app1.js','oui.js','models.js','devices.js','look.js','stp.js','l3.js','push.js','stats.js','changes.js','suggest.js','drawio-stencils.js','drawio.js','app2.js','app4.js','app3.js','update.js','desktop.js'])
+app=oui+'\n'.join(open(f,encoding='utf-8').read() for f in ['app1.js','oui.js','models.js','devices.js','look.js','stp.js','l3.js','push.js','stats.js','changes.js','suggest.js','cfgdiff.js','history.js','drawio-stencils.js','drawio.js','app2.js','app4.js','app3.js','update.js','desktop.js'])
 t='const TPL = '+json.dumps(tpl).replace('</','<\\/')+';'
 out=src.replace('/*PARSER*/',parser).replace('/*TEMPLATES*/',t).replace('/*APP*/',app)
 import sys,os
