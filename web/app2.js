@@ -1038,8 +1038,8 @@ new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) i
 // <data>\configs\<id>.txt, the browser version keeps it in memory only.
 const CFGMEM = new Map();
 const cfgStore = {
-  put(id, text) { if (!id || text == null) return; if (APP) return api('/api/cfgstore', { id, text }).catch(e => toast('Could not store the running-config: ' + e.message, { kind: 'err' })); CFGMEM.set(id, text); },
-  async get(id) { if (!id) return null; if (APP) { try { return (await api('/api/cfgstore', { id })).text; } catch (e) { toast(e.message, { kind: 'err' }); return null; } } return CFGMEM.get(id) ?? null; },
+  put(id, text) { if (!id || text == null) return; if (APP) return api('/api/cfgstore', { id, text }).catch(e => toast('Could not store the running-config: ' + esc(e.message), { kind: 'err' })); CFGMEM.set(id, text); },
+  async get(id) { if (!id) return null; if (APP) { try { return (await api('/api/cfgstore', { id })).text; } catch (e) { toast(esc(e.message), { kind: 'err' }); return null; } } return CFGMEM.get(id) ?? null; },
   drop(id) { if (!id) return; if (APP) api('/api/cfgstore', { id, remove: true }).catch(() => { }); CFGMEM.delete(id); },
 };
 /** on import: move the config text out of the parsed data into the store */
@@ -1125,7 +1125,7 @@ const maskCfg = t => t.split('\n').map(maskLine).join('\n');
 async function showConfig(sw, startup) {
   const id = sw.data?.cfgId; if (!id) return;
   const text = await cfgStore.get(startup ? id + '-s' : id);
-  if (text == null) { toast(`The ${startup ? 'startup' : 'running'}-config of ${sw.hostname} is not on this PC (collect again).`, { kind: 'err' }); return; }
+  if (text == null) { toast(`The ${startup ? 'startup' : 'running'}-config of ${esc(sw.hostname)} is not on this PC (collect again).`, { kind: 'err' }); return; }
   let showSecrets = false, q = '';
   const m = modal({ title: `${sw.hostname} – ${startup ? 'startup-config (saved)' : 'running-config (active)'}`, width: 980, body: `
     <div class="row" style="gap:8px;margin-bottom:8px"><input type="search" id="cfgQ" placeholder="Search…" style="width:260px"><span class="muted" id="cfgN"></span>

@@ -345,7 +345,7 @@ function sugQueue(sw, it, lines, setClock) {
   return addPendingChange({ sw: sw.id, title: setClock && !lines.length ? 'Set the clock' : it.title, lines, source: 'Suggestions', sev: SUG_SEV[it.lvl] || 'warn', key: sugKey(it), setClock: !!setClock });
 }
 function sugAddDialog(sw, items, title) {
-  const why = sugLocked(sw); if (why) { toast(`${sw.hostname}: ${why}.`, { kind: 'err' }); return; }
+  const why = sugLocked(sw); if (why) { toast(`${esc(sw.hostname)}: ${esc(why)}.`, { kind: 'err' }); return; }
   const parts = items.map(it => ({ it, ...sugCommands(sw, it) })).filter(p => p.lines.length || p.setClock);
   if (!parts.length) return;
   const warns = parts.flatMap(p => [p.it.warn, p.it.heavy ? `${p.it.title}: changes how clients get access - try it on a few ports first.` : ''].filter(Boolean));
@@ -358,11 +358,11 @@ function sugAddDialog(sw, items, title) {
     buttons: [{ label: 'Cancel' }, { label: parts.length > 1 ? `Add ${parts.length} to install wizard` : 'Add to install wizard', cls: 'primary', onClick: bg => {
       const got = parts.map((p, i) => ({ p, lines: ($(`[data-sgl="${i}"]`, bg)?.value || '').split('\n').map(l => l.replace(/\s+$/, '')).filter(l => l.trim() && !/^\s*!/.test(l)) }));
       const ph = got.flatMap(g => g.lines).find(l => /<[^<>]+>/.test(l));
-      if (ph) { toast(`Fill in the placeholder first: ${ph.trim()}`, { kind: 'err' }); return false; }
+      if (ph) { toast(`Fill in the placeholder first: ${esc(ph.trim())}`, { kind: 'err' }); return false; }
       let n = 0;
       for (const g of got) if ((g.lines.length || g.p.setClock) && sugQueue(sw, g.p.it, g.lines, g.p.setClock)) { n++; ui.sugAdded[g.p.it.id] = true; }
       if (!n) return false;
-      toast(`${n} change(s) for ${sw.hostname} added to the install wizard.`);
+      toast(`${n} change(s) for ${esc(sw.hostname)} added to the install wizard.`);
       if (ui.tab === 'insights') renderMain();
     } }] });
 }

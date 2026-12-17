@@ -41,8 +41,15 @@ fn read() -> Option<Obj> {
 }
 fn write(d: &Obj) -> Result<(), String> {
     let f = key_file();
-    if f.exists() { let _ = std::fs::copy(&f, f.with_extension("key.bak")); }
-    util::write_atomic(&f, serde_json::to_string(d).unwrap().as_bytes()).map_err(|e| e.to_string())
+    let bak = f.with_extension("key.bak");
+    if f.exists() { let _ = std::fs::copy(&f, &bak); }
+    let data = serde_json::to_string(d).unwrap();
+    util::write_atomic(&f, data.as_bytes()).map_err(|e| e.to_string())?;
+    // The backup must never keep a weaker wrapping than the new file: after "set passphrase" the old copy
+    // still held the key wrapped by DPAPI, so anyone logged in as this Windows user could open the vault
+    // without the passphrase. Once the new file is safely written, the backup gets the same content.
+    if bak.exists() { let _ = util::write_atomic(&bak, data.as_bytes()); }
+    Ok(())
 }
 fn pass_key(pass: &str, salt: &[u8]) -> Vec<u8> {
     let mut k = vec![0u8; 32];
@@ -98,6 +105,16 @@ pub fn init() {
             }
         }
         Some(d) => {
+            // versions up to 4.1.23 left the DPAPI-wrapped key in vault.key.bak after a passphrase was set
+            if d.contains_key("pass") && !d.contains_key("dpapi") {
+                let bak = key_file().with_extension("key.bak");
+                if std::fs::read_to_string(&bak).map(|t| t.contains("\"dpapi\"")).unwrap_or(false) {
+                    match util::write_atomic(&bak, serde_json::to_string(&d).unwrap().as_bytes()) {
+                        Ok(()) => log::info("vault: removed an old DPAPI-wrapped copy of the key from vault.key.bak"),
+                        Err(e) => log::error(&format!("vault: could not clean vault.key.bak: {e}")),
+                    }
+                }
+            }
             if let Some(Value::String(w)) = d.get("dpapi") {
                 match B64.decode(w).map_err(|e| e.to_string()).and_then(|b| crate::dpapi::unprotect(&b, DP_ENTROPY)) {
                     Ok(k) => *key = Some(k),
@@ -200,6 +217,18 @@ pub fn seal_old_files() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn passphrase_leaves_no_dpapi_copy() {
+        let dir = std::env::temp_dir().join(format!("nc-vault-test-{}", util::random_hex(6)));
+        let local = crate::init(dir.join("data"), dir.join("local")).local_dir.clone();
+        assert!(unlocked());
+        set_passphrase("correct horse battery staple").unwrap();
+        for f in ["vault.key", "vault.key.bak"] {
+            let t = std::fs::read_to_string(local.join(f)).unwrap_or_default();
+            assert!(!t.contains("dpapi"), "{f} still holds a DPAPI-wrapped key: {t}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
     #[test]
     fn roundtrip() {
         let k = util::random_bytes(32);

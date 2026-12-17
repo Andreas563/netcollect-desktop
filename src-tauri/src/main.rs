@@ -11,6 +11,21 @@ use tauri_plugin_dialog::DialogExt;
 
 const SCHEME: &str = "nc";
 
+/// The page loads nothing from outside the program. Even if text read from a switch (a hostname, an LLDP
+/// description) ever got into the page as markup, it could not load or send anything to another address:
+/// scripts, pictures and connections are limited to the program's own `nc` origin.
+/// ('unsafe-inline' stays because the built page is one HTML file with inline script and handlers.)
+const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// the windows may only show the program's own page - never navigate to another site
+fn own_page(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "blob" | "about" => true,
+        "http" | "https" => url.host_str() == Some("nc.localhost"),
+        s => s == SCHEME && url.host_str() == Some("localhost"),
+    }
+}
+
 fn page_url() -> tauri::Url {
     // WebView2 (Windows) and WebKitGTK/Android serve custom protocols differently
     let u = if cfg!(any(windows, target_os = "android")) { format!("http://{SCHEME}.localhost/") } else { format!("{SCHEME}://localhost/") };
@@ -45,7 +60,9 @@ fn serve(app: &AppHandle, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>>
             .get("index.html".into())
             .map(|a| String::from_utf8_lossy(&a.bytes).into_owned())
             .unwrap_or_else(|| "<h1>index.html missing - reinstall</h1>".into());
-        return reply(200, "text/html; charset=utf-8", ncore::api::inject_config(&html).into_bytes());
+        let mut r = reply(200, "text/html; charset=utf-8", ncore::api::inject_config(&html).into_bytes());
+        r.headers_mut().insert("Content-Security-Policy", tauri::http::HeaderValue::from_static(CSP));
+        return r;
     }
     if method == "GET" && path == "/favicon.ico" {
         return reply(200, "image/x-icon", include_bytes!("../icons/icon.ico").to_vec());
@@ -176,6 +193,8 @@ fn main() {
                         .title("NETCOLLECT - Ping")
                         .inner_size(1180.0, 640.0)
                         .min_inner_size(600.0, 300.0)
+                        .on_navigation(|u| own_page(u))
+                        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
                         .build()
                         .map(|_| ())
                         .map_err(|e| e.to_string())
@@ -188,6 +207,8 @@ fn main() {
                 .min_inner_size(900.0, 600.0)
                 .center()
                 .visible(!background)
+                .on_navigation(|u| { let ok = own_page(u); if !ok { ncore::log::warn(&format!("blocked navigation to {u}")); } ok })
+                .on_new_window(|u, _| { ncore::log::warn(&format!("blocked a new window for {u}")); tauri::webview::NewWindowResponse::Deny })
                 .build()?;
             watch_webview(&win);
             Ok(())
