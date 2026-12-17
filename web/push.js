@@ -308,13 +308,13 @@ function renderPushVlans(pg) {
     const sel = key ? `[data-${key}="${a.dataset[key]}"]` : inPg && a.id ? '#' + a.id : null;
     const pos = inPg && a.type === 'text' ? [a.selectionStart, a.selectionEnd] : null;
     re();
-    const n = sel && $(sel, pg);
+    const n = sel && $(sel, $('#main'));   // the page was rebuilt: look it up again
     if (n) { n.focus(); if (pos) try { n.setSelectionRange(pos[0], pos[1]); } catch (e) {} }
   }, 0);
   $$('[data-pv]', pg).forEach(i => { i.oninput = () => { st.vlans[+i.dataset.pv].id = i.value.trim(); }; i.onchange = reKeep; });
   $$('[data-pn]', pg).forEach(i => { i.oninput = () => { st.vlans[+i.dataset.pn].name = i.value.trim(); }; i.onchange = reKeep; });
   $$('[data-pdel]', pg).forEach(b => b.onclick = () => { st.vlans.splice(+b.dataset.pdel, 1); re(); });
-  if ($('#pAdd', pg)) $('#pAdd', pg).onclick = () => { st.vlans.push({ id: '', name: '' }); re(); const f = $(`[data-pv="${st.vlans.length - 1}"]`, pg); if (f) f.focus(); };
+  if ($('#pAdd', pg)) $('#pAdd', pg).onclick = () => { st.vlans.push({ id: '', name: '' }); re(); const f = $(`[data-pv="${st.vlans.length - 1}"]`, $('#main')); if (f) f.focus(); };
   if ($('#pAps', pg)) $('#pAps', pg).onchange = e => { st.aps = e.target.checked; re(); };
   if ($('#pRb', pg)) $('#pRb', pg).onchange = e => { st.rollback = +e.target.value; };
   if ($('#pSave', pg)) $('#pSave', pg).onchange = e => { st.saveAfter = e.target.checked; };
