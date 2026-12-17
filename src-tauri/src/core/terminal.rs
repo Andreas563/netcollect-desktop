@@ -64,6 +64,7 @@ pub fn open(ip: &str, client: &str, site_key: &str) -> Result<(String, String, S
         return Ok(("SecureCRT".into(), which, user));
     }
     let ssh = app().ssh_path.clone().ok_or("OpenSSH client not found")?;
+    accept_changed_key(&ssh, ip, &user);
     let mut args: Vec<String> = vec!["-F".into(), "none".into(), "-o".into(), "StrictHostKeyChecking=accept-new".into(), "-o".into(),
         crate::collector::known_hosts_arg(&crate::collector::known_hosts_path()), "-o".into(), "HashKnownHosts=yes".into(), "-o".into(),
         format!("NumberOfPasswordPrompts={}", if pw.is_empty() { 3 } else { 1 }), "-o".into(), "ConnectTimeout=5".into()];
@@ -86,6 +87,23 @@ pub fn open(ip: &str, client: &str, site_key: &str) -> Result<(String, String, S
         c.spawn().map_err(|e| e.to_string())?;
         log::info(&format!("SSH session opened in a console window to {ip} as {}", if user.is_empty() { "(ask)" } else { &user }));
         Ok(("OpenSSH".into(), which, user))
+    }
+}
+
+/// A switch that got a new SSH key (e.g. after "crypto key generate rsa") would be refused by the console window.
+/// A short batch-mode probe (no password, nothing is run) shows whether the saved key still matches; if not, the
+/// old key is removed so the console accepts the new one.
+fn accept_changed_key(ssh: &std::path::Path, ip: &str, user: &str) {
+    let mut a: Vec<String> = vec!["-F".into(), "none".into(), "-o".into(), "StrictHostKeyChecking=accept-new".into(), "-o".into(),
+        crate::collector::known_hosts_arg(&crate::collector::known_hosts_path()), "-o".into(), "BatchMode=yes".into(), "-o".into(), "PubkeyAuthentication=no".into(), "-o".into(), "GSSAPIAuthentication=no".into(),
+        "-o".into(), "PreferredAuthentications=none".into(), "-o".into(), "ConnectTimeout=4".into()];
+    a.extend(crate::collector::legacy_args());
+    if !user.is_empty() { a.push("-l".into()); a.push(user.to_string()); }
+    a.push(ip.into()); // cannot log in (no password, no keys): only the host key is checked
+    let Ok(o) = crate::sys::hidden(ssh).args(&a).stdin(std::process::Stdio::null()).output() else { return };
+    let err = String::from_utf8_lossy(&o.stderr);
+    if regex::Regex::new(r"(?i)REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed").unwrap().is_match(&err) {
+        crate::collector::forget_host_key(ip);
     }
 }
 
