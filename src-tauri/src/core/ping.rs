@@ -13,6 +13,8 @@ use crate::sys;
 pub const MAX_DEVICES: usize = 1024;
 pub const MAX_IN_FLIGHT: usize = 64;
 pub const MAX_PER_SECOND: usize = 400;
+/// the last results per device kept for the graph (reply time in ms, -1 = no reply)
+pub const HIST: usize = 180;
 
 #[derive(Clone, Default)]
 struct PStat {
@@ -23,6 +25,7 @@ struct PStat {
     ttl: i32, consec_fail: i64, max_consec_fail: i64,
     last_status: String,
     last_ok: Option<DateTime<Local>>, last_time: Option<DateTime<Local>>, last_fail: Option<DateTime<Local>>,
+    hist: std::collections::VecDeque<i64>,
 }
 
 struct St {
@@ -114,6 +117,8 @@ fn record(my: u64, st: &Arc<Mutex<PStat>>, r: sys::PingReply) {
     let mut x = st.lock().unwrap();
     x.sent += 1;
     x.last_time = Some(now);
+    if x.hist.len() >= HIST { x.hist.pop_front(); }
+    x.hist.push_back(if r.ok { r.ms.max(0) } else { -1 });
     if r.ok {
         x.ok += 1; x.last_ok = Some(now); x.last_ms = r.ms; x.sum_ms += r.ms as f64;
         if x.min_ms < 0 || r.ms < x.min_ms { x.min_ms = r.ms; }
@@ -138,11 +143,11 @@ pub fn status() -> Value {
         let x = x.lock().unwrap();
         json!({ "ip": x.ip, "sent": x.sent, "ok": x.ok, "fail": x.fail, "lastMs": x.last_ms, "minMs": x.min_ms, "maxMs": x.max_ms,
             "avgMs": if x.ok > 0 { (x.sum_ms / x.ok as f64 * 10.0).round() / 10.0 } else { -1.0 }, "ttl": x.ttl, "status": x.last_status,
-            "consecFail": x.consec_fail, "maxConsecFail": x.max_consec_fail, "lastOk": t(&x.last_ok), "lastTime": t(&x.last_time), "lastFail": t(&x.last_fail) })
+            "consecFail": x.consec_fail, "maxConsecFail": x.max_consec_fail, "lastOk": t(&x.last_ok), "lastTime": t(&x.last_time), "lastFail": t(&x.last_fail), "hist": x.hist })
     }).collect();
     json!({ "running": s.running, "intervalMs": s.interval_ms, "count": s.count, "timeoutMs": s.timeout_ms, "size": s.size,
         "started": t(&s.started), "stopped": t(&s.stopped), "now": t(&Some(Local::now())), "maxDevices": MAX_DEVICES,
-        "maxInFlight": MAX_IN_FLIGHT, "maxPerSecond": MAX_PER_SECOND, "rows": rows })
+        "maxInFlight": MAX_IN_FLIGHT, "maxPerSecond": MAX_PER_SECOND, "histLen": HIST, "rows": rows })
 }
 
 /// one echo to each address (up to 1024), 1.2 s timeout: ip -> ms (-1 = no reply)
