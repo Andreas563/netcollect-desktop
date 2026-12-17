@@ -21,6 +21,7 @@ pub mod conpty;
 pub mod crash;
 pub mod creds;
 pub mod dpapi;
+pub mod firmware;
 pub mod guard;
 pub mod jobs;
 pub mod log;
@@ -32,6 +33,7 @@ pub mod session;
 pub mod store;
 pub mod sys;
 pub mod terminal;
+pub mod tftp;
 pub mod update;
 pub mod util;
 pub mod vault;
@@ -49,6 +51,8 @@ pub struct Hooks {
     pub quit: Box<dyn Fn() + Send + Sync>,
     /// native "Save as" dialog: suggested file name -> chosen path (None = cancelled)
     pub save_dialog: Box<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>,
+    /// native "Open" dialog: (title, extensions) -> chosen file (None = cancelled)
+    pub open_dialog: Box<dyn Fn(&str, &[&str]) -> Option<PathBuf> + Send + Sync>,
     /// opens (or focuses) an extra window of the page: ("ping", site id) shows only the running ping
     pub open_window: Box<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>,
 }
