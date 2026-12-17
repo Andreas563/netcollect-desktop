@@ -309,9 +309,26 @@ function renderPending(el, pg) {
 }
 
 /* ---------- review + approve (as on Push VLANs) ---------- */
+// Lines that change who can log in or how (same list as guard.rs ACCESS). The program refuses them unless the
+// user ticks "Allow login and management access changes"; 802.1X / port access and crypto key generate stay normal.
+const ACCESS_RX = new RegExp('^\\s*(no\\s+)?(' + [
+  'aaa\\s+new-model',
+  'aaa\\s+authentication\\s+(login|enable|ssh|telnet|console|web|web-browser|minus|allow-vlan|mgmt|local-user|num-attempts|lockout|password|rest|https-server)\\b',
+  'aaa\\s+authorization\\s+(exec|commands|console|config-commands|configuration|group|login|reverse-access)\\b',
+  'aaa\\s+accounting\\s+(exec|commands|connection|system|all-mgmt)\\b',
+  'aaa\\s+(server-group|group\\s+server)\\b.*\\b(tacacs|tacacs\\+)\\b',
+  'username\\b', 'user\\s+\\S+', 'user-group\\b', 'enable\\s+(secret|password|algorithm-type)\\b',
+  'password\\s+(manager|operator|all|minimum-length|complexity|configuration)\\b', 'password\\b',
+  'tacacs(-server)?\\b', 'tacacs\\s+server\\b',
+  'line\\s+(vty|con|console|aux)\\b', 'transport\\s+(input|output)\\b', 'access-class\\b', 'login(\\s|$)', 'exec-timeout\\b', 'privilege\\b',
+  'ip\\s+ssh\\b', 'ssh\\s+server\\b', 'ip\\s+authorized-managers\\b', 'ipv6\\s+authorized-managers\\b', 'management-access\\b',
+  'crypto\\s+key\\s+(zeroize|import)\\b', 'console\\s+(local-terminal|inactivity-timer)\\b'].join('|') + ')', 'i');
+const accessLines = p => p.lines.filter(l => ACCESS_RX.test(l.trim()));
 function chgReview(plans, dry, pg) {
   const st = chgSt(), n = plans.length, rb = +st.rollback;
   if (!n) return;
+  const acc = plans.map(p => ({ p, lines: accessLines(p) })).filter(x => x.lines.length);
+  if (!dry && acc.length && !rb) { toast('Changes to logins or management access need the rollback timer – it restores access if the change locks you out. Set Rollback to 5 minutes or more.', { err: true }); return; }
   if (!dry && plans.some(p => p.ipAfter) && !rb) { toast('A management-IP change needs the rollback timer – set Rollback to 5 minutes or more.', { err: true }); return; }
   const login = { username: site().loginUser ?? (defaultCred(site())?.user || ''), password: CRED.pw, enable: CRED.enable, loginKey: siteLoginKey(site()), legacy: appSettings().legacy };
   const hasLogin = CRED.pw || defaultCred()?.hasPassword || plans.every(p => credFor(p.S.ip)?.hasPassword);
@@ -319,6 +336,9 @@ function chgReview(plans, dry, pg) {
   modal({ title: dry ? `Dry run – ${n} switch${n > 1 ? 'es' : ''} (reads only, changes nothing)` : `Review the change – ${n} switch${n > 1 ? 'es' : ''}`, width: 980, body: `
     ${!hasLogin ? '<p style="color:var(--red)">Enter the username and password on the Collect page first (or save a login per switch).</p>' : ''}
     <p style="margin-top:0">${dry ? '' : `Rollback ${rb ? rb + ' min' : '<b style="color:var(--red)">off</b>'} · save after success: ${st.saveAfter ? 'yes' : 'no'} · `}one switch at a time: ${plans.map(p => esc(p.S.hostname)).join(' → ')}${n > 1 ? (st.continueOnFail ? ' (continues if one fails)' : ' (stops at the first problem)') : ''}.</p>
+    ${acc.length ? `<div class="ins crit" style="padding:8px 10px"><b>Login and management access changes</b> – a mistake in these lines can lock everybody out of the switch. Make sure you have console or out-of-band access; the rollback timer restores the old configuration if the change is not confirmed.
+      ${acc.map(x => `<div class="mono" style="font-size:12px;margin-top:4px">${esc(x.p.S.hostname)}: ${x.lines.map(esc).join(' · ')}</div>`).join('')}
+      ${dry ? '' : '<label class="chk" style="margin-top:6px"><input type="checkbox" id="cgAccess"> Allow login and management access changes (AAA, users, passwords, VTY / console, SSH)</label>'}</div>` : ''}
     ${crit ? `<div class="ins crit" style="padding:8px 10px"><b>${crit} change(s) may interrupt traffic</b> – read the red notes below before you approve.</div>` : ''}
     ${plans.map(p => `<h4 style="margin:12px 0 4px">${esc(p.S.hostname)} <span class="mono muted">${esc(p.S.ip)}</span> <span class="muted">${esc(RESET_OS_NAME[p.os] || p.vendor)}</span></h4>
       ${warnHtml(p)}
@@ -329,14 +349,15 @@ function chgReview(plans, dry, pg) {
     buttons: [{ label: 'Cancel' }, { label: dry ? 'Start dry run' : `Push to ${n} switch${n > 1 ? 'es' : ''}`, cls: dry ? 'primary' : 'danger', onClick: bg => {
       if (!hasLogin) { toast('No login.', { err: true }); return false; }
       if (!dry && (!$('#cgRead', bg).checked || $('#cgN', bg).value.trim() !== String(n))) { toast(`Tick the box and type ${n}.`, { err: true }); return false; }
+      if (!dry && acc.length && !$('#cgAccess', bg).checked) { toast('Tick "Allow login and management access changes" or remove those lines.', { err: true }); return false; }
       if (!dry) pingWinOfferTake('cgPingNow', bg);
-      chgRun(plans, dry, login, dry ? '' : String(n), pg);
+      chgRun(plans, dry, login, dry ? '' : String(n), pg, acc.length > 0);
     } }] });
 }
 
 /* ---------- the run ---------- */
 function chgLog(m) { const st = chgSt(); if (!st.run) return; st.run.log.push(`${new Date().toLocaleTimeString()}  ${m}`); const el = $('#cgLog'); if (el) { el.textContent = st.run.log.join('\n'); el.scrollTop = el.scrollHeight; } }
-async function chgRun(plans, dry, login, confirmN, pg) {
+async function chgRun(plans, dry, login, confirmN, pg, allowAccess = false) {
   const st = chgSt(), rb = +st.rollback;
   st.run = { state: 'running', dry, log: [], sw: {} };
   for (const p of plans) st.run.sw[p.S.id] = { state: 'queued', msg: '' };
@@ -344,7 +365,7 @@ async function chgRun(plans, dry, login, confirmN, pg) {
   rr();
   let r;
   try {
-    r = await api('/api/change/approve', { kind: 'config', siteId: site().id, siteName: site().name, dryRun: dry, confirm: confirmN, rollbackMin: dry ? 0 : rb, saveAfter: st.saveAfter, ...login,
+    r = await api('/api/change/approve', { kind: 'config', siteId: site().id, siteName: site().name, dryRun: dry, confirm: confirmN, rollbackMin: dry ? 0 : rb, saveAfter: st.saveAfter, allowAccess, ...login,
       summary: plans.map(p => `${p.S.hostname}: ${p.items.map(PEND_TXT).join('; ')}`).join(' | ').slice(0, 2000),
       switches: plans.map(p => ({ id: p.S.id, ip: p.ip, hostname: p.hostname, vendor: p.vendor, commands: p.lines, hostnameAfter: p.hostnameAfter, ipAfter: p.ipAfter, setClock: !!p.setClock })) });
   } catch (e) { chgLog('NOT STARTED: ' + e.message); st.run.state = 'failed'; rr(); return; }
