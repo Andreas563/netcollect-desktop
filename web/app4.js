@@ -114,6 +114,7 @@ function appChrome() {
   vaultCheck().then(loadCreds);
   loadSchedule();
   setTimeout(importPending, 1500); setInterval(importPending, 60000);
+  setTimeout(() => histUsage(true), 4000);   // config history above 1 GB: warn and offer a purge
 }
 function jobPill() {
   const s = JOB.snap; if (!s || s.state !== 'running') return '';
