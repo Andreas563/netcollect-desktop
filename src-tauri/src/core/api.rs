@@ -103,6 +103,9 @@ fn route(method: &str, path: &str, q: &HashMap<String, String>, body: &[u8]) -> 
                 "list" => ok(crate::revisions::list(&dev)?),
                 "get" => ok(crate::revisions::get(&dev, util::i(&b, "n", 0))?),
                 "remove" => { crate::revisions::remove(&dev)?; ok(json!({ "ok": true })) }
+                "usage" => ok(crate::revisions::usage()),
+                // purge: { days, apply } - without apply it only counts what would be freed
+                "purge" => ok(crate::revisions::purge(util::i(&b, "days", 90), util::b(&b, "apply"))?),
                 _ => ok(crate::revisions::overview()?),
             }
         }

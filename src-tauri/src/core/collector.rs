@@ -21,12 +21,14 @@ pub(crate) enum CErr {
     Legacy(String),
     Cancelled,
     Other(String),
+    /// the switch has a new SSH host key (e.g. after "crypto key generate rsa"); the old key was removed, connect again
+    KeyChanged(String),
 }
 impl From<String> for CErr {
     fn from(e: String) -> Self { CErr::Other(e) }
 }
 type R<T> = Result<T, CErr>;
-pub(crate) fn cerr(e: CErr) -> String { match e { CErr::Failed(m) | CErr::Legacy(m) | CErr::Other(m) => m, CErr::Cancelled => "cancelled".into() } }
+pub(crate) fn cerr(e: CErr) -> String { match e { CErr::Failed(m) | CErr::Legacy(m) | CErr::Other(m) | CErr::KeyChanged(m) => m, CErr::Cancelled => "cancelled".into() } }
 
 fn rx(p: &str) -> Regex { Regex::new(p).unwrap() }
 macro_rules! re { ($p:expr) => {{ static R: Lazy<Regex> = Lazy::new(|| rx($p)); &*R }}; }
@@ -52,6 +54,25 @@ pub fn hash_known_hosts() {
         Ok(s) if s.success() => { let _ = std::fs::remove_file(kh.with_extension("old")); log::info("known_hosts: host names hashed"); }
         _ => log::warn("known_hosts: could not hash the host names (ssh-keygen -H)"),
     }
+}
+/// Removes the saved SSH host key of one switch (all its key types) from known_hosts, so the next connection
+/// accepts the switch's new key ("accept-new"). Used when a switch got a new key, e.g. after "crypto key generate rsa".
+pub fn forget_host_key(host: &str) -> bool {
+    if !util::is_host(host) { return false; }
+    let kh = app().local_dir.join("known_hosts");
+    if !kh.is_file() { return false; }
+    let Some(ssh) = app().ssh_path.clone() else { return false };
+    let keygen = ssh.with_file_name(if cfg!(windows) { "ssh-keygen.exe" } else { "ssh-keygen" });
+    if !keygen.is_file() { log::warn("known_hosts: ssh-keygen not found - cannot replace a changed host key"); return false; }
+    let mut c = std::process::Command::new(&keygen);
+    c.arg("-R").arg(host).arg("-f").arg(&kh).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
+    let ok = matches!(c.status(), Ok(s) if s.success());
+    let _ = std::fs::remove_file(kh.with_extension("old"));
+    if ok { log::warn(&format!("{host}: SSH host key changed - old key removed, the new key is accepted on the next connection")); }
+    else { log::warn(&format!("{host}: could not remove the old SSH host key (ssh-keygen -R)")); }
+    ok
 }
 pub fn known_hosts_arg(kh: &str) -> String {
     if kh.contains(' ') { format!("UserKnownHostsFile=\"{kh}\"") } else { format!("UserKnownHostsFile={kh}") }
@@ -134,9 +155,14 @@ impl Collector {
     }
 
     fn run(&mut self) {
-        for _attempt in 0..3 {
+        let mut key_replaced = false;
+        for _attempt in 0..4 {
             match self.run_once() {
                 Ok(()) => return,
+                Err(CErr::KeyChanged(m)) if !key_replaced => {
+                    key_replaced = true;
+                    self.job.add_log(&format!("{}: {m} - the new key is accepted, connecting again", self.ip));
+                }
                 Err(CErr::Legacy(m)) => {
                     if self.legacy {
                         if self.telnet_fallback && !self.telnet {
@@ -153,7 +179,7 @@ impl Collector {
                 }
                 Err(CErr::Cancelled) => { self.status("cancelled", ""); return; }
                 Err(e) => {
-                    let (m, failed) = match e { CErr::Failed(m) => (m, true), CErr::Other(m) => (m, false), _ => unreachable!() };
+                    let (m, failed) = match e { CErr::Failed(m) | CErr::KeyChanged(m) => (m, true), CErr::Other(m) => (m, false), _ => unreachable!() };
                     if self.telnet_fallback && !self.telnet && failed && ssh_unreachable(&m) {
                         self.telnet = true;
                         self.job.add_log(&format!("{}: SSH failed ({m}) - trying telnet (unencrypted)", self.ip));
@@ -320,7 +346,8 @@ impl Collector {
 
     /// For an approved change (change.rs): SSH only (never telnet), log in, enable, paging off. Legacy algorithms are tried once if needed.
     pub(crate) fn open_ssh(&mut self) -> Result<(), String> {
-        for attempt in 0..2 {
+        let mut key_replaced = false;
+        for attempt in 0..3 {
             let ssh = app().ssh_path.clone().ok_or("OpenSSH client (ssh) not found")?;
             let args = self.ssh_args(false);
             log::info(&format!("{}: change session: \"{}\" {}", self.ip, ssh.display(), args.join(" ")));
@@ -331,8 +358,9 @@ impl Collector {
             self.s = Some(sess);
             match self.login() {
                 Ok(()) => break,
-                Err(CErr::Legacy(m)) if attempt == 0 && !self.legacy => { self.s = None; self.legacy = true; self.job.add_log(&format!("{}: {m} - retrying with legacy SSH algorithms", self.ip)); }
-                Err(CErr::Legacy(m)) | Err(CErr::Failed(m)) | Err(CErr::Other(m)) => { self.s = None; return Err(m); }
+                Err(CErr::Legacy(m)) if attempt < 2 && !self.legacy => { self.s = None; self.legacy = true; self.job.add_log(&format!("{}: {m} - retrying with legacy SSH algorithms", self.ip)); }
+                Err(CErr::KeyChanged(m)) if !key_replaced => { self.s = None; key_replaced = true; self.job.add_log(&format!("{}: {m} - the new key is accepted, connecting again", self.ip)); }
+                Err(CErr::Legacy(m)) | Err(CErr::Failed(m)) | Err(CErr::Other(m)) | Err(CErr::KeyChanged(m)) => { self.s = None; return Err(m); }
                 Err(CErr::Cancelled) => { self.s = None; return Err("cancelled".into()); }
             }
         }
@@ -371,7 +399,9 @@ impl Collector {
                 return Err(CErr::Failed("authentication failed - check username/password".into()));
             }
             if re!(r"(?i)REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed").is_match(&fresh) {
-                return Err(CErr::Failed(format!("host key changed - if expected, remove the old key with: ssh-keygen -R {} -f \"{}\"", self.ip, self.known_hosts)));
+                // always accept a switch's new key (keys are regenerated with "crypto key generate rsa" and after upgrades)
+                if forget_host_key(&self.ip) { return Err(CErr::KeyChanged("SSH host key changed".into())); }
+                return Err(CErr::Failed(format!("host key changed - remove the old key with: ssh-keygen -R {} -f \"{}\"", self.ip, self.known_hosts)));
             }
             if re!(r"(?im)^\s*(ssh: )?(connect to host .*|Connection (timed out|refused|reset|closed).*|Connection to \S+ closed.*|Could not resolve.*|kex_exchange_identification.*|Bad SSH2.*|Bad key types.*|Bad protocol.*)$").is_match(&fresh) {
                 return Err(CErr::Failed(first_line(&fresh, re!(r"(?i)Connection|Could not|No route|Network|kex_|Bad "))));
