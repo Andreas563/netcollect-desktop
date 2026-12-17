@@ -96,7 +96,7 @@ function decideRogue(list, picks, ignoreRest, collect) {
 }
 
 function appChrome() {
-  $('#appBtns').innerHTML = `<button class="btn sm ${ui.tab === 'settings' ? 'on' : ''}" id="btnSettings" title="Appearance, themes, double-click, collecting and ping defaults">⚙ Settings</button> <button class="btn sm ${ui.tab === 'creds' ? 'on' : ''}" id="btnCreds" title="Saved logins: see, change or delete them, and which devices use them">🔑 Credentials</button> <button class="btn sm" id="btnData" title="Open the folder where projects, collected output, scans and logs are saved">Data folder</button> <button class="btn sm ghost" id="btnQuit" title="Stop NETCOLLECT (also in the tray icon)">Quit</button>`;
+  $('#appBtns').innerHTML = `<span class="hdr-sep"></span><button class="btn sm ghost ${ui.tab === 'settings' ? 'on' : ''}" id="btnSettings" title="Appearance, themes, double-click, collecting and ping defaults">${icon('settings')}<span>Settings</span></button><button class="btn sm ghost ${ui.tab === 'creds' ? 'on' : ''}" id="btnCreds" title="Saved logins: see, change or delete them, and which devices use them">${icon('creds')}<span>Credentials</span></button><button class="btn sm ghost icon-only" id="btnData" title="Open the data folder (projects, collected output, scans and logs)" aria-label="Data folder">${icon('folder')}</button><button class="btn sm ghost icon-only" id="btnQuit" title="Quit NETCOLLECT (also in the tray icon)" aria-label="Quit">${icon('power')}</button>`;
   $('#btnCreds').onclick = () => go('creds');
   $('#btnSettings').onclick = () => go('settings');
   $('#btnData').onclick = () => api('/api/open', { what: 'data' }).catch(e => toast(esc(e.message), { err: true }));
@@ -118,7 +118,7 @@ function appChrome() {
 function jobPill() {
   const s = JOB.snap; if (!s || s.state !== 'running') return '';
   const lbl = s.type === 'scan' ? `Scanning ${s.done}/${s.total}` : `Collecting ${s.done}/${s.total}`;
-  return `<button class="btn sm on" style="margin-right:8px" onclick="go('collect')" title="Show progress">⟳ ${lbl}</button>`;
+  return `<button class="btn sm on job-pill" onclick="go('collect')" title="Show progress"><span class="spin"></span>${lbl}</button>`;
 }
 function loadRuns(el) {
   if (!el) return;
