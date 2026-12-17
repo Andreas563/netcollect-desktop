@@ -2,8 +2,10 @@
 //! silently, then NETCOLLECT closes and the installer starts the new version.
 //!
 //! What is checked before anything runs:
-//! * Only `https://` and only the fixed repository [`REPO`]. Asset ids come from GitHub's API answer for that
-//!   repository; the download follows GitHub's redirect to its own storage without the login token.
+//! * Only `https://` and only two fixed repositories: the public, releases-only [`PUBLIC_REPO`] (no login
+//!   needed; CI copies every release there) and, with a read-only token, the private source repository [`REPO`].
+//!   Asset ids come from GitHub's API answer for that repository; the download follows GitHub's redirect to its
+//!   own storage without the token, and the token is never sent to the public repository.
 //! * Every release carries `update-manifest.txt` (version, installer name, size, SHA-256). When this program was
 //!   built with an update key (`src-tauri/update-key.pub`), the manifest must carry a valid Ed25519 signature
 //!   (`update-manifest.sig`) by that key, so a release that someone else put on GitHub is refused.
@@ -26,6 +28,8 @@ use crate::{app, dpapi, log};
 
 /// the only place updates come from
 pub const REPO: &str = "Andreas563/netcollect-desktop";
+/// public repository that holds only the release files (installer, manifest, signature) - no source code
+pub const PUBLIC_REPO: &str = "Andreas563/netcollect-desktop-releases";
 const API: &str = "https://api.github.com";
 const MANIFEST: &str = "update-manifest.txt";
 const MANIFEST_SIG: &str = "update-manifest.sig";
@@ -169,14 +173,15 @@ fn agent() -> ureq::Agent {
         .build()
 }
 
-fn get(url: &str, accept: &str) -> Result<ureq::Response, String> {
-    if !url.starts_with(&format!("{API}/repos/{REPO}/")) { return Err("refused: not the NETCOLLECT repository".into()); }
+fn get(repo: &str, url: &str, accept: &str) -> Result<ureq::Response, String> {
+    if !(repo == REPO || repo == PUBLIC_REPO) || !url.starts_with(&format!("{API}/repos/{repo}/")) { return Err("refused: not the NETCOLLECT repository".into()); }
     let mut r = agent().get(url).set("Accept", accept).set("X-GitHub-Api-Version", "2022-11-28");
-    let tok = token();
+    // the token only ever goes to the private source repository
+    let tok = if repo == REPO { token() } else { None };
     if let Some(t) = &tok { r = r.set("Authorization", &format!("Bearer {t}")); }
     r.call().map_err(|e| match e {
         ureq::Error::Status(401, _) => "GitHub refused the token (401) - check or renew it in Settings → Updates".into(),
-        ureq::Error::Status(404, _) if tok.is_none() => "GitHub: release not found (404). The repository is private - add a read-only GitHub token in Settings → Updates.".into(),
+        ureq::Error::Status(404, _) => format!("GitHub: no release found in {repo} (404)"),
         ureq::Error::Status(403, _) | ureq::Error::Status(429, _) => "GitHub: rate limit or access refused - try again later or add a token".into(),
         ureq::Error::Status(c, _) => format!("GitHub answered {c}"),
         ureq::Error::Transport(t) => format!("cannot reach GitHub: {t}"),
@@ -191,6 +196,7 @@ fn read_small(r: ureq::Response) -> Result<Vec<u8>, String> {
 }
 
 struct Release {
+    repo: &'static str,
     tag: String,
     notes: String,
     url: String,
@@ -200,22 +206,31 @@ impl Release {
     fn asset(&self, name: &str) -> Option<&(String, u64, u64)> { self.assets.iter().find(|a| a.0 == name) }
 }
 
+/// newest release: the public releases repository first (no token), the private one when a token is saved
 fn latest() -> Result<Release, String> {
-    let body = read_small(get(&format!("{API}/repos/{REPO}/releases/latest"), "application/vnd.github+json")?)?;
+    match latest_in(PUBLIC_REPO) {
+        Ok(r) => Ok(r),
+        Err(e) if token().is_some() => latest_in(REPO).map_err(|e2| format!("{e}; {e2}")),
+        Err(e) => Err(e),
+    }
+}
+
+fn latest_in(repo: &'static str) -> Result<Release, String> {
+    let body = read_small(get(repo, &format!("{API}/repos/{repo}/releases/latest"), "application/vnd.github+json")?)?;
     let v: Value = serde_json::from_slice(&body).map_err(|e| format!("GitHub: {e}"))?;
     let tag = v["tag_name"].as_str().unwrap_or_default().to_string();
     if ver(&tag).is_none() { return Err(format!("GitHub: unexpected release tag '{tag}'")); }
     let assets = v["assets"].as_array().map(|a| a.iter().filter_map(|x| Some((x["name"].as_str()?.to_string(), x["id"].as_u64()?, x["size"].as_u64().unwrap_or(0)))).collect()).unwrap_or_default();
-    Ok(Release { tag, notes: util::trunc(v["body"].as_str().unwrap_or_default(), 4000), url: v["html_url"].as_str().unwrap_or_default().to_string(), assets })
+    Ok(Release { repo, tag, notes: util::trunc(v["body"].as_str().unwrap_or_default(), 4000), url: v["html_url"].as_str().unwrap_or_default().to_string(), assets })
 }
 
-fn asset_url(id: u64) -> String { format!("{API}/repos/{REPO}/releases/assets/{id}") }
+fn asset_url(repo: &str, id: u64) -> String { format!("{API}/repos/{repo}/releases/assets/{id}") }
 
 fn fetch_manifest(rel: &Release) -> Result<Manifest, String> {
     let m = rel.asset(MANIFEST).ok_or("this release has no update manifest - install it by hand from GitHub")?;
-    let text = read_small(get(&asset_url(m.1), "application/octet-stream")?)?;
+    let text = read_small(get(rel.repo, &asset_url(rel.repo, m.1), "application/octet-stream")?)?;
     let sig = match rel.asset(MANIFEST_SIG) {
-        Some(s) => Some(String::from_utf8_lossy(&read_small(get(&asset_url(s.1), "application/octet-stream")?)?).into_owned()),
+        Some(s) => Some(String::from_utf8_lossy(&read_small(get(rel.repo, &asset_url(rel.repo, s.1), "application/octet-stream")?)?).into_owned()),
         None => None,
     };
     check_manifest(&text, sig.as_deref(), public_key(), &rel.tag, crate::VERSION)
@@ -234,7 +249,7 @@ fn install_kind() -> &'static str {
 pub fn status() -> Value {
     let s = settings();
     let st = STATE.lock().unwrap().clone();
-    json!({ "current": crate::VERSION, "repo": REPO, "auto": auto_check(&s), "hasToken": !util::s(&s, "token").is_empty(),
+    json!({ "current": crate::VERSION, "repo": PUBLIC_REPO, "auto": auto_check(&s), "hasToken": !util::s(&s, "token").is_empty(),
         "signed": public_key().is_some(), "kind": install_kind(),
         "phase": st.phase, "done": st.done, "total": st.total, "error": st.error, "version": st.version })
 }
@@ -245,7 +260,7 @@ pub fn check(auto: bool) -> Result<Value, String> {
     let rel = latest()?;
     let latest_v = rel.tag.trim_start_matches('v').to_string();
     let available = newer(&latest_v, crate::VERSION);
-    let mut r = json!({ "current": crate::VERSION, "latest": latest_v, "available": available, "notes": rel.notes, "url": rel.url,
+    let mut r = json!({ "current": crate::VERSION, "latest": latest_v, "available": available, "notes": rel.notes, "url": rel.url, "source": rel.repo,
         "signed": public_key().is_some(), "kind": install_kind() });
     if available {
         match fetch_manifest(&rel) {
@@ -294,7 +309,7 @@ fn run_install() -> Result<(), String> {
     let part = dir.join(format!("{}.part", m.file));
     let dst = dir.join(&m.file);
 
-    let resp = get(&asset_url(a.1), "application/octet-stream")?;
+    let resp = get(rel.repo, &asset_url(rel.repo, a.1), "application/octet-stream")?;
     let mut rd = resp.into_reader().take(m.size + 1);
     let mut f = std::fs::File::create(&part).map_err(|e| e.to_string())?;
     let mut h = Sha256::new();
@@ -362,6 +377,14 @@ mod tests {
         assert!(!newer("4.1.22", "4.1.23"));
         assert!(!newer("garbage", "4.1.23"));
         assert!(newer("4.1.23.1", "4.1.23"));
+    }
+
+    #[test]
+    fn only_the_two_repositories() {
+        assert!(get("someone/else", "https://api.github.com/repos/someone/else/releases/latest", "x").is_err());
+        // URL must belong to the repository it is asked for (the token is chosen by the repository)
+        assert!(get(PUBLIC_REPO, &format!("{API}/repos/{REPO}/releases/latest"), "x").is_err());
+        assert!(get(REPO, "http://api.github.com/repos/Andreas563/netcollect-desktop/releases/latest", "x").is_err());
     }
 
     #[test]
