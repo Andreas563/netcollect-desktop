@@ -50,6 +50,7 @@ struct Sw {
     ip_after: String,       // config changes: the management IP after the change (empty = unchanged)
     allow_access: bool,     // config changes: the user allowed login / management access lines for this push
     set_clock: bool,        // config changes: set the clock to this PC's time once, in exec mode, after the change
+    tail: usize,            // config changes with a new management IP: the last lines, sent together (they may end the session)
     verified: bool,
     done: bool,
 }
@@ -135,7 +136,10 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
             if !ip_after.is_empty() && !util::is_ipv4(&ip_after) { return Err(format!("{hostname}: invalid new IP '{ip_after}'")); }
             let set_clock = util::b(s, "setClock");
             if set_clock && !["cisco", "arubacx"].contains(&vendor.as_str()) { return Err(format!("{hostname}: setting the clock from here is offered for Cisco IOS and AOS-CX")); }
-            sws.insert(id.clone(), Sw { id, ip, hostname, vendor, commands, hostname_after, ip_after, set_clock, allow_access, ..Default::default() });
+            let tail = util::i(s, "tail", 0).max(0) as usize;
+            if tail > 0 && ip_after.is_empty() { return Err(format!("{hostname}: a final block is only used when the management IP changes")); }
+            if tail > 16 || tail > commands.len() { return Err(format!("{hostname}: invalid final block")); }
+            sws.insert(id.clone(), Sw { id, ip, hostname, vendor, commands, hostname_after, ip_after, set_clock, allow_access, tail, ..Default::default() });
             continue;
         }
         if !["cisco", "arubacx", "aruba"].contains(&vendor.as_str()) { return Err(format!("{hostname}: VLAN push is not supported for '{vendor}'")); }
@@ -202,6 +206,33 @@ fn run_cfg_alt(c: &mut Collector, cmd: &str, answers: &[(&Regex, &str)], timeout
         }
         if c.s().exited() { return Err(format!("connection closed during '{cmd}'")); }
         if w.elapsed().as_millis() > timeout_ms { return Err(format!("no prompt after '{cmd}' within {} s (last: {})", timeout_ms / 1000, util::trunc(&last, 80))); }
+    }
+}
+
+/// writes several configuration lines at once and waits until a prompt has come back for each of them,
+/// the connection ended (expected when the lines move the management IP / gateway) or the time is up.
+/// Returns the output and whether the session went away.
+fn paste_block(c: &mut Collector, lines: &[String], timeout_ms: u128, alt: Option<&str>) -> Result<(String, bool), String> {
+    let host = base_host(&c.prompt);
+    let hosts = match alt { Some(a) if !a.is_empty() => format!("(?:{}|{})", regex::escape(&host), regex::escape(a)), _ => regex::escape(&host) };
+    let prx = rx(&format!(r"(?i)^{hosts}(\([^)]*\))?\s*[#>]"));
+    let start = c.s().len();
+    let nl = c.s().newline();
+    let text: String = lines.iter().map(|l| format!("{l}{nl}")).collect();
+    c.s().write_raw(&text)?;
+    let w = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let all = vt::clean(&c.s().text_from(start));
+        let ls: Vec<&str> = all.split('\n').map(str::trim_end).collect();
+        let prompts = ls.iter().filter(|l| prx.is_match(l.trim())).count();
+        let last = ls.iter().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim()).unwrap_or("");
+        if prompts >= lines.len() && prx.is_match(last) && last.ends_with(['#', '>']) {
+            c.prompt = last.to_string();
+            return Ok((all, false));
+        }
+        if c.s().exited() { return Ok((all, true)); }
+        if w.elapsed().as_millis() > timeout_ms { return Ok((all, true)); }
     }
 }
 
@@ -395,9 +426,28 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                 }
                 let alt = sw.hostname_after.clone();
                 let cmds = sw.commands.clone();
+                // with a new management IP the last line(s) move the switch away from this session: they are sent
+                // together, like a paste, so the switch runs all of them even when the session ends after the first
+                let tail_at = if sw.ip_after.is_empty() { usize::MAX } else { cmds.len().saturating_sub(sw.tail.max(1)) };
                 for (i, cmd) in cmds.iter().enumerate() {
                     if failed.is_some() { break; }
                     guard::check_config(&sw.vendor, cmd, sw.allow_access)?;
+                    if i == tail_at && sw.tail > 1 {
+                        if !c.prompt.contains('(') { failed = Some(format!("the switch left configuration mode before '{cmd}' - stopped")); break; }
+                        let block = &cmds[i..];
+                        for l in block { guard::check_config(&sw.vendor, l, sw.allow_access)?; }
+                        let at = c.prompt.clone();
+                        match paste_block(&mut c, block, 15000, if alt.is_empty() { None } else { Some(alt.as_str()) }) {
+                            Ok((o, gone)) => {
+                                aud(&format!("{} (sent together)\n{}{}", at.trim_end(), block.join("\n"), if o.trim().is_empty() { String::new() } else { format!("\n--- output ---\n{o}") }));
+                                log_out.push(json!({ "cmd": block.join(" ⏎ "), "out": if gone { "(sent together; the connection to the old address ended - expected)".to_string() } else { o.clone() } }));
+                                if let Some(e) = cli_error(&o) { failed = Some(format!("final block: {e}")); }
+                                if gone { dropped = true; }
+                            }
+                            Err(e) => failed = Some(e),
+                        }
+                        break;
+                    }
                     if !c.prompt.contains('(') { failed = Some(format!("the switch left configuration mode before '{cmd}' - stopped (a line like 'exit' at the top level ends configuration mode)")); break; }
                     let at = c.prompt.clone();
                     let ipline = !sw.ip_after.is_empty() && i + 1 == cmds.len(); // the management-IP line is always the last one
@@ -540,6 +590,15 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                 aud(&format!("{cmd}\n{o}"));
                 if let Some(e) = cli_error(&o) { return Err(format!("the change works but saving it failed: {e}")); }
                 notes.push("saved".into());
+            }
+            // a login saved for the old address goes with the switch to its new address
+            if !sw.ip_after.is_empty() && sw.ip_after != sw.ip && !crate::creds::has(&sw.ip_after) {
+                if let Some((u, p, e)) = crate::creds::get(&sw.ip) {
+                    match crate::creds::set(&sw.ip_after, &u, &p, &e, false) {
+                        Ok(()) => { aud(&format!("login of {} copied to {}", sw.ip, sw.ip_after)); notes.push(format!("login copied to {}", sw.ip_after)); }
+                        Err(er) => aud(&format!("could not copy the login to {}: {er}", sw.ip_after)),
+                    }
+                }
             }
             sw.done = true;
             aud("DONE");

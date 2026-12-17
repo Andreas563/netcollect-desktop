@@ -386,6 +386,44 @@ document.addEventListener('click', e => {
   if (e.target.closest('#siteSettings')) return siteSettings();
 });
 document.addEventListener('dblclick', e => { if (e.target.closest('[data-site]')) siteSettings(); });
+/* ---------- shift-click: tick or untick a whole range in any list of checkboxes ----------
+   Works in every list where devices (or ports, changes …) are ticked: click one box, then shift-click another and
+   everything in between gets the same state. Each box is changed through its own 'change' handler, so selections,
+   counters and re-rendered lists stay right. Lists are told apart by their data-… attribute and their table / dialog. */
+const SHIFTSEL = { key: null, val: null };
+const dataAttr = n => 'data-' + n.replace(/[A-Z]/g, c => '-' + c.toLowerCase());
+function cbGroup(cb) {
+  const names = Object.keys(cb.dataset).sort(); if (!names.length || cb.id) return null;   // "select all" boxes have an id and no data-…
+  const box = cb.closest('table, .modal, .ctx, .tb-pop, #page, .view') || document.body;
+  const sel = names.map(n => `[${dataAttr(n)}]`).join('');
+  const list = $$(`input[type=checkbox]${sel}`, box).filter(x => !x.disabled && !x.id && x.offsetParent !== null);
+  return { key: names.join('|'), attr: names[0], list };
+}
+const cbAttrSel = (attr, v) => `input[type=checkbox][${dataAttr(attr)}="${CSS.escape(v)}"]`;
+document.addEventListener('mousedown', e => {   // no text selection while shift-clicking boxes
+  if (e.shiftKey && e.target.closest('input[type=checkbox], label')) e.preventDefault();
+}, true);
+document.addEventListener('click', e => {
+  const cb = e.target;
+  if (!(cb instanceof HTMLInputElement) || cb.type !== 'checkbox' || cb.disabled) return;
+  const g = cbGroup(cb); if (!g) return;
+  const val = cb.dataset[g.attr];
+  const prev = SHIFTSEL.key === g.key ? g.list.find(x => x.dataset[g.attr] === SHIFTSEL.val) : null;
+  SHIFTSEL.key = g.key; SHIFTSEL.val = val;
+  if (!e.shiftKey || !prev || prev === cb) return;
+  const a = g.list.indexOf(prev), b = g.list.indexOf(cb); if (a < 0 || b < 0) return;
+  const want = cb.checked;
+  // values first: a list may re-render after every change, so each box is looked up again before it is changed
+  const vals = g.list.slice(Math.min(a, b), Math.max(a, b) + 1).filter(x => x !== cb).map(x => x.dataset[g.attr]);
+  setTimeout(() => {   // after the clicked box's own handler has run
+    for (const v of vals) {
+      const x = document.querySelector(cbAttrSel(g.attr, v));
+      if (!x || x.disabled || x.checked === want) continue;
+      x.checked = want; x.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    SHIFTSEL.val = val;
+  }, 0);
+});
 document.addEventListener('change', e => { if (e.target.id === 'instSel') { site().inst = e.target.value; TICK = null; save(); render(); } });
 document.addEventListener('keydown', e => {
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || $('.modal-bg')) return;
