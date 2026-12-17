@@ -123,10 +123,37 @@ static CHANGE_VENDOR: Lazy<Vec<(&'static str, Regex)>> = Lazy::new(|| {
     ]
 });
 
+// FortiSwitch (standalone): create a VLAN with a description (FortiSwitchOS has no VLAN name) and set a trunk's
+// allowed-vlans. "set allowed-vlans" REPLACES the list: the page builds it from the list read in the pre-check plus
+// the new VLANs, and the run stops when the switch differs from the approved plan.
+static CHANGE_FORTI: Lazy<Vec<Regex>> = Lazy::new(|| {
+    [
+        r"^config switch (vlan|interface)$",
+        r"^edit (\d{1,4})$",
+        r#"^edit "?[A-Za-z0-9_./\-]{1,32}"?$"#,
+        r"^set description [A-Za-z0-9_.\-]{1,32}$",
+        r"^set allowed-vlans \d{1,4}(-\d{1,4})?(,\d{1,4}(-\d{1,4})?){0,127}$",
+        r"^(next|end)$",
+    ]
+    .iter().map(|r| Regex::new(r).unwrap()).collect()
+});
+
 /// One line of an approved VLAN change. Everything else (no, default, shutdown, access, mode, erase, …) is refused.
 pub fn check_change(vendor: &str, cmd: &str) -> Result<(), String> {
     let c = cmd.trim();
-    if c.is_empty() || c.len() > 300 || c.chars().any(|ch| ch.is_control()) { return Err(format!("not allowed in a VLAN change: '{c}'")); }
+    if c.is_empty() || c.len() > 600 || c.chars().any(|ch| ch.is_control()) { return Err(format!("not allowed in a VLAN change: '{c}'")); }
+    if vendor == "fortinet" {
+        if c.contains(['|', ';', '<', '>', '&', '`', '$', '\\']) || !CHANGE_FORTI.iter().any(|r| r.is_match(c)) { return Err(format!("not allowed in a VLAN change: '{c}'")); }
+        if let Some(m) = Regex::new(r"^edit (\d{1,4})$").unwrap().captures(c) {
+            let v: u32 = m[1].parse().unwrap_or(0);
+            if !(1..=4094).contains(&v) { return Err(format!("VLAN {v} cannot be used")); }
+        }
+        if c.starts_with("set allowed-vlans") {
+            for n in Regex::new(r"\d{1,4}").unwrap().find_iter(c) { let v: u32 = n.as_str().parse().unwrap_or(0); if !(1..=4094).contains(&v) { return Err(format!("VLAN {v} cannot be used")); } }
+        }
+        return Ok(());
+    }
+    if c.len() > 300 { return Err(format!("not allowed in a VLAN change: '{c}'")); }
     // a VLAN name is free text within [A-Za-z0-9_.-] (it may contain words like "no" or "access")
     if Regex::new(r"^name [A-Za-z0-9_.\-]{1,32}$").unwrap().is_match(c) { return Ok(()); }
     if DENY_CHANGE.is_match(c) {
@@ -180,20 +207,35 @@ static ACCESS: Lazy<Regex> = Lazy::new(|| {
       | line\s+(vty|con|console|aux)\b | transport\s+(input|output)\b | access-class\b | login(\s|$) | exec-timeout\b | privilege\b
       | ip\s+ssh\b | ssh\s+server\b | ip\s+authorized-managers\b | ipv6\s+authorized-managers\b | management-access\b
       | crypto\s+key\s+(zeroize|import)\b | console\s+(local-terminal|inactivity-timer)\b
+      | config\s+system\s+(admin|accprofile|api-user|password-policy|console)\b | config\s+user\b
+      | set\s+(allowaccess|trusthost\d*|ip6-trusthost\d*|admin-\S+|accprofile|password|passwd|admintimeout)\b
+      | append\s+allowaccess\b | unselect\s+allowaccess\b | unset\s+(allowaccess|trusthost\d*|password|accprofile)\b
     )").unwrap()
 });
+
+/// FortiSwitchOS: lines the engine owns or that go beyond what the revert restores
+static DENY_FORTI: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)[|;<>`$\\]|^\s*(execute|exec|diagnose|diag|get|show|purge|delete|clone|rename|move|sudo)\b|\b(cfg-save|cfg-revert-timeout|switch-mgmt-mode|factoryreset|factory-reset|reboot|shutdown|restore|backup|upgrade|format)\b").unwrap()
+});
+static FREE_TEXT_FORTI: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?i)^set\s+(description|alias|hostname)\s+"?[A-Za-z0-9 _.,:/()&@#'+=*!?\-]{0,240}"?$"#).unwrap());
 
 /// the reason a line changes management access (None = an ordinary configuration line)
 pub fn access_line(cmd: &str) -> bool { ACCESS.is_match(cmd.trim()) }
 
 /// One line of an approved configuration change. `vendor` is kept for vendor specific rules later.
 /// `allow_access`: the user explicitly allowed changes to logins and management access for this push.
-pub fn check_config(_vendor: &str, cmd: &str, allow_access: bool) -> Result<(), String> {
+pub fn check_config(vendor: &str, cmd: &str, allow_access: bool) -> Result<(), String> {
     let c = cmd.trim();
     if c.is_empty() || c.len() > 400 || c.chars().any(|ch| ch.is_control()) { return Err(format!("not allowed in a configuration change: '{c}'")); }
     if c.starts_with('!') { return Err("comment lines ('!') are not sent - remove them".into()); }
     if !allow_access && access_line(c) {
         return Err(format!("'{c}' changes logins or management access (AAA, users, passwords, VTY/console, SSH) - tick 'Allow login and management access changes' to push it"));
+    }
+    if vendor == "fortinet" {
+        if c.starts_with('#') { return Err("comment lines ('#') are not sent - remove them".into()); }
+        if FREE_TEXT_FORTI.is_match(c) { return Ok(()); }
+        if DENY_FORTI.is_match(c) { return Err(format!("not allowed in a configuration change: '{c}' (saving, the revert timer, execute / diagnose commands and deleting entries are done by NETCOLLECT itself or not at all)")); }
+        return Ok(());
     }
     if FREE_TEXT.is_match(c) { return Ok(()); }
     if DENY_CONFIG.is_match(c) { return Err(format!("not allowed in a configuration change: '{c}' (save, reload, erase, copy, boot, rollback and leaving configuration mode are done by NETCOLLECT itself or not at all)")); }
@@ -290,6 +332,26 @@ mod tests {
         for v in VENDORS {
             for c in paging(v) { assert!(is_allowed(c), "{c}"); }
             for c in commands(v).unwrap() { assert!(is_allowed(c), "{c}"); }
+        }
+    }
+    #[test]
+    fn forti_rules() {
+        for c in ["config switch vlan", "edit 30", "set description GUEST", "next", "end", "config switch interface", "edit port49", "edit \"port49\"", "set allowed-vlans 10,20-30,40"] {
+            assert!(check_change("fortinet", c).is_ok(), "{c}");
+        }
+        for c in ["delete 30", "set native-vlan 30", "set allowed-vlans 0", "execute reboot", "unset allowed-vlans", "set description a;b", "config system global", "set cfg-save automatic"] {
+            assert!(check_change("fortinet", c).is_err(), "{c}");
+        }
+        for c in ["config switch interface", "edit port5", "set description \"install closet\"", "set native-vlan 20", "set allowed-vlans 10,20", "set edge-port disabled",
+                  "config port-security", "set port-security-mode 802.1X", "end", "next", "config system global", "set hostname FS-2", "unset description", "config switch physical-port", "set status down"] {
+            assert!(check_config("fortinet", c, false).is_ok(), "{c}");
+        }
+        for c in ["execute reboot", "execute factoryreset", "set cfg-save automatic", "set cfg-revert-timeout 60", "delete 10", "diagnose sys kill 11 1", "set switch-mgmt-mode fortilink", "show", "set description a|b"] {
+            assert!(check_config("fortinet", c, true).is_err(), "{c}");
+        }
+        for c in ["config system admin", "set allowaccess ping https", "set trusthost1 10.0.0.0 255.0.0.0", "set password x", "config user local"] {
+            assert!(check_config("fortinet", c, false).is_err(), "{c}");
+            assert!(check_config("fortinet", c, true).is_ok(), "{c}");
         }
     }
     #[test]
