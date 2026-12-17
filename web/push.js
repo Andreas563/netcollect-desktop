@@ -23,7 +23,7 @@ function pushScript(p, rb, saveAfter) {
   L.push('! 2 · Save the current configuration', x.save);
   if (rb) L.push(`! 3 · Arm the automatic rollback (${rb} min)`, ...x.arm(rb));
   else L.push('! 3 · Automatic rollback: OFF');
-  L.push('! 4 · The change, per port (existing VLANs stay):', ...p.ports.flatMap(x => [`!   ${x.ifName} → ${x.nb || ''}`, `!       ADD:            ${x.vlans.join(',')}`, `!       already tagged: ${x.tagTxt}${x.tagN ? ` (${x.tagN} VLAN${x.tagN > 1 ? 's' : ''} – all stay)` : ''}`, ...(x.unt ? [`!       ${(x.untLabel + ':').padEnd(16)}${x.unt} (not changed)`] : [])]), ...p.cmds);
+  L.push('! 4 · The change', ...(p.create?.length ? [`!   create on this switch: VLAN ${p.create.map(c => c.id + (c.exists ? ' (exists already)' : '')).join(', ')}`] : []), ...(p.ports.length ? ['!   per port (existing VLANs stay):'] : ['!   no port needs tagging']), ...p.ports.flatMap(x => [`!   ${x.ifName} → ${x.nb || ''}`, `!       ADD:            ${x.vlans.join(',')}`, `!       already tagged: ${x.tagTxt}${x.tagN ? ` (${x.tagN} VLAN${x.tagN > 1 ? 's' : ''} – all stay)` : ''}`, ...(x.unt ? [`!       ${(x.untLabel + ':').padEnd(16)}${x.unt} (not changed)`] : [])]), ...p.cmds);
   L.push('! 5 · Validate: log in again, check the new VLAN, that every port kept its old VLANs, LLDP neighbours + STP root');
   L.push(rb ? '! 6 · Only if every check passes – cancel the automatic rollback' + (saveAfter ? ' and save' : '') : '! 6 · Only if every check passes' + (saveAfter ? ' – save' : ''));
   if (rb) L.push(...x.ok);
@@ -122,8 +122,9 @@ function pushPlanFor(S, d, vlans, opts) {
     if (d.vtpMode === 'server') r.warn.push(`VTP server: VLAN ${v.id} is also sent to the VTP clients of this domain`);
     const rename = have && v.name && have.toLowerCase() !== v.name.toLowerCase();
     if (rename) r.warn.push(`VLAN ${v.id} already exists as '${have}' – its name is not changed`);
-    create.push({ id: v.id, name: v.name && !rename ? v.name : '' });
+    create.push({ id: v.id, name: v.name && !rename ? v.name : '', exists: have != null });
   }
+  r.create = create;
   // ports: uplinks / downlinks always, access points when chosen
   const seen = new Set();
   for (const n of pushNeighbours(S, d)) {
@@ -142,7 +143,7 @@ function pushPlanFor(S, d, vlans, opts) {
     } else {
       const trunk = c.mode === 'trunk' || !!c.allowed;
       if (!trunk) { r.skipped.push({ ...item, reason: c.access ? `access port (VLAN ${c.access}) – not changed` : 'not a trunk port – not changed' }); continue; }
-      if (!c.allowed || /^all$/i.test(c.allowed)) { r.skipped.push({ ...item, reason: 'trunk allows all VLANs – already carried' }); continue; }
+      if (!c.allowed || /^all$/i.test(c.allowed)) { r.skipped.push({ ...item, reason: 'trunk allows all VLANs – no tagging needed; it carries the VLAN once the VLAN exists on this switch (it is created below)' }); continue; }
       if (/none/i.test(c.allowed)) { r.skipped.push({ ...item, reason: "trunk allows 'none' – not changed" }); continue; }
       item.vlans = vlans.filter(v => !vlanSpecHas(c.allowed, v.id)).map(v => v.id);
     }
@@ -195,6 +196,14 @@ function pushVlans() {
   return { vlans: out, errs };
 }
 
+/** the VLANs a switch gets created (a trunk that allows all VLANs only carries a VLAN that exists on the switch) */
+function pushCreateHtml(p) {
+  if (!p.create?.length || p.block.length) return '';
+  const nw = p.create.filter(c => !c.exists), ex = p.create.filter(c => c.exists);
+  return `<div style="font-size:12px;margin:0 0 6px;padding:4px 8px;border-left:3px solid var(--accent);border-radius:0 6px 6px 0;white-space:normal">
+    ${nw.length ? `<b>Creates VLAN ${esc(nw.map(c => c.id + (c.name ? ' ' + c.name : '')).join(', '))}</b> on this switch` : ''}${nw.length && ex.length ? '<br>' : ''}${ex.length ? `<span class="muted">VLAN ${esc(ex.map(c => c.id).join(', '))} already exists – sent again (no change)</span>` : ''}
+    ${!p.ports.length && p.skipped.some(x => /allows all/.test(x.reason)) ? '<div class="muted">No port needs tagging: the trunks allow all VLANs, so the VLAN only has to exist here.</div>' : ''}</div>`;
+}
 /** one port in the switch list: the VLANs added (green), then what the port already has (kept) */
 function pushPortHtml(x) {
   const long = x.tagTxt.length > 70, short = long ? x.tagTxt.slice(0, x.tagTxt.lastIndexOf(',', 70)) + ' …' : x.tagTxt;
@@ -279,7 +288,7 @@ function renderPushVlans(pg) {
       return `<tr${R?.state === 'failed' ? ' style="background:color-mix(in srgb,var(--red) 9%,transparent)"' : R?.state === 'done' ? ' style="background:color-mix(in srgb,var(--green) 7%,transparent)"' : ''}>
         <td><input type="checkbox" style="width:auto" data-psel="${S.id}" ${st.sel[S.id] && can ? 'checked' : ''} ${!can || running ? 'disabled' : ''}></td><td>${i + 1}</td>
         <td>${swLink(S)} <span class="mono muted">${esc(S.ip || '')}</span></td><td>${esc(p.os === 'nxos' ? 'Cisco NX-OS' : VENDORS[S.vendor] || S.vendor || '')}</td>
-        <td>${p.ports.map(x => `<div style="white-space:nowrap" title="${esc(x.why)}"><label style="cursor:pointer"><input type="checkbox" data-pport="${S.id}|${x.key}" checked ${running ? 'disabled' : ''} style="vertical-align:middle;width:auto;margin:0 4px 0 0"> <span class="mono">${esc(x.ifName)}</span> → ${esc(x.nb || '')} ${x.kind === 'ap' ? pbadge('AP', 'info') : ''} <span class="muted">· ${esc(x.why)}</span></label>${pushPortHtml(x)}</div>`).join('') || '<span class="muted">–</span>'}</td>
+        <td>${pushCreateHtml(p)}${p.ports.map(x => `<div style="white-space:nowrap" title="${esc(x.why)}"><label style="cursor:pointer"><input type="checkbox" data-pport="${S.id}|${x.key}" checked ${running ? 'disabled' : ''} style="vertical-align:middle;width:auto;margin:0 4px 0 0"> <span class="mono">${esc(x.ifName)}</span> → ${esc(x.nb || '')} ${x.kind === 'ap' ? pbadge('AP', 'info') : ''} <span class="muted">· ${esc(x.why)}</span></label>${pushPortHtml(x)}</div>`).join('') || (p.create?.length && !p.block.length ? '' : '<span class="muted">–</span>')}</td>
         <td style="font-size:12px">${p.skipped.map(x => `<div>${x.reason === 'unticked by you' ? `<label style="cursor:pointer"><input type="checkbox" data-pport="${S.id}|${x.key}" ${running ? 'disabled' : ''} style="vertical-align:middle;width:auto;margin:0 4px 0 0"> ` : ''}<span class="mono">${esc(x.ifName)}</span> → ${esc(x.nb || '')}: <span class="muted">${esc(x.reason)}${x.now ? ` (now: ${esc(x.now)})` : ''}</span>${x.reason === 'unticked by you' ? '</label>' : ''}</div>`).join('') || '<span class="muted">–</span>'}</td>
         <td style="font-size:12px">${p.block.map(b => `<div>${pbadge('cannot push', 'warn')} ${esc(b)}</div>`).join('')}${p.warn.map(w => `<div style="color:var(--amber)">⚠ ${esc(w)}</div>`).join('')}${R ? `<div><b>${esc(stepTxt(R.state === 'running' ? R.step : R.state))}</b>${R.msg ? ' – ' + esc(R.msg) : ''}</div>` : ''}</td>
         <td style="white-space:nowrap">${can && !running ? `<button class="btn sm" data-pone="${S.id}">Push…</button> <button class="btn sm ghost" data-pdry="${S.id}">Dry run</button>` : ''} <button class="btn sm ghost" data-pcmd="${S.id}">Commands</button>${S.ip ? ` <button class="btn sm ghost" data-pssh="${S.id}" title="Open an SSH session to this switch – for troubleshooting">SSH</button>` : ''}${APP && S.ip ? ` <button class="btn sm ghost" data-pcol="${S.id}" title="Collect this switch again (read-only) without leaving this page">⟳ Collect</button>` : ''}</td></tr>
