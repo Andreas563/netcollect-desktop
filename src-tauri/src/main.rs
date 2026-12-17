@@ -156,6 +156,7 @@ fn main() {
             let h = app.handle().clone();
             let h2 = app.handle().clone();
             let h3 = app.handle().clone();
+            let h4 = app.handle().clone();
             ncore::set_hooks(ncore::Hooks {
                 quit: Box::new(move || {
                     let h = h.clone();
@@ -178,6 +179,14 @@ fn main() {
                         d = d.set_parent(&w);
                     }
                     d.blocking_save_file().and_then(|p| p.into_path().ok())
+                }),
+                open_dialog: Box::new(move |title, exts| {
+                    let mut d = h4.dialog().file().set_title(title);
+                    if !exts.is_empty() { d = d.add_filter("Firmware images", exts).add_filter("All files", &["*"]); }
+                    if let Some(w) = h4.get_webview_window("main") {
+                        d = d.set_parent(&w);
+                    }
+                    d.blocking_pick_file().and_then(|p| p.into_path().ok())
                 }),
                 open_window: Box::new(move |what, arg| {
                     if what != "ping" { return Err("unknown window".into()); }
