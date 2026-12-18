@@ -1,13 +1,18 @@
-/* ===================== Switch log parser (Cisco / Aruba / AOS-CX / FortiSwitch) ===================== */
+/* ===================== Switch log parser (Cisco / Aruba / AOS-CX / FortiSwitch / H3C-HPE Comware) ===================== */
 const Parser = (() => {
   const ROLE = { root: 'Root', desg: 'Designated', designated: 'Designated', altn: 'Alternate', alternate: 'Alternate',
-    back: 'Backup', backup: 'Backup', mstr: 'Master', master: 'Master', disabled: 'Disabled', disa: 'Disabled', 'root-inc': 'Inconsistent' };
+    back: 'Backup', backup: 'Backup', mstr: 'Master', master: 'Master', disabled: 'Disabled', disa: 'Disabled', 'root-inc': 'Inconsistent', desi: 'Designated', alte: 'Alternate', mast: 'Master' };
   const STATE = { fwd: 'Forwarding', forwarding: 'Forwarding', blk: 'Blocking', blocking: 'Blocking', discarding: 'Blocking',
     dsc: 'Blocking', lrn: 'Learning', learning: 'Learning', lis: 'Listening', listening: 'Listening', down: 'Down',
     'bkn*': 'Broken', bkn: 'Broken', disabled: 'Disabled', 'err-disabled': 'Down' };
+  // Comware writes the long form in the configuration, STP and LLDP ("Ten-GigabitEthernet1/0/49") and the short one in
+  // tables ("XGE1/0/49"): both give the same key
   const IFMAP = [[/^tengigabitethernet/i, 'te'], [/^twentyfivegige?/i, 'twe'], [/^fortygigabitethernet/i, 'fo'],
     [/^hundredgige?/i, 'hu'], [/^gigabitethernet/i, 'gi'], [/^fastethernet/i, 'fa'], [/^port-channel/i, 'po'],
-    [/^ethernet/i, 'eth'], [/^appgigabitethernet/i, 'ap']];
+    [/^ethernet/i, 'eth'], [/^appgigabitethernet/i, 'ap'],
+    [/^ten-gigabitethernet/i, 'te'], [/^xge(?=\d)/i, 'te'], [/^twenty-fivegige/i, 'twe'], [/^wge(?=\d)/i, 'twe'], [/^fortygige/i, 'fo'], [/^fge(?=\d)/i, 'fo'],
+    [/^hge(?=\d)/i, 'hu'], [/^m-gigabitethernet/i, 'mge'], [/^ge(?=\d)/i, 'gi'], [/^bridge-aggregation/i, 'bagg'], [/^route-aggregation/i, 'ragg'],
+    [/^vlan-interface/i, 'vlan'], [/^loopback/i, 'loopback']];
 
   const normPort = p => {
     let s = String(p || '').trim();
@@ -41,7 +46,8 @@ const Parser = (() => {
   }
 
   // ---------------------------------------------------------------- sections
-  const CMD_RE = /^\s*([A-Za-z0-9_.\-\/]+(?:\s*\([^)]*\))?)\s*[#>]\s*((?:show|get|diagnose|display|sh)\b.*)$/i;
+  // "SW1# show …", "SW1(config)# …", Comware "<SW1> display …" / "[SW1] display …"
+  const CMD_RE = /^\s*[<\[]?([A-Za-z0-9_.\-\/]+(?:\s*\([^)]*\))?)\s*[#>\]]\s*((?:show|get|diagnose|display|sh)\b.*)$/i;
   function sections(text) {
     const lines = text.replace(/\r\n?/g, '\n').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split('\n');
     const out = [];
@@ -64,6 +70,7 @@ const Parser = (() => {
 
   function detectVendor(text, meta) {
     if (meta.vendor && meta.vendor !== 'auto') return meta.vendor;
+    if (/Comware Software|display current-configuration|display stp brief|^\s*sysname\s/im.test(text)) return 'comware';
     if (/AOS-CX|ArubaOS-CX|!Version AOS-CX|show lldp neighbor-info/i.test(text)) return 'arubacx';
     if (/Configuration Editor; Created on release|Image stamp|show lldp info remote-device|ProCurve/i.test(text)) return 'aruba';
     if (/FortiSwitch|config switch (interface|stp)|get switch lldp/i.test(text)) return 'fortinet';
@@ -475,10 +482,11 @@ const Parser = (() => {
 
   function parseMstCfg(lines) {
     const r = {};
-    for (const l of lines) {
+    for (const l0 of lines) {
       let m;
-      if ((m = l.match(/(?:MST config ID|Configuration Name|config name)\s*:\s*(\S+)/i))) r.region = m[1];
-      if ((m = l.match(/(?:MST config revision|Configuration Revision|revision)\s*:\s*(\d+)/i))) r.revision = m[1];
+      const l = l0.replace(/(\d+)\s+to\s+(\d+)/gi, '$1-$2');   // Comware: "10 to 20"
+      if ((m = l.match(/(?:MST config ID|Configuration Name|config name|Region name)\s*:\s*(\S+)/i))) r.region = m[1];
+      if ((m = l.match(/(?:MST config revision|Configuration Revision|revision|Revision level)\s*:\s*(\d+)/i))) r.revision = m[1];
       if ((m = l.match(/digest\s*:\s*(\S+)/i))) r.digest = m[1].toLowerCase();
       // instance → VLAN table ("1   10,20-30")
       if ((m = l.match(/^\s*(?:MST|Instance\s*)?0*(\d{1,2})\s+(\d[\d,\- ]*)\s*$/i)) && +m[1] > 0 && +m[1] <= 64) (r.instances ||= {})['MST' + (+m[1])] = m[2].replace(/\s+/g, '');
@@ -557,6 +565,10 @@ const Parser = (() => {
       let t = raw.trim(); let m;
       if (!t) continue;
       if ((m = t.match(/^Neighbor learned on port\s+(\S+)/i))) { flush(); cur = { local: m[1] }; continue; }
+      // Comware: "LLDP neighbor-information of port 49[Ten-GigabitEthernet1/0/49]:", then one block per neighbour index
+      if ((m = t.match(/^LLDP neighbor-information of port\s+\S*?\[([^\]]+)\]/i))) { flush(); cur = { local: m[1].trim() }; continue; }
+      if ((m = t.match(/^(?:LLDP )?neighbor index\s*:\s*(\d+)/i))) { if (cur && (cur.sysName || cur.chassis)) { const l = cur.local; flush(); cur = { local: l }; } continue; }
+      if ((m = t.match(/^(ChassisID|PortID)\/subtype\s*:\s*(.+)$/i))) { cur ||= {}; const v = m[2].trim().replace(/\/(MAC address|Interface name|Interface alias|Locally assigned|Network address.*|Port component|Chassis component|Agent circuit ID)$/i, ''); if (/^chassis/i.test(m[1])) cur.chassis ||= v; else cur.portId ||= v; continue; }
       if ((m = t.match(/^Interface:\s*([^,]+),\s*Port ID \(outgoing port\):\s*(\S+)/i))) { cur ||= {}; cur.local = m[1].trim(); cur.portId = m[2]; continue; }
       if ((m = t.match(/^Platform:\s*([^,]+),\s*Capabilities:\s*(.+)$/i))) { cur ||= {}; cur.platform = m[1].trim(); cur.caps = m[2].trim(); continue; }
       if ((m = t.match(/^IP(?:v4)? address:\s*(\d+\.\d+\.\d+\.\d+)/i)) || (m = t.match(/^IP:\s*(\d+\.\d+\.\d+\.\d+)/i)) || (m = t.match(/^IPv4\s+(\d+\.\d+\.\d+\.\d+)/i))) { if (cur && !cur.mgmt) cur.mgmt = m[1]; continue; }
@@ -613,6 +625,13 @@ const Parser = (() => {
     if ((m = t.match(/Serial Number\s*:\s*(\S+)/i)) || (m = t.match(/System Serial Number\s*:\s*(\S+)/i)) || (m = t.match(/Serial-Number\s*:\s*(\S+)/i))) r.serial = m[1];
     if ((m = t.match(/(?:Base MAC Addr(?:ess)?|System MAC|Base Ethernet MAC Address)\s*:\s*(\S+)/i))) r.baseMac = normMac(m[1]);
     if ((m = t.match(/Hostname\s*:\s*(\S+)/i))) r.hostname = m[1];
+    // Comware: "H3C Comware Software, Version 7.1.064, Release 3208P05" / "HPE FF 5940 48XGT 6QSFP+ Switch uptime is …";
+    // "display device manuinfo": DEVICE_NAME, DEVICE_SERIAL_NUMBER, MAC_ADDRESS (first slot)
+    if ((m = t.match(/Comware Software,?\s+Version\s+([\d.]+),\s*(?:Release|ESS|Feature)\s+(\S+)/i))) r.version = m[1] + ', Release ' + m[2];
+    if ((m = t.match(/^\s*(?:H3C|HPE?|HP)\s+(.+?)\s+uptime is/im))) r.model ||= m[1].replace(/\s+with\s+.*$/i, '').trim();
+    if ((m = t.match(/^\s*DEVICE_NAME\s*:\s*(.+?)\s*$/im))) r.model = m[1];
+    if ((m = t.match(/^\s*DEVICE_SERIAL_NUMBER\s*:\s*(\S+)/im))) r.serial = m[1];
+    if ((m = t.match(/^\s*MAC_ADDRESS\s*:\s*(\S+)/im))) r.baseMac ||= normMac(m[1]);
     return r;
   }
 
@@ -731,7 +750,7 @@ const Parser = (() => {
   }
 
   // ---------------------------------------------------------------- stacking / VSF and MC-LAG / VSX
-  function cfgLines(secs) { const o = []; for (const s of secs) if (/^(show running-config|show run|show)$/.test(s.cmd)) for (const l of s.lines) o.push(l); return o; }   // no push(...lines): a big config has more lines than a call may have arguments
+  function cfgLines(secs) { const o = []; for (const s of secs) if (/^(show running-config|show run|show|display current-configuration)$/.test(s.cmd)) for (const l of s.lines) o.push(l); return o; }   // no push(...lines): a big config has more lines than a call may have arguments
   /** a stack is only reported when one switch has interfaces of more than one member: 1/1/1 + 2/1/1, 1/24 + 2/24, Gi1/0/1 + Gi2/0/1 */
   function stackInfo(secs, vendor, out) {
     const names = new Set([...Object.keys(out.ports || {}), ...Object.keys(out.ifs || {})]);
@@ -743,7 +762,7 @@ const Parser = (() => {
       else if ((m = n.match(/^[A-Za-z-]+(\d+)\/0\/\d+$/))) members.add(+m[1]);            // Cisco StackWise: Gi2/0/1
     }
     if (members.size < 2) return null;
-    const tech = vendor === 'cisco' ? 'StackWise' : vendor === 'arubacx' ? 'VSF' : 'VSF / stacking';
+    const tech = vendor === 'cisco' ? 'StackWise' : vendor === 'arubacx' ? 'VSF' : vendor === 'comware' ? 'IRF' : 'VSF / stacking';
     return { members: [...members].sort((a, b) => a - b), count: members.size, tech };
   }
   function mclagInfo(secs, vendor) {
@@ -763,6 +782,10 @@ const Parser = (() => {
       if ((m = t.match(/^vpc domain\s+(\d+)/i))) { r.type = 'vPC'; r.domain = m[1]; }
       if ((m = t.match(/^peer-keepalive destination\s+(\S+)/i))) r.peerIp ||= m[1];
       if (/^set mclag(-icl)? enable/i.test(t)) r.type ||= 'MC-LAG';
+      // Comware DRNI (distributed resilient network interconnect)
+      if ((m = t.match(/^drni intra-portal-port\s+\d+/i)) && /^\S/.test(l)) { r.type ||= 'DRNI'; }
+      if ((m = t.match(/^port drni intra-portal-port/i))) r.type ||= 'DRNI';
+      if ((m = t.match(/^drni keepalive ip destination\s+(\S+)/i))) { r.type ||= 'DRNI'; r.peerIp = m[1]; }
     }
     // "show vsx status" only confirms VSX when it reports a role - on other switches it just says VSX is not configured
     for (const s of pick(secs, /^show vsx (status|brief)/)) {
@@ -790,6 +813,9 @@ const Parser = (() => {
     // ProVision / FortiSwitch / Unix: Sat Dec  5 21:40:01 [CET] 2026
     if ((m = txt.match(new RegExp('^.*?' + WD + '\\s+' + MN + '\\s+(\\d{1,2})\\s+(\\d{1,2}):(\\d{2}):(\\d{2})\\s+(?:([a-z]{2,5})\\s+)?(\\d{4}).*$', 'im'))))
       return mk(m[7], MON[m[1].toLowerCase()], m[2], m[3], m[4], m[5], m[6], m[0]);
+    // Comware: 14:10:35.123 CET Fri 12/18/2026 (month/day/year)
+    if ((m = txt.match(new RegExp('^.*?(\\d{1,2}):(\\d{2}):(\\d{2})(?:\\.\\d+)?\\s+(?:([a-z][\\w+-]{1,15})\\s+)?' + WD + '\\s+(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4}).*$', 'im'))))
+      return mk(m[7], +m[5] - 1, m[6], m[1], m[2], m[3], m[4], m[0]);
     // ISO-like: 2026-12-05 21:40:01 [zone]
     if ((m = txt.match(/^.*?(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\s+([A-Za-z]{2,5})\b)?.*$/m)))
       return mk(m[1], +m[2] - 1, m[3], m[4], m[5], m[6], m[7], m[0]);
@@ -804,16 +830,16 @@ const Parser = (() => {
     let synced = null;
     if (/clock is unsynchronized|not synchronized|unsynchroni[sz]ed|synchroni[sz]ed\s*:\s*no\b|status\s*:\s*(unsync|not sync)/i.test(t)) synced = false;
     else if (/clock is synchronized|synchroni[sz]ed to|synchroni[sz]ed\s*:\s*yes\b|synchronized with|status\s*:\s*synchroni[sz]ed/i.test(t)) synced = true;
-    const ref = (t.match(/(?:reference is|synchroni[sz]ed to(?: ntp server)?|server address\s*:)\s*([\w.:\-]+)/i) || [])[1] || '';
+    const ref = (t.match(/(?:reference is|synchroni[sz]ed to(?: ntp server)?|server address\s*:|reference clock id\s*:|system peer\s*:)\s*([\w.:\-]+)/i) || [])[1] || '';
     const stratum = (t.match(/stratum\s*:?\s*(\d+)/i) || [])[1] || '';
     return { synced, ref, stratum };
   }
   function clockInfo(meta, secs, vendor, cfgNtp) {
-    const cs = pick(secs, /^(show (clock|time)$|get system status)/);
+    const cs = pick(secs, /^(show (clock|time)$|get system status|display clock$)/);
     let clk = null;
     for (const s of cs) { const lines = /get system status/.test(s.cmd) ? s.lines.filter(l => /system time/i.test(l)).map(l => l.replace(/^.*system time\s*:\s*/i, '')) : s.lines; clk = parseClock(lines) || clk; }
     const ntp = { servers: [], mode: '', enabled: null, timezone: '', dst: '', ...(cfgNtp || {}) };
-    for (const s of pick(secs, /^(show (ntp status|sntp|ntp associations)|diagnose sys ntp status)/)) { const st = parseNtpStatus(s.lines); if (st) { if (st.synced != null && ntp.synced == null) ntp.synced = st.synced; ntp.ref ||= st.ref; ntp.stratum ||= st.stratum; } }
+    for (const s of pick(secs, /^(show (ntp status|sntp|ntp associations)|diagnose sys ntp status|display (ntp-service|sntp) status)/)) { const st = parseNtpStatus(s.lines); if (st) { if (st.synced != null && ntp.synced == null) ntp.synced = st.synced; ntp.ref ||= st.ref; ntp.stratum ||= st.stratum; } }
     if (clk?.noAuth && ntp.synced == null && vendor === 'cisco') ntp.synced = false;
     // FortiSwitch "diagnose sys ntp status": the servers in use (a managed switch gets them from the FortiGate, not from its own config)
     for (const s of pick(secs, /^diagnose sys ntp status$/)) for (const l of s.lines) { const m = l.match(/server\(([^)\s]+)\)/i); if (m && !ntp.servers.includes(m[1])) { ntp.servers = [...ntp.servers, m[1]]; if (ntp.enabled == null) ntp.enabled = true; } }
@@ -912,6 +938,287 @@ const Parser = (() => {
       }
     }
     return out.filter(r => !/^127\./.test(r.prefix));
+  }
+
+  // ---------------------------------------------------------------- H3C / HPE Comware 5 and 7
+  // "display current-configuration": blocks start unindented ("interface X", "vlan 10", "ospf 1", "stp region-configuration")
+  // and end with a "#" line; global settings are indented by one space between "#" lines.
+  const CW_RANGE = spec => { const out = []; const t = String(spec).trim().split(/\s+/); for (let i = 0; i < t.length; i++) { if (t[i + 1] === 'to' && /^\d+$/.test(t[i]) && /^\d+$/.test(t[i + 2] || '')) { out.push(t[i] + '-' + t[i + 2]); i += 2; } else if (/^\d+$/.test(t[i])) out.push(t[i]); else if (/^all$/i.test(t[i])) return ['all']; } return out; };
+  function parseConfigComware(lines) {
+    const r = { hostname: '', ports: {}, mgmtIps: [], stp: {}, ntp: { servers: [], mode: '', enabled: null, timezone: '', dst: '' }, model: '', version: '', location: '', l3Ifs: [], ipRouting: false, defaultGw: '', staticRoutes: [] };
+    r.l3 = { meta: {}, vrfs: [], ospf: null, bgp: null };
+    const maskLen = m => /^\d{1,2}$/.test(m) ? +m : m.split('.').reduce((a, o) => a + ((+o).toString(2).match(/1/g) || []).length, 0);
+    const port = p => (r.ports[normPort(p)] ||= { name: p, desc: '', edge: false, bpduGuard: false, bpduFilter: false, bpduTimeout: null, rootGuard: false, loopGuard: false, loopProtect: false, shutdown: false, mode: '', access: '', allowed: '', native: '', lag: '', untagged: [], tagged: [], dot1x: false, macAuth: false });
+    const l3m = n => (r.l3.meta[String(n).toLowerCase().replace(/\s+/g, '')] ||= { helpers: [], vrf: '', fhrp: [], ospf: '', shutdown: false, pim: false });
+    let blk = '', cur = null, l3 = '', shutInt = null; const trunkUndo = new Map(), trunkPerm = new Map(), hyb = new Map();
+    const vrrp = (n, g) => { const o = l3m(n); let f = o.fhrp.find(x => x.type === 'VRRP' && x.group === g); if (!f) { f = { type: 'VRRP', group: g, vip: '', preempt: true }; o.fhrp.push(f); } return f; };
+    for (const raw of lines) {
+      const line = raw.replace(/\s+$/, ''), t = line.trim(); let m;
+      if (!t) continue;
+      if (t === '#' || /^return$/i.test(t)) { blk = ''; cur = null; l3 = ''; continue; }
+      if (/^\S/.test(line)) {
+        blk = 'other'; cur = null; l3 = '';
+        if ((m = t.match(/^interface\s+(\S+)/i))) {
+          const name = m[1];
+          if (/^(null|inloopback|register-tunnel)/i.test(name)) { blk = 'other'; continue; }
+          if (/^(vlan-interface|loopback|m-gigabitethernet|m-ethernet|route-aggregation|tunnel)/i.test(name)) { blk = 'l3'; l3 = name; continue; }
+          cur = port(name); blk = 'if'; continue;
+        }
+        if ((m = t.match(/^vlan\s+(\d+)$/i))) { blk = 'vlan'; continue; }
+        if (/^stp region-configuration/i.test(t)) { blk = 'region'; continue; }
+        if ((m = t.match(/^ospf(?:\s+(\d+))?(?:\s+router-id\s+(\S+))?/i))) { blk = 'ospf'; r.l3.ospf ||= { process: m[1] || '1', routerId: m[2] || '', areas: [], networks: [], redistribute: [] }; r.ipRouting = true; continue; }
+        if ((m = t.match(/^bgp\s+(\d+)/i))) { blk = 'bgp'; r.l3.bgp ||= { asn: m[1], routerId: '', neighbors: [] }; r.ipRouting = true; continue; }
+        if ((m = t.match(/^ip vpn-instance\s+(\S+)/i))) { if (!r.l3.vrfs.includes(m[1])) r.l3.vrfs.push(m[1]); continue; }
+        if (/^(radius|hwtacacs) scheme/i.test(t)) { blk = 'aaa'; continue; }
+        continue;
+      }
+      if (blk === 'if' && cur) {
+        if ((m = t.match(/^description\s+(.*)$/i))) cur.desc = m[1];
+        else if (/^shutdown$/i.test(t)) cur.shutdown = true;
+        else if ((m = t.match(/^port link-type\s+(access|trunk|hybrid)/i))) cur.mode = m[1].toLowerCase();
+        else if ((m = t.match(/^port access vlan\s+(\d+)/i))) cur.access = m[1];
+        else if ((m = t.match(/^port trunk permit vlan\s+(.+)$/i))) { const k = normPort(cur.name); trunkPerm.set(k, [...(trunkPerm.get(k) || []), ...CW_RANGE(m[1])]); }
+        else if ((m = t.match(/^undo port trunk permit vlan\s+(.+)$/i))) { const k = normPort(cur.name); trunkUndo.set(k, [...(trunkUndo.get(k) || []), ...CW_RANGE(m[1])]); }
+        else if ((m = t.match(/^port (?:trunk|hybrid) pvid vlan\s+(\d+)/i))) cur.native = m[1];
+        else if ((m = t.match(/^port hybrid vlan\s+(.+?)\s+(tagged|untagged)$/i))) { const k = normPort(cur.name), h = hyb.get(k) || { t: [], u: [] }; (/^un/i.test(m[2]) ? h.u : h.t).push(...CW_RANGE(m[1])); hyb.set(k, h); }
+        else if (/^stp edged-port(\s+enable)?$/i.test(t)) cur.edge = true;
+        else if (/^undo stp edged-port/i.test(t)) cur.edge = false;
+        else if (/^stp root-protection/i.test(t)) cur.rootGuard = true;
+        else if (/^stp loop-protection/i.test(t)) cur.loopGuard = true;
+        else if (/^stp (port )?bpdu-protection( enable)?$/i.test(t)) cur.bpduGuard = true;
+        else if (/^stp (port )?bpdu-filter/i.test(t)) cur.bpduFilter = true;
+        else if (/^undo stp enable$/i.test(t)) cur.stpOn = false;
+        else if (/^loopback-detection (enable|action)/i.test(t)) cur.loopProtect = true;
+        else if ((m = t.match(/^port link-aggregation group\s+(\d+)/i))) cur.lag = 'Bridge-Aggregation' + m[1];
+        else if (/^dot1x$|^dot1x port-(method|control)/i.test(t)) cur.dot1x = true;
+        else if (/^mac-authentication$/i.test(t)) cur.macAuth = true;
+        else if ((m = t.match(/^port-security port-mode\s+(\S+)/i))) { if (/userlogin|secure-ext|or-mac|and-mac|ext/i.test(m[1]) && !/^mac-auth/i.test(m[1])) cur.dot1x = true; if (/mac/i.test(m[1])) cur.macAuth = true; }
+        else if (/^port link-mode route/i.test(t)) cur.routed = true;
+        else if ((m = t.match(/^ip address\s+(\d+\.\d+\.\d+\.\d+)\s+(\S+)(\s+sub)?/i))) r.l3Ifs.push({ name: cur.name, ip: m[1] + '/' + maskLen(m[2]), routed: true, secondary: !!m[3] });
+        continue;
+      }
+      if (blk === 'l3') {
+        if ((m = t.match(/^ip address\s+(\d+\.\d+\.\d+\.\d+)\s+(\S+)(\s+sub)?/i))) { r.mgmtIps.push(m[1]); r.l3Ifs.push({ name: l3, ip: m[1] + '/' + maskLen(m[2]), secondary: !!m[3] }); }
+        else if ((m = t.match(/^description\s+(.*)$/i))) l3m(l3).vname = m[1];
+        else if ((m = t.match(/^vrrp vrid\s+(\d+)\s+virtual-ip\s+(\d+\.\d+\.\d+\.\d+)/i))) { const f = vrrp(l3, m[1]); if (!f.vip) f.vip = m[2]; else (f.extra ||= []).push(m[2]); }
+        else if ((m = t.match(/^vrrp vrid\s+(\d+)\s+priority\s+(\d+)/i))) vrrp(l3, m[1]).prio = +m[2];
+        else if ((m = t.match(/^undo vrrp vrid\s+(\d+)\s+preempt-mode/i))) vrrp(l3, m[1]).preempt = false;
+        else if ((m = t.match(/^dhcp relay server-address\s+(\d+\.\d+\.\d+\.\d+)/i))) l3m(l3).helpers.push(m[1]);
+        else if ((m = t.match(/^ip binding vpn-instance\s+(\S+)/i))) l3m(l3).vrf = m[1];
+        else if ((m = t.match(/^ospf\s+\d+\s+area\s+(\S+)/i))) l3m(l3).ospf = m[1];
+        else if (/^pim (sm|dm)/i.test(t)) l3m(l3).pim = true;
+        else if (/^shutdown$/i.test(t)) l3m(l3).shutdown = true;
+        continue;
+      }
+      if (blk === 'region') {
+        if ((m = t.match(/^region-name\s+(.+)$/i))) r.stp.region = m[1].trim();
+        else if ((m = t.match(/^revision-level\s+(\d+)/i))) r.stp.revision = m[1];
+        else if ((m = t.match(/^instance\s+(\d{1,2})\s+vlan\s+(.+)$/i)) && +m[1] > 0) { const k = 'MST' + (+m[1]); (r.stp.instances ||= {})[k] = [r.stp.instances[k], ...CW_RANGE(m[2])].filter(Boolean).join(','); }
+        continue;
+      }
+      if (blk === 'ospf') {
+        if ((m = t.match(/^area\s+(\S+)/i))) { if (!r.l3.ospf.areas.includes(m[1])) r.l3.ospf.areas.push(m[1]); r.l3.ospf._area = m[1]; }
+        else if ((m = t.match(/^network\s+(\S+)\s+(\S+)/i))) r.l3.ospf.networks.push(m[1] + ' ' + m[2] + ' area ' + (r.l3.ospf._area || ''));
+        else if ((m = t.match(/^import-route\s+(\S+)/i))) r.l3.ospf.redistribute.push(m[1]);
+        else if ((m = t.match(/^router-id\s+(\S+)/i))) r.l3.ospf.routerId = m[1];
+        continue;
+      }
+      if (blk === 'bgp') {
+        if ((m = t.match(/^router-id\s+(\S+)/i))) r.l3.bgp.routerId = m[1];
+        else if ((m = t.match(/^peer\s+(\d+\.\d+\.\d+\.\d+)\s+as-number\s+(\d+)/i))) r.l3.bgp.neighbors.push({ ip: m[1], as: m[2] });
+        continue;
+      }
+      if (blk !== '') continue;
+      // global settings (indented, between "#" lines)
+      if ((m = t.match(/^sysname\s+(.+)$/i))) r.hostname = m[1].trim();
+      else if ((m = t.match(/^version\s+([\d.]+),\s*(?:Release|ESS|Feature)\s+(\S+)/i))) r.version = m[1] + ', Release ' + m[2];
+      else if ((m = t.match(/^stp mode\s+(\S+)/i))) r.stp.mode = m[1].toLowerCase();
+      else if (/^stp (global )?enable$/i.test(t)) r.stp.enabledCfg = true;
+      else if (/^undo stp (global )?enable$/i.test(t)) r.stp.disabledCfg = true;
+      else if ((m = t.match(/^stp (?:instance 0 )?priority\s+(\d+)$/i))) r.stp.prioCfg = +m[1];
+      else if ((m = t.match(/^stp (?:instance 0 )?root (primary|secondary)$/i))) r.stp.prioCfg = /primary/i.test(m[1]) ? 0 : 4096;
+      else if (/^stp bpdu-protection$/i.test(t)) r.stp.bpduGuardDefault = true;
+      else if ((m = t.match(/^shutdown-interval\s+(\d+)/i))) shutInt = +m[1];
+      else if ((m = t.match(/^(?:ntp-service unicast-server|sntp unicast-server)\s+(?:ipv6\s+)?(\S+)/i))) { if (!r.ntp.servers.includes(m[1])) r.ntp.servers.push(m[1]); r.ntp.mode ||= /^sntp/i.test(t) ? 'SNTP' : 'NTP'; }
+      else if (/^(ntp-service|sntp) enable$/i.test(t)) r.ntp.enabled = true;
+      else if (/^undo (ntp-service|sntp) enable$/i.test(t)) r.ntp.enabled = false;
+      else if ((m = t.match(/^clock timezone\s+(.+)$/i))) r.ntp.timezone = m[1].trim();
+      else if ((m = t.match(/^clock summer-time\s+(.+)$/i))) r.ntp.dst = m[1].trim();
+      else if ((m = t.match(/^snmp-agent sys-info location\s+(.+)$/i))) r.location = m[1].trim();
+      else if ((m = t.match(/^ip route-static\s+(?:vpn-instance\s+\S+\s+)?(\d+\.\d+\.\d+\.\d+)\s+(\d+\.\d+\.\d+\.\d+|\d{1,2})\s+(.+)$/i))) {
+        const pre = m[1] + '/' + maskLen(m[2]); const rest = m[3].split(/\s+/); const via = rest.find(x => /^\d+\.\d+\.\d+\.\d+$/.test(x)) || ''; const iface = rest[0] && !/^\d/.test(rest[0]) && !/^(preference|tag|description|permanent|track|bfd)$/i.test(rest[0]) ? rest[0] : '';
+        if (pre === '0.0.0.0/0' && via) r.defaultGw ||= via;
+        r.staticRoutes.push({ prefix: pre, via, proto: 'static', iface });
+      }
+    }
+    // VLAN lists: trunk ports permit VLAN 1 unless it is removed; hybrid ports list tagged / untagged VLANs
+    for (const [k, p] of Object.entries(r.ports)) {
+      if (p.mode === 'trunk') {
+        const undo = trunkUndo.get(k) || [];
+        const perm = [...(undo.includes('1') ? [] : ['1']), ...(trunkPerm.get(k) || [])];
+        p.allowed = perm.includes('all') ? 'all' : [...new Set(perm)].join(','); p.native ||= '1';
+        p.untagged = [p.native]; p.tagged = [p.allowed || 'none'];
+      } else if (p.mode === 'hybrid') {
+        const h = hyb.get(k) || { t: [], u: [] }; p.native ||= '1';
+        p.untagged = h.u.length ? [h.u.join(',')] : ['1']; p.tagged = h.t.length ? [h.t.join(',')] : []; p.allowed = h.t.join(',');
+      } else if (!p.routed) {
+        p.mode = 'access'; p.access ||= '1'; p.untagged = [p.access];
+      }
+    }
+    if (r.stp.bpduGuardDefault) for (const p of Object.values(r.ports)) if (p.edge) p.bpduGuard = true;
+    r.stp.bpduTimer = { sec: shutInt ?? 30, set: true, dflt: shutInt == null };
+    if (r.ntp.enabled == null && r.ntp.servers.length) r.ntp.enabled = true;
+    const vifs = r.l3Ifs.filter(x => /^vlan-interface/i.test(x.name) && !x.secondary).length;
+    if (vifs > 1 || r.staticRoutes.some(x => x.prefix !== '0.0.0.0/0')) r.ipRouting = true;
+    if (r.l3.ospf) delete r.l3.ospf._area;
+    return r;
+  }
+  /** "display stp" (per instance and port), "display stp brief" (role / state per port), "display stp root" */
+  const CW_ROLE = { root: 'Root', desi: 'Designated', designated: 'Designated', alte: 'Alternate', alternate: 'Alternate', back: 'Backup', backup: 'Backup', mast: 'Master', master: 'Master', disa: 'Disabled', disabled: 'Disabled' };
+  const CW_STATE = { forwarding: 'Forwarding', discarding: 'Blocking', blocking: 'Blocking', learning: 'Learning', listening: 'Listening', down: 'Down' };
+  function parseStpComware(secs) {
+    const res = { protocol: '', enabled: null, instances: {} };
+    const getInst = id => (res.instances[id] ||= { id, rootPrio: null, rootMac: '', bridgePrio: null, bridgeMac: '', rootPort: '', rootCost: null,
+      isRoot: false, tcCount: null, tcLast: '', tcLastSec: null, tcFrom: '', regionalRootMac: '', ports: {} });
+    const bid = v => { const m = String(v).match(/(\d+)\s*\.\s*([0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4})/i); return m ? { prio: +m[1], mac: normMac(m[2]) } : null; };
+    const cost = v => { const m = String(v).match(/[,/]\s*(\d+)\s*$/); return m ? +m[1] : null; };
+    for (const s of secs.filter(s => /^display stp$/.test(s.cmd))) {
+      let I = null, P = null, pid = {}, rootPid = '', want = '';
+      const done = () => { if (I && rootPid && pid[rootPid] && !I.rootPort) I.rootPort = pid[rootPid]; };
+      for (const raw of s.lines) {
+        const t = raw.trim(); let m;
+        if (!t) continue;
+        if ((m = t.match(/^-+\[(CIST|MSTI\s*(\d+)|VLAN\s*(\d+))(?:\s+Global Info)?\](?:\[Mode\s+(\w+)\])?/i))) {
+          done(); P = null; pid = {}; rootPid = '';
+          I = getInst(m[2] ? 'MST' + +m[2] : m[3] ? 'VLAN' + +m[3] : 'MST0');
+          if (m[4]) { res.protocol ||= m[4].toLowerCase(); res.enabled = true; }
+          continue;
+        }
+        if ((m = t.match(/^-+\[Port\d*\(([^)]+)\)\]\[(\w+)\]/i))) {
+          if (!I) I = getInst('MST0');
+          const k = normPort(m[1]);
+          P = (I.ports[k] ||= { port: m[1], key: k, role: null, state: null, cost: null, edge: null, bpduTx: null, bpduRx: null, tcnTx: null, tcnRx: null });
+          P.state = CW_STATE[m[2].toLowerCase()] || m[2]; want = ''; continue;
+        }
+        if ((m = t.match(/^Protocol status\s*:\s*(\w+)/i))) { res.enabled = /enable/i.test(m[1]); continue; }
+        if ((m = t.match(/^TCN:\s*(\d+)/i)) && P && want) { P[want === 'tx' ? 'tcnTx' : 'tcnRx'] = +m[1]; want = ''; continue; }
+        if (!(m = t.match(/^([A-Za-z][\w .()\/-]*?)\s*:\s*(.*)$/))) continue;
+        const key = m[1].toLowerCase().replace(/\s+/g, ' '), val = m[2].trim();
+        if (!I) I = getInst('MST0');
+        if (!P) {
+          if (/^(cist |msti )?bridge( id)?$/.test(key)) { const b = bid(val); if (b) { I.bridgePrio = b.prio; I.bridgeMac = b.mac; } }
+          else if (/^(cist )?root( id)?\/e?rpc$/.test(key)) { const b = bid(val); if (b) { I.rootPrio = b.prio; I.rootMac = b.mac; } I.rootCost = cost(val); }
+          else if (/^(cist |msti )?regroot( id)?\/irpc$/.test(key)) { const b = bid(val); if (b) { if (I.id === 'MST0') I.regionalRootMac = b.mac; else { I.rootPrio = b.prio; I.rootMac = b.mac; I.rootCost = cost(val); } } }
+          else if (/^(cist |msti )?rootport ?id$/.test(key)) rootPid = val.replace(/\s+/g, '');
+          else if (/^(tc or tcn received|tc received|tc or tcn count|tcn received)$/.test(key)) I.tcCount = +(val.match(/\d+/) || [0])[0];
+          else if (/^time since last tc$/.test(key)) { I.tcLast = val; I.tcLastSec = parseDur(val); }
+          continue;
+        }
+        if (/^port role$/.test(key)) { const r0 = val.split(/\s+/)[0].toLowerCase(); P.role = CW_ROLE[r0] || val; }
+        else if (/^port id$/.test(key)) pid[val.replace(/\s+/g, '')] = P.port;
+        else if (/^port cost/.test(key)) { const c = val.match(/Active\s*=\s*(\d+)/i); if (c) P.cost = +c[1]; }
+        else if (/^port edged$/.test(key)) { const e = val.match(/Active\s*=\s*(\w+)/i); if (e) P.edge = /enable/i.test(e[1]); }
+        else if (/^desg\.? ?bridge\/port$/.test(key)) { const b = bid(val); if (b) P.dsgBridge = b.mac; }
+        else if (/^bpdu sent$/.test(key)) { P.bpduTx = +(val.match(/\d+/) || [0])[0]; want = 'tx'; }
+        else if (/^bpdu received$/.test(key)) { P.bpduRx = +(val.match(/\d+/) || [0])[0]; want = 'rx'; }
+      }
+      done();
+    }
+    for (const s of secs.filter(s => /^display stp brief$/.test(s.cmd))) {
+      const vlanIds = s.lines.some(l => /^\s*VLAN\s+ID\s+Port/i.test(l));
+      for (const raw of s.lines) {
+        const m = raw.trim().match(/^(\d+)\s+(\S+)\s+(ROOT|DESI|ALTE|BACK|MAST|DISA)\s+(FORWARDING|DISCARDING|LEARNING|LISTENING|BLOCKING|DOWN)\b/i);
+        if (!m) continue;
+        const I = getInst((vlanIds ? 'VLAN' : 'MST') + +m[1]), k = normPort(m[2]);
+        const P = (I.ports[k] ||= { port: m[2], key: k, role: null, state: null, cost: null, edge: null, bpduTx: null, bpduRx: null, tcnTx: null, tcnRx: null });
+        P.role = CW_ROLE[m[3].toLowerCase()]; P.state = CW_STATE[m[4].toLowerCase()];
+        if (res.enabled == null) res.enabled = true;
+      }
+    }
+    for (const s of secs.filter(s => /^display stp root$/.test(s.cmd))) {
+      const vlanIds = s.lines.some(l => /^\s*VLAN\s+ID/i.test(l));
+      for (const raw of s.lines) {
+        const m = raw.trim().match(/^(\d+)\s+(\d+)\.([0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4})\s+(\d+)\s+(?:(\d+)\s+)?(\S*)/i);
+        if (!m) continue;
+        const I = getInst((vlanIds ? 'VLAN' : 'MST') + +m[1]);
+        if (I.rootMac === '' && (I.id === 'MST0' || vlanIds)) { I.rootPrio = +m[2]; I.rootMac = normMac(m[3]); }
+        if (I.rootCost == null) I.rootCost = I.id === 'MST0' || vlanIds || m[5] == null ? +m[4] : +m[5];
+        if (!I.rootPort && m[6] && !/^-+$/.test(m[6])) I.rootPort = m[6];
+      }
+    }
+    for (const I of Object.values(res.instances)) {
+      if (I.rootMac && I.bridgeMac && I.rootMac === I.bridgeMac) I.isRoot = true;
+      for (const p of Object.values(I.ports)) { if (!p.role && p.state) p.role = p.state === 'Blocking' ? 'Alternate' : p.state === 'Down' ? 'Disabled' : 'Designated'; }
+      if (!I.rootPort) { const rp = Object.values(I.ports).find(p => p.role === 'Root'); if (rp) I.rootPort = rp.port; }
+      if (I.isRoot) I.rootPort = '';
+    }
+    return res;
+  }
+  /** "display interface brief" (bridge mode table) */
+  function parseIfStatusComware(lines, ifs) {
+    const get = p => (ifs[normPort(p)] ||= { port: p });
+    for (const raw of lines) {
+      const m = raw.trim().match(/^([A-Za-z][\w\-]*\d[\w\/.:]*)\s+(UP|DOWN|ADM(?:\s+DOWN)?|\*DOWN|Stby)\s+(\S+)\s+(\S+)\s+(A|T|H|access|trunk|hybrid)\s+(\d+)\s*(.*)$/i);
+      if (!m) continue;
+      const o = get(m[1]); o.link = /^up$/i.test(m[2]) ? 'up' : 'down'; o.enabled = !/adm/i.test(m[2]);
+      const sp = m[3].match(/^(\d+(?:\.\d+)?)\s*(G|M)/i); o.speed = sp ? String(Math.round(+sp[1] * (/g/i.test(sp[2]) ? 1000 : 1))) : '';
+      o.duplex = /^(f|full)/i.test(m[4]) ? 'full' : /^(h|half)/i.test(m[4]) ? 'half' : '';
+      o.mode = { a: 'access', t: 'trunk', h: 'hybrid' }[m[5][0].toLowerCase()];
+      if (m[7].trim()) o.desc ||= m[7].trim();
+    }
+  }
+  /** "display interface": one block per interface, Comware 7 starts it with the bare name, Comware 5 with "<name> current state : UP" */
+  function parseIfCountersComware(lines, ifs) {
+    let o = null; const get = p => (ifs[normPort(p)] ||= { port: p });
+    const n = x => num(String(x).replace(/^-$/, ''));
+    for (const raw of lines) {
+      const t = raw.trim(); let m;
+      if (!t) continue;
+      if (/^\S/.test(raw) && (m = t.match(/^([A-Za-z][A-Za-z\-]*\d+(?:\/\d+)*(?:[.:]\d+)?)(?:\s+current state\s*:\s*(.+))?$/i))) {
+        o = /^(null|inloopback|register-tunnel)/i.test(m[1]) ? null : get(m[1]);
+        if (o && m[2]) { o.link = /^up/i.test(m[2]) ? 'up' : 'down'; if (/administratively/i.test(m[2])) o.enabled = false; }
+        continue;
+      }
+      if (!o) continue;
+      if ((m = t.match(/^Current state\s*:\s*(.+)$/i))) { o.link = /^up/i.test(m[1]) ? 'up' : 'down'; if (/administratively/i.test(m[1])) o.enabled = false; continue; }
+      if ((m = t.match(/^Description\s*:\s*(.*)$/i))) { if (m[1] && !/ Interface$/.test(m[1])) o.desc ||= m[1]; continue; }
+      if ((m = t.match(/(\d+(?:\.\d+)?)(G|M)bps-speed mode,\s*(full|half)-duplex mode/i))) { o.speed = String(Math.round(+m[1] * (/g/i.test(m[2]) ? 1000 : 1))); o.duplex = m[3].toLowerCase(); continue; }
+      if ((m = t.match(/port hardware type is\s+(\S+)/i))) { o.type = m[1]; continue; }
+      if ((m = t.match(/^Input \(total\)\s*:\s*([\d,]+) packets,\s*([\d,]+|-) bytes/i))) { o.rxPkts = n(m[1]); o.rxBytes = n(m[2]); continue; }
+      if ((m = t.match(/^Output \(total\)\s*:\s*([\d,]+) packets,\s*([\d,]+|-) bytes/i))) { o.txPkts = n(m[1]); o.txBytes = n(m[2]); continue; }
+      if ((m = t.match(/^Input:\s*([\d,]+) input errors/i))) { o.inErrors = n(m[1]); continue; }
+      if ((m = t.match(/^([\d,]+) CRC,/i))) { o.crc = n(m[1]); continue; }
+      if ((m = t.match(/^Output:\s*([\d,]+) output errors/i))) { o.outErrors = n(m[1]); continue; }
+      if ((m = t.match(/([\d,]+) late collisions/i))) { o.lateColl = n(m[1]); continue; }
+      if ((m = t.match(/^Input:.*?([\d,]+) drops/i)) || (m = t.match(/^([\d,]+) input drops/i))) { o.rxDrops = n(m[1]); continue; }
+    }
+  }
+  /** "display transceiver diagnosis interface" / "display transceiver interface" */
+  function parseOpticsComware(lines, ifs) {
+    let o = null, want = false; const get = p => (ifs[normPort(p)] ||= { port: p });
+    for (const raw of lines) {
+      const t = raw.trim(); let m;
+      if ((m = t.match(/^(\S+) transceiver (diagnostic )?information:?$/i))) { o = get(m[1]); o.fiber = true; want = !!m[2]; continue; }
+      if (!o) continue;
+      if (/does not support|absent|no transceiver/i.test(t)) { continue; }
+      if ((m = t.match(/^Transceiver Type\s*:\s*(.+)$/i))) { o.xcvr = m[1].trim(); continue; }
+      if (want && (m = t.match(/^(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)$/))) { o.temp = +m[1]; o.rxPower = +m[4]; o.txPower = +m[5]; want = false; continue; }
+    }
+  }
+  /** "display routing-table": Destination/Mask Proto Pre Cost NextHop Interface (ECMP next hops on lines without a destination) */
+  const CW_PROTO = p => /^direct$/i.test(p) ? 'connected' : /^static$/i.test(p) ? 'static' : /^o_|^ospf/i.test(p) ? 'ospf' : /^bgp/i.test(p) ? 'bgp' : /^rip/i.test(p) ? 'rip' : /^is/i.test(p) ? 'isis' : p.toLowerCase();
+  function parseRoutesComware(lines) {
+    const out = []; let last = null;
+    for (const raw of lines) {
+      const t = raw.trim(); let m;
+      if ((m = t.match(/^(\d+\.\d+\.\d+\.\d+)\/(\d+)\s+(\S+)\s+\d+\s+\d+\s+(\d+\.\d+\.\d+\.\d+)\s+(\S+)/))) {
+        const proto = /^direct$/i.test(m[3]) && /^127\./.test(m[4]) ? 'local' : CW_PROTO(m[3]);
+        last = { prefix: m[1] + '/' + m[2], via: proto === 'connected' || proto === 'local' ? '' : m[4], iface: m[5], proto };
+        out.push(last); continue;
+      }
+      if (last && (m = t.match(/^(\S+)\s+\d+\s+\d+\s+(\d+\.\d+\.\d+\.\d+)\s+(\S+)$/)) && !/^\d/.test(m[1])) out.push({ ...last, via: m[2], iface: m[3], proto: CW_PROTO(m[1]) });
+    }
+    return out.filter(r => !/^127\./.test(r.prefix) && !/^(224|255)\./.test(r.prefix) && r.iface !== 'InLoop0' && r.iface !== 'NULL0');
   }
 
   // ---------------------------------------------------------------- main
@@ -1035,8 +1342,9 @@ const Parser = (() => {
   // ---------------------------------------------------------------- running vs saved configuration
   const CFG_NOISE = [/^(building configuration|current configuration|running configuration|startup configuration|using \d+ out of \d+ bytes)/i,
     /^!\s*(last configuration change|nvram config last updated|no configuration change|time:|version |export-password|command:|startup config saved at|running configuration last done at)/i, /^!\s*$/, /^;.*(configuration editor|created on release)/i,
-    /^ntp clock-period/i, /^feature signature-verification$/i, /^\s*$/, /^--more--/i, /^\s*\^\s*$/, /^(end|exit)$/i];
-  const CFG_RULES = 3;   // raise when the ignore rules change, so stored results are compared again
+    /^ntp clock-period/i, /^feature signature-verification$/i, /^\s*$/, /^--more--/i, /^\s*\^\s*$/, /^(end|exit)$/i,
+    /^#$/, /^return$/i, /^version \d+\.\d+.*,\s*(release|ess|feature)\s/i];
+  const CFG_RULES = 4;   // raise when the ignore rules change, so stored results are compared again
   const CFG_SKIP_BLOCK = /^crypto pki certificate chain\b/i;
   // indented lines carry their block (interface / vlan …) so a difference shows where it is
   function cfgNorm(lines) {
@@ -1046,6 +1354,7 @@ const Parser = (() => {
       // certificate chains (hex dump) are left out of the comparison, with every indented line under them
       if (/^\S/.test(l)) skip = CFG_SKIP_BLOCK.test(l);
       if (skip) continue;
+      if (l.trim() === '#') { parent = ''; continue; }   // Comware: "#" ends a block, the indented lines after it are global
       if (CFG_NOISE.some(r => r.test(l.trim()))) continue;
       if (/^\S/.test(l)) { parent = l; out.push(l); } else out.push((parent ? parent + ' › ' : '') + l.trim());
     }
@@ -1064,8 +1373,33 @@ const Parser = (() => {
   function cfgInfo(lines, vendor) {
     const r = { contact: '', timezone: '', ntp: [], dns: [], domain: '', syslog: [], aaa: [], snmp: [], users: 0, ssh: null, telnet: null, web: null, banner: false, vlans: 0, lldp: null, mgmtVlan: '' };
     const add = (arr, v) => { if (v && !arr.includes(v)) arr.push(v); };
+    let top = '';
     for (const raw of lines) {
       const t = raw.trim(); let m;
+      if (/^\S/.test(raw)) top = t;
+      if (vendor === 'comware') {
+        if (t === '#') top = '';
+        if ((m = t.match(/^snmp-agent sys-info contact\s+(.+)$/i))) r.contact = m[1];
+        if ((m = t.match(/^clock timezone\s+(.+)$/i))) r.timezone = m[1];
+        if ((m = t.match(/^(?:ntp-service|sntp) unicast-server\s+(\S+)/i))) add(r.ntp, m[1]);
+        if ((m = t.match(/^dns server\s+(\d+\.\d+\.\d+\.\d+)/i))) add(r.dns, m[1]);
+        if ((m = t.match(/^dns domain\s+(\S+)/i))) r.domain = m[1];
+        if ((m = t.match(/^info-center loghost\s+(?:vpn-instance\s+\S+\s+)?(\d+\.\d+\.\d+\.\d+)/i))) add(r.syslog, m[1]);
+        if (/^(radius|hwtacacs) scheme/i.test(top) && (m = t.match(/^(?:primary|secondary) authentication\s+(?:ip\s+)?(\d+\.\d+\.\d+\.\d+)/i))) add(r.aaa, (/^hwtacacs/i.test(top) ? 'HWTACACS ' : 'RADIUS ') + m[1]);
+        if (/^snmp-agent community\s/i.test(t)) add(r.snmp, 'v2c');
+        if (/^snmp-agent (usm-user|group) v3/i.test(t)) add(r.snmp, 'v3');
+        if (/^local-user\s+\S+/i.test(t)) r.users++;
+        if (/^(ssh server|stelnet server) enable/i.test(t)) r.ssh = true;
+        if (/^undo (ssh server|stelnet server) enable/i.test(t)) r.ssh = false;
+        if (/^telnet server enable/i.test(t)) r.telnet = true;
+        if (/^undo telnet server enable/i.test(t)) r.telnet = false;
+        if (/^ip https? enable/i.test(t)) r.web = true;
+        if (/^undo ip http enable/i.test(t) && r.web !== true) r.web = false;
+        if (/^header (motd|login|shell|incoming|legal)/i.test(t)) r.banner = true;
+        if (/^undo lldp (global )?enable/i.test(t)) r.lldp = false;
+        if (/^vlan \d+$/i.test(t)) r.vlans++;
+        continue;
+      }
       if ((m = t.match(/^snmp-server (?:system-)?contact\s+"?([^"]+?)"?\s*$/i)) || (m = t.match(/^set contact(?:-info)?\s+"?([^"]+)"?/i))) r.contact = m[1];
       if ((m = t.match(/^(?:clock timezone|time timezone|timezone|set timezone)\s+(.+)$/i))) r.timezone = m[1].replace(/"/g, '');
       if ((m = t.match(/^(?:ntp server|sntp server(?: priority \d+)?|ntp server-ip)\s+(?:vrf \S+\s+)?(\S+)/i)) || (m = t.match(/^set (?:server|ntpserver)\s+"?(\d+\.\d+\.\d+\.\d+)/i))) add(r.ntp, m[1]);
@@ -1097,23 +1431,30 @@ const Parser = (() => {
     const out = { vendor, hostname: '', model: '', version: '', serial: '', mgmtIp: '', uptime: '', uptimeSec: null, collected: meta.collected || '', via: meta.via || 'ssh',
       target: meta.target || '', siteHint: meta.site || '', stp: { protocol: '', enabled: null, instances: {} }, region: {}, ports: {}, lldp: [], location: '', baseMac: '' };
     const prompts = secs.map(s => s.prompt).filter(Boolean);
-    const runSec = pick(secs, /^(show (run|running-config|full-configuration$)|show$|show configuration)/).pop();
-    const cfg = runSec ? parseConfig(runSec.lines, vendor) : null;
+    const runSec = pick(secs, /^(show (run|running-config|full-configuration$)|show$|show configuration|display current-configuration$)/).pop();
+    const cfg = runSec ? (vendor === 'comware' ? parseConfigComware(runSec.lines) : parseConfig(runSec.lines, vendor)) : null;
     if (runSec) {
       out.cfgText = runSec.lines.join('\n');        // kept outside the project file (see cfgStore)
       out.cfgInfo = cfgInfo(runSec.lines, vendor);
-      const startSec = pick(secs, /^show (startup-config|config)$/).pop();
+      const startSec = pick(secs, /^(show (startup-config|config)|display saved-configuration)$/).pop();
       if (startSec) { out.startText = startSec.lines.join('\n'); out.cfgDiff = { ...cfgCompare(runSec.lines, startSec.lines), rules: CFG_RULES }; }
       else if (vendor === 'fortinet') out.cfgDiff = { checked: false, reason: 'FortiSwitch saves every change at once' };
     }
     if (vendor === 'fortinet') out.vlanDefs = fortiVlanDefs(runSec ? runSec.lines : [], pick(secs, /^get switch vlan$/));
+    else if (vendor === 'comware') {
+      // "display vlan brief": VLAN ID, Name, Port (names may contain spaces; Comware's default name is "VLAN 0010")
+      out.vlanDefs = runSec ? vlanDefs(runSec.lines, []) : {};
+      for (const s of pick(secs, /^display vlan brief$/)) for (const l of s.lines) { const m = l.match(/^\s*(\d{1,4})\s{2,}(\S.{0,31}?)(?:\s{2,}|\s*$)/); if (m && +m[1] >= 1 && +m[1] <= 4094) { const v = +m[1]; const nm = /^VLAN \d{4}$/i.test(m[2].trim()) ? '' : m[2].trim(); if (!(v in out.vlanDefs) || (!out.vlanDefs[v] && nm)) out.vlanDefs[v] = nm; } }
+    }
     else if (runSec) out.vlanDefs = vlanDefs(runSec.lines, pick(secs, /^show (vlan brief|vlan|vlans)$/));
     { const v = pick(secs, /^show vtp status$/).flatMap(s => s.lines).join('\n').match(/VTP Operating Mode\s*:\s*(\w+)/i); if (v) out.vtpMode = v[1].toLowerCase(); }
     if (cfg) { out.ports = cfg.ports; out.model = cfg.model; out.version = cfg.version; out.location = cfg.location; Object.assign(out.region, { region: cfg.stp.region, revision: cfg.stp.revision }); out.stpMode = cfg.stp.mode || ''; out.stpForce = cfg.stp.forceVersion || ''; out.stpCfgOn = cfg.stp.enabledCfg ? true : cfg.stp.disabledCfg ? false : null; out.prioCfg = cfg.stp.prioCfg; }
-    for (const s of pick(secs, /^(show (version|system)|get system (status|performance status))/)) {
+    for (const s of pick(secs, /^(show (version|system)|get system (status|performance status)|display (version|device manuinfo))/)) {
       const sys = parseSystem(s.lines);
       for (const k of Object.keys(sys)) if (sys[k] != null && sys[k] !== '' && !out[k]) out[k] = sys[k];
     }
+    // Comware: "display device manuinfo" names the product with its SKU ("HPE FF 5940 48XGT 6QSFP+ JH394A")
+    if (vendor === 'comware') for (const s of pick(secs, /^display device manuinfo$/)) { const m = s.lines.join('\n').match(/^\s*DEVICE_NAME\s*:\s*(?:H3C\s+|HPE?\s+)?(.+?)\s*$/im); if (m && !/^(none|-+)$/i.test(m[1])) { out.model = m[1]; break; } }
     out.hostname = meta.hostname || (cfg && cfg.hostname) || prompts[0] || out.hostname || (fileName || '').replace(/\.(txt|log)$/i, '');
     if (vendor === 'fortinet') {
       for (const s of pick(secs, /^get switch interface$/)) fortiPortSettings(s.lines, out.ports);
@@ -1124,12 +1465,14 @@ const Parser = (() => {
     }
     out.cfgHostname = (cfg && cfg.hostname) || '';   // what the configuration says (the meta header may carry the old name)
     let stp = null;
+    if (vendor === 'comware') { const c = parseStpComware(secs); if (Object.keys(c.instances).length || c.enabled != null) stp = c; }
     const base = pick(secs, /^(show spanning-tree|sh spanning-tree)$/).map(s => parseStp(s.lines)).filter(s => Object.keys(s.instances).length);
     if (base.length) stp = base[base.length - 1];
     for (const s of pick(secs, /^(show spanning-tree (detail|mst\b(?!-)|vlan|instance)|diagnose stp instance|get switch stp instance)/)) stp = mergeStp(stp, parseStp(s.lines));
     if (!stp) stp = { protocol: '', enabled: null, instances: {} };
     for (const s of pick(secs, /^show spanning-tree summary root/)) parseStpSummaryRoot(s.lines, stp);
-    for (const s of pick(secs, /mst-config|mst configuration/)) Object.assign(out.region, Object.fromEntries(Object.entries(parseMstCfg(s.lines)).filter(([, v]) => v)));
+    for (const s of pick(secs, /mst-config|mst configuration|^display stp region-configuration$/)) Object.assign(out.region, Object.fromEntries(Object.entries(parseMstCfg(s.lines)).filter(([, v]) => v)));
+    if (vendor === 'comware' && cfg && cfg.stp.instances && !out.region.instances) out.region.instances = cfg.stp.instances;
     // configured MST instances from the running config, when mst-config output is missing
     if (!out.region.instances) {
       const ins = {};
@@ -1142,13 +1485,18 @@ const Parser = (() => {
     out.stp = stp;
     let ll = [];
     for (const s of pick(secs, /^(show lldp (neighbor-info|neighbors?|info remote-device)|get switch lldp neighbors-summary|show cdp neighbors)$/)) ll = ll.concat(lldpFromSummary(s.lines, vendor));
-    for (const s of pick(secs, /^(show lldp (neighbor-info|neighbors?|info remote-device) (detail|\S+)|get switch lldp neighbors-detail|show cdp neighbors detail)/)) ll = ll.concat(lldpFromDetail(s.lines));
+    for (const s of pick(secs, /^(show lldp (neighbor-info|neighbors?|info remote-device) (detail|\S+)|get switch lldp neighbors-detail|show cdp neighbors detail|display lldp neighbor-information( verbose)?$)/)) ll = ll.concat(lldpFromDetail(s.lines));
     out.lldp = mergeLldp(ll);
     // interfaces
     const ifs = {};
     for (const s of pick(secs, /^(show interfaces? (brief|status)|diagnose switch physical-ports summary)$/)) parseIfStatus(s.lines, ifs);
     for (const s of pick(secs, /^show interfaces?(\s+[\w\/,.-]+)?$/).filter(s => !/brief|status|transceiver/.test(s.cmd))) parseIfCounters(s.lines, ifs);
     for (const s of pick(secs, /^(show interfaces? transceivers?|get switch modules)/)) parseOptics(s.lines, ifs);
+    if (vendor === 'comware') {
+      for (const s of pick(secs, /^display interface brief$/)) parseIfStatusComware(s.lines, ifs);
+      for (const s of pick(secs, /^display interface$/)) parseIfCountersComware(s.lines, ifs);
+      for (const s of pick(secs, /^display transceiver (diagnosis )?interface$/)) parseOpticsComware(s.lines, ifs);
+    }
     for (const [k, o] of Object.entries(ifs)) {
       const c = out.ports[k];
       if (c) { o.desc ||= c.desc; o.untagged = c.untagged; o.tagged = c.tagged; o.dot1x = c.dot1x; o.macAuth = c.macAuth; o.shutdown = c.shutdown; o.lag = c.lag; }
@@ -1162,6 +1510,7 @@ const Parser = (() => {
     out.stack = stackInfo(secs, vendor, out);
     let routes = [];
     for (const s of pick(secs, /^(show ip route|get router info routing-table)/)) routes = routes.concat(parseRoutes(s.lines));
+    for (const s of pick(secs, /^display ip routing-table/)) routes = routes.concat(parseRoutesComware(s.lines));
     if (!routes.length && cfg) routes = cfg.staticRoutes;
     { const seen = new Set(); routes = routes.filter(r => { const k = [r.prefix, r.via, r.iface, r.vrf || 'default', r.proto].join('|'); if (seen.has(k)) return false; seen.add(k); return true; }); }   // 'show ip route' + 'all-vrfs'
     const def = routes.find(r => r.prefix === '0.0.0.0/0' && r.via);
@@ -1172,10 +1521,10 @@ const Parser = (() => {
       ifs: (cfg ? cfg.l3Ifs : []).map(x => { const m = metaOf(x.name); return { ...x, vname: x.vname || m.vname || '', helpers: m.helpers || [], vrf: m.vrf || '', fhrp: (m.fhrp || []).map(f => f.type === 'HSRP' && m.hsrpVer ? { ...f, ver: m.hsrpVer } : f), ospf: m.ospf || '', shutdown: !!m.shutdown, pim: !!m.pim }; }),
       routes: routes.filter(r => r.prefix !== '0.0.0.0/0'), defaults: routes.filter(r => r.prefix === '0.0.0.0/0'),
       vrfs: L.vrfs, ospf: L.ospf, bgp: L.bgp,
-      ospfNbrs: pick(secs, /^show ip ospf neighbor/).flatMap(s => parseOspfNbrs(s.lines)),
-      bgpNbrs: pick(secs, /^show (ip )?bgp (all )?summary|^show bgp all summary/).flatMap(s => parseBgpSum(s.lines)),
+      ospfNbrs: pick(secs, /^show ip ospf neighbor|^display ospf peer$/).flatMap(s => parseOspfNbrs(s.lines)),
+      bgpNbrs: (() => { const b = pick(secs, /^show (ip )?bgp (all )?summary|^show bgp all summary|^display bgp peer ipv4$/).flatMap(s => parseBgpSum(s.lines)); return b.length ? b : pick(secs, /^display bgp peer$/).flatMap(s => parseBgpSum(s.lines)); })(),
       // the command tells the protocol: show standby / show hsrp = HSRP, show vrrp = VRRP
-      fhrpState: pick(secs, /^show (standby brief|hsrp brief|vrrp brief|vrrp)$/).flatMap(s => parseFhrp(s.lines).map(f => ({ ...f, type: /vrrp/i.test(s.cmd || '') ? 'VRRP' : 'HSRP' }))),
+      fhrpState: pick(secs, /^(show (standby brief|hsrp brief|vrrp brief|vrrp)|display vrrp)$/).flatMap(s => parseFhrp(s.lines).map(f => ({ ...f, type: /vrrp/i.test(s.cmd || '') ? 'VRRP' : 'HSRP' }))),
     };
     const extra = out.l3.routes.filter(r => !['connected', 'local', 'direct'].includes(r.proto));
     out.l3.isL3 = out.l3.routing || extra.length > 0 || out.l3.ifs.filter(x => !x.secondary).length > 1 || !!out.l3.ospf || !!out.l3.bgp || out.l3.ifs.some(x => x.fhrp.length || x.helpers.length);

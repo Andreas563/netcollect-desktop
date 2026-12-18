@@ -5,6 +5,11 @@ use regex::Regex;
 static ALLOW: Lazy<Vec<Regex>> = Lazy::new(|| {
     [
         r"(?i)^show(\s+[A-Za-z0-9_\-./:,]+)*$",
+        // H3C / HPE Comware: "display <words>" is its "show"
+        r"(?i)^display(\s+[A-Za-z0-9_\-./:,]+)+$",
+        r"(?i)^screen-length\s+disable$",
+        // file listing (free flash, does a file exist) - read-only on every vendor
+        r"(?i)^dir(\s+[a-z0-9]{2,12}:/?[A-Za-z0-9._\-/]{0,200})?$",
         r"(?i)^get\s+(system\s+(status|global|interface|performance\s+status|flan-cloud-mgr\s+connection-info)|switch(\s+[a-z0-9\-]+){1,3}|switch-controller\s+global|router\s+info\s+routing-table\s+all)$",
         r"(?i)^diagnose\s+(stp\s+instance\s+list|switch\s+physical-ports\s+summary|sys\s+ntp\s+status)$",
         r"(?i)^terminal\s+(length|width)\s+\d{1,3}$",
@@ -25,9 +30,11 @@ pub const DESCRIPTION: &[&str] = &[
     "  get system status|global|interface|performance status|flan-cloud-mgr connection-info   (FortiSwitch)",
     "  get switch <words> | get switch-controller global | get router info routing-table all   (FortiSwitch)",
     "  diagnose stp instance list | diagnose switch physical-ports summary | diagnose sys ntp status   (FortiSwitch)",
-    "  terminal length|width <n>, no page   (paging off for this session only)",
+    "  display <words>              (H3C / HPE Comware; no pipes, no redirects)",
+    "  dir [flash:/<file>]          (file listing)",
+    "  terminal length|width <n>, no page, screen-length disable   (paging off for this session only)",
     "  enable                       (privileged EXEC, not configuration mode)",
-    "  show boot                    (exactly this - the boot image setting)",
+    "  show boot, display boot-loader   (exactly these - the boot image setting)",
     "Blocked anywhere in a command: | ; < > & ` $ and the words redirect, append, tee, write, copy, erase, delete, reload, configure, conf, set, unset, execute, clear, boot, format, debug, reset, shutdown, save.",
     "Sessions are ended by closing the SSH connection - no logout or save prompts are answered.",
     "Push changes: lines that change logins or management access (AAA login/enable/exec, users, passwords, TACACS+, VTY/console, SSH server, management ACLs) are refused unless 'Allow login and management access changes' is ticked, and then only with the rollback timer on.",
@@ -36,7 +43,7 @@ pub const DESCRIPTION: &[&str] = &[
 ];
 
 /// read-only commands that contain a blocked word ("boot") but only display: allowed exactly as written
-pub const READ_EXACT: &[&str] = &["show boot"];
+pub const READ_EXACT: &[&str] = &["show boot", "display boot-loader"];
 
 pub fn is_allowed(cmd: &str) -> bool {
     let c = cmd.trim();
@@ -57,11 +64,13 @@ pub fn paging(vendor: &str) -> &'static [&'static str] {
     match vendor {
         "cisco" => &["terminal length 0", "terminal width 511"],
         "aruba" | "arubacx" => &["no page"],
+        // Comware 5 and 7: paging off for this session only (user view)
+        "comware" => &["screen-length disable"],
         _ => &[],
     }
 }
 
-pub const VENDORS: &[&str] = &["cisco", "aruba", "arubacx", "fortinet"];
+pub const VENDORS: &[&str] = &["cisco", "aruba", "arubacx", "fortinet", "comware"];
 
 pub fn commands(vendor: &str) -> Option<&'static [&'static str]> {
     Some(match vendor {
@@ -93,6 +102,17 @@ pub fn commands(vendor: &str) -> Option<&'static [&'static str]> {
             "get switch vlan", "get switch stp settings", "get switch stp instance", "diagnose stp instance list",
             "get switch lldp neighbors-summary", "get switch lldp neighbors-detail", "get switch lldp auto-isl-status", "get switch trunk",
             "get switch modules summary", "get switch modules detail", "get router info routing-table all", "diagnose sys ntp status",
+        ],
+        // H3C / HPE Comware 5 and 7 (H3C S5xxx/S6xxx, HPE FlexFabric 5700/5900/5920/5940/5945, HPE 5130/5510/5800/5820).
+        // Where Comware 5 and 7 differ, both forms are listed: the one a release does not know only prints
+        // "% Unrecognized command found at '^' position." and collection goes on.
+        "comware" => &[
+            "display version", "display device manuinfo", "display current-configuration", "display saved-configuration",
+            "display stp", "display stp brief", "display stp root", "display stp region-configuration",
+            "display lldp neighbor-information verbose", "display lldp neighbor-information", "display link-aggregation summary",
+            "display interface brief", "display ip interface brief", "display ip routing-table", "display interface",
+            "display transceiver diagnosis interface", "display transceiver interface", "display clock", "display ntp-service status",
+            "display irf", "display ospf peer", "display bgp peer ipv4", "display bgp peer", "display vrrp", "display vlan brief",
         ],
         _ => return None,
     })
@@ -153,6 +173,7 @@ pub fn check_change(vendor: &str, cmd: &str) -> Result<(), String> {
         }
         return Ok(());
     }
+    if vendor == "comware" { return check_change_comware(c); }
     if c.len() > 300 { return Err(format!("not allowed in a VLAN change: '{c}'")); }
     // a VLAN name is free text within [A-Za-z0-9_.-] (it may contain words like "no" or "access")
     if Regex::new(r"^name [A-Za-z0-9_.\-]{1,32}$").unwrap().is_match(c) { return Ok(()); }
@@ -172,6 +193,33 @@ pub fn check_change(vendor: &str, cmd: &str) -> Result<(), String> {
     if CHANGE_COMMON.iter().any(|r| r.is_match(c)) { return Ok(()); }
     if CHANGE_VENDOR.iter().any(|(v, r)| *v == vendor && r.is_match(c)) { return Ok(()); }
     Err(format!("not allowed in a VLAN change: '{c}'"))
+}
+// H3C / HPE Comware: enter system view, create / name a VLAN, and add it to a trunk ("port trunk permit vlan" ADDS to
+// the permitted list) or as tagged to a hybrid port. "quit" leaves a view, "return" goes back to user view.
+static CHANGE_COMWARE: Lazy<Vec<Regex>> = Lazy::new(|| {
+    [
+        r"^(system-view|quit|return)$",
+        r"^vlan (\d{1,4})$",
+        r"^interface [A-Za-z0-9/.:\-]{1,40}$",
+        r"^port trunk permit vlan \d{1,4}( \d{1,4}){0,31}$",
+        r"^port hybrid vlan \d{1,4}( \d{1,4}){0,31} tagged$",
+    ]
+    .iter().map(|r| Regex::new(r).unwrap()).collect()
+});
+static DENY_COMWARE_CHANGE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)[|;<>&`$\\]|\b(undo|all|to|untagged|pvid|link-type|access|reboot|save|reset|delete|format|shutdown|startup|boot-loader|scheduler|rollback|configuration)\b").unwrap()
+});
+fn check_change_comware(c: &str) -> Result<(), String> {
+    if c.len() > 300 { return Err(format!("not allowed in a VLAN change: '{c}'")); }
+    if Regex::new(r"^name [A-Za-z0-9_.\-]{1,32}$").unwrap().is_match(c) { return Ok(()); }
+    if DENY_COMWARE_CHANGE.is_match(c) || !CHANGE_COMWARE.iter().any(|r| r.is_match(c)) { return Err(format!("not allowed in a VLAN change: '{c}'")); }
+    if c.starts_with("vlan ") || c.starts_with("port ") {
+        for n in Regex::new(r"\d{1,4}").unwrap().find_iter(c) {
+            let v: u32 = n.as_str().parse().unwrap_or(0);
+            if !(2..=4094).contains(&v) { return Err(format!("VLAN {v} cannot be used")); }
+        }
+    }
+    Ok(())
 }
 static DENY_CHANGE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)[|;<>&`$\\]|\b(no|default|remove|erase|delete|reload|boot|format|debug|reset|shutdown|clear|copy|write|mode|access|native|untagged|none|all|except|replace|rollback|checkpoint)\b").unwrap()
@@ -210,6 +258,10 @@ static ACCESS: Lazy<Regex> = Lazy::new(|| {
       | config\s+system\s+(admin|accprofile|api-user|password-policy|console)\b | config\s+user\b
       | set\s+(allowaccess|trusthost\d*|ip6-trusthost\d*|admin-\S+|accprofile|password|passwd|admintimeout)\b
       | append\s+allowaccess\b | unselect\s+allowaccess\b | unset\s+(allowaccess|trusthost\d*|password|accprofile)\b
+      | undo\s+(local-user|user-interface|line|authentication-mode|user-role|ssh|telnet|hwtacacs|super|password|ip\s+https?)\b
+      | local-user\b | user-interface\b | line\s+(class|vty|con|aux)\b | authentication-mode\b | user-role\b | ssh\s+(user|server)\b
+      | telnet\s+server\b | hwtacacs\b | super\s+(password|authentication-mode|default)\b | (authentication|authorization|accounting)\s+login\b
+      | password-control\b | ip\s+https?\s+(enable|acl)\b | stelnet\s+server\b | sftp\s+server\b
     )").unwrap()
 });
 
@@ -218,6 +270,13 @@ static DENY_FORTI: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)[|;<>`$\\]|^\s*(execute|exec|diagnose|diag|get|show|purge|delete|clone|rename|move|sudo)\b|\b(cfg-save|cfg-revert-timeout|switch-mgmt-mode|factoryreset|factory-reset|reboot|shutdown|restore|backup|upgrade|format)\b").unwrap()
 });
 static FREE_TEXT_FORTI: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?i)^set\s+(description|alias|hostname)\s+"?[A-Za-z0-9 _.,:/()&@#'+=*!?\-]{0,240}"?$"#).unwrap());
+
+/// Comware (inside system view): lines the engine owns or that go beyond what the rollback restores. "quit" is allowed
+/// (it leaves an interface / VLAN view); a "quit" too many lands in user view and stops the run.
+static DENY_COMWARE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)[|;<>`$\\]|^\s*(return|system-view|save|reboot|startup|boot-loader|delete|undelete|format|reset|scheduler|tftp|ftp|sftp|scp|copy|move|rename|mkdir|rmdir|fixdisk|install|issu|patch|archive|backup|restore|configuration|debugging|terminal|display|super|irf-port-configuration)\b|\b(factory|zeroize)\b").unwrap()
+});
+static FREE_TEXT_COMWARE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?i)^(description|name|sysname|snmp-agent sys-info (location|contact))\s+["A-Za-z0-9 _.,:/()&@#'+=*!?\-]{0,240}$"#).unwrap());
 
 /// the reason a line changes management access (None = an ordinary configuration line)
 pub fn access_line(cmd: &str) -> bool { ACCESS.is_match(cmd.trim()) }
@@ -235,6 +294,12 @@ pub fn check_config(vendor: &str, cmd: &str, allow_access: bool) -> Result<(), S
         if c.starts_with('#') { return Err("comment lines ('#') are not sent - remove them".into()); }
         if FREE_TEXT_FORTI.is_match(c) { return Ok(()); }
         if DENY_FORTI.is_match(c) { return Err(format!("not allowed in a configuration change: '{c}' (saving, the revert timer, execute / diagnose commands and deleting entries are done by NETCOLLECT itself or not at all)")); }
+        return Ok(());
+    }
+    if vendor == "comware" {
+        if c.starts_with('#') { return Err("comment lines ('#') are not sent - remove them".into()); }
+        if FREE_TEXT_COMWARE.is_match(c) { return Ok(()); }
+        if DENY_COMWARE.is_match(c) { return Err(format!("not allowed in a configuration change: '{c}' (save, reboot, the rollback timer, file commands and leaving system view are done by NETCOLLECT itself or not at all)")); }
         return Ok(());
     }
     if FREE_TEXT.is_match(c) { return Ok(()); }
@@ -258,6 +323,8 @@ pub fn reset_stats_cmds(os: &str) -> &'static [&'static str] {
         "nxos" => &["clear counters interface all", "clear spanning-tree counters"],
         "aruba" => &["clear statistics global", "spanning-tree clear-debug-counters"],
         "arubacx" => &["clear interface statistics global", "clear spanning-tree statistics"],
+        // Comware (user view): all interface counters, spanning-tree statistics
+        "comware" => &["reset counters interface", "reset stp"],
         _ => &[],
     }
 }
@@ -270,7 +337,7 @@ pub fn reset_stats_cfg_mode(os: &str) -> Option<&'static str> {
 
 /// the operating systems a vendor's switch can turn out to run
 pub fn reset_stats_oses(vendor: &str) -> &'static [&'static str] {
-    match vendor { "cisco" => &["ios", "nxos"], "aruba" => &["aruba"], "arubacx" => &["arubacx"], _ => &[] }
+    match vendor { "cisco" => &["ios", "nxos"], "aruba" => &["aruba"], "arubacx" => &["arubacx"], "comware" => &["comware"], _ => &[] }
 }
 
 /// A line may only be sent as a reset-statistics command if it is exactly one of the counter-clearing
@@ -312,10 +379,15 @@ static FW_RULES: Lazy<Vec<(&'static str, Regex)>> = Lazy::new(|| {
     v.push(("arubacx", r(format!(r"copy tftp://{ip}/{n} (primary|secondary) vrf [A-Za-z0-9_\-]{{1,32}}"))));
     v.push(("arubacx", r(format!(r"copy sftp://{u}@{ip}/{pa} (primary|secondary) vrf [A-Za-z0-9_\-]{{1,32}}"))));
     v.push(("arubacx", r("boot set-default (primary|secondary)|boot system (primary|secondary)".into())));
+    // Comware 5 / 7 (user view): TFTP download into flash, MD5 (Comware 7), set the main startup image on every IRF member
+    v.push(("comware", r(format!(r"tftp {ip} get {pa} flash:/{n}"))));
+    v.push(("comware", r(format!(r"md5sum flash:/{n}"))));
+    v.push(("comware", r(format!(r"boot-loader file flash:/{n} slot all main"))));
+    v.push(("comware", r("reboot".into())));
     v
 });
 
-/// One line of a firmware update for a switch running `os` (ios, iosxe, aruba, arubacx). Anything else is refused.
+/// One line of a firmware update for a switch running `os` (ios, iosxe, aruba, arubacx, comware). Anything else is refused.
 pub fn check_firmware(os: &str, cmd: &str) -> Result<(), String> {
     let c = cmd.trim();
     if c.is_empty() || c.len() > 400 || c.chars().any(|ch| ch.is_control()) || c.contains(['|', ';', '<', '>', '&', '`', '$', '\\', '"', '\'']) || c.contains("..") {
@@ -352,6 +424,47 @@ mod tests {
         for c in ["config system admin", "set allowaccess ping https", "set trusthost1 10.0.0.0 255.0.0.0", "set password x", "config user local"] {
             assert!(check_config("fortinet", c, false).is_err(), "{c}");
             assert!(check_config("fortinet", c, true).is_ok(), "{c}");
+        }
+    }
+    #[test]
+    fn comware_rules() {
+        for c in ["display version", "display current-configuration", "display saved-configuration", "display stp brief", "display boot-loader", "screen-length disable", "dir", "dir flash:/", "dir flash:/5940-CMW710-R2612P07.ipe"] {
+            assert!(is_allowed(c), "{c}");
+        }
+        for c in ["display current-configuration | include x", "display diagnostic-information > flash:/x", "save force", "reboot", "reset saved-configuration", "dir flash:/x;reboot", "system-view"] {
+            assert!(!is_allowed(c), "{c}");
+        }
+        for c in ["system-view", "vlan 120", "name GUEST-WIFI", "quit", "interface Ten-GigabitEthernet1/0/49", "port trunk permit vlan 120 130", "interface Bridge-Aggregation1",
+                  "port hybrid vlan 120 tagged", "return"] {
+            assert!(check_change("comware", c).is_ok(), "{c}");
+        }
+        for c in ["port trunk permit vlan all", "port trunk permit vlan 10 to 20", "undo port trunk permit vlan 10", "port trunk permit vlan 1", "port hybrid vlan 120 untagged",
+                  "port link-type trunk", "port access vlan 120", "port trunk pvid vlan 120", "save force", "reboot", "vlan 4095", "undo vlan 10", "name a;b", "switchport trunk allowed vlan add 120"] {
+            assert!(check_change("comware", c).is_err(), "{c}");
+        }
+        for c in ["interface GigabitEthernet1/0/5", "port access vlan 20", "undo shutdown", "stp edged-port", "description Printer & scanner", "sysname SW-NEW", "quit",
+                  "dot1x", "undo port trunk permit vlan 30", "ip address 10.1.2.3 255.255.255.0", "ip route-static 0.0.0.0 0 10.1.2.1", "vlan 20", "name USERS",
+                  "port hybrid vlan 21 to 23 tagged", "undo port hybrid vlan 20", "port hybrid pvid vlan 30", "stp port bpdu-protection enable", "undo stp edged-port",
+                  "undo description", "undo ip address 10.1.2.3 255.255.255.0", "interface Vlan-interface99", "undo ip route-static 0.0.0.0 0 10.1.2.1", "stp root-protection",
+                  "stp tc-restriction", "dhcp snooping enable", "dhcp snooping trust", "info-center loghost 10.0.0.9", "ntp-service enable", "ntp-service unicast-server 10.0.0.5",
+                  "clock timezone CET add 01:00:00", "stp mode mstp", "lldp global enable", "header motd %Authorised access only. Activity is logged.%", "undo snmp-agent community public"] {
+            assert!(check_config("comware", c, false).is_ok(), "{c}");
+        }
+        for c in ["save force", "return", "system-view", "reboot", "boot-loader file flash:/x.bin slot all main", "reset saved-configuration", "scheduler reboot delay 5",
+                  "delete flash:/x.bin", "display current-configuration", "tftp 10.0.0.1 get x.bin", "# comment"] {
+            assert!(check_config("comware", c, true).is_err(), "{c}");
+        }
+        for c in ["local-user admin class manage", "user-interface vty 0 63", "line vty 0 63", "authentication-mode scheme", "ssh server enable", "undo telnet server enable", "telnet server enable", "password simple x", "user-role network-admin"] {
+            assert!(check_config("comware", c, false).is_err(), "{c}");
+            assert!(check_config("comware", c, true).is_ok(), "{c}");
+        }
+        for c in ["reset counters interface", "reset stp"] { assert!(check_reset_stats("comware", c).is_ok(), "{c}"); }
+        assert!(check_reset_stats("comware", "reset saved-configuration").is_err());
+        for c in ["tftp 10.0.0.5 get 5940-CMW710-R2612P07.ipe flash:/5940-CMW710-R2612P07.ipe", "md5sum flash:/5940-CMW710-R2612P07.ipe", "boot-loader file flash:/5940-CMW710-R2612P07.ipe slot all main", "reboot"] {
+            assert!(check_firmware("comware", c).is_ok(), "{c}");
+        }
+        for c in ["boot-loader file flash:/x.ipe slot all backup", "delete /unreserved flash:/old.bin", "reset saved-configuration", "tftp 10.0.0.5 put flash:/startup.cfg x", "reboot force"] {
+            assert!(check_firmware("comware", c).is_err(), "{c}");
         }
     }
     #[test]

@@ -19,4 +19,12 @@ assert.strictEqual(r('sugCleanCli("show spanning-tree detail")'), null);
 assert.deepStrictEqual(r('sugNtpLines("cisco", ["10.0.0.5"])'), ['ntp server 10.0.0.5']);
 // FortiGate CLI for a managed FortiSwitch
 assert(/config switch-controller managed-switch\n    edit "S248"\n        config ports\n            edit "port1"\n                set stp-bpdu-guard enabled/.test(r('sugFortiGateCli({ data: { serial: "S248" } }, [{ port: "port1", fg: ["set stp-bpdu-guard enabled"] }])')));
+// Comware: system-view / return, interface blocks closed with quit, clock datetime HH:MM:SS MM/DD/YYYY
+assert.deepStrictEqual(r('sugClockSet("comware", d)'), ['clock datetime 17:05:09 12/15/2026']);
+assert.deepStrictEqual(r('sugPortCfg("comware", ["GE1/0/1"], { comware: ["stp edged-port"] })'), ['interface GE1/0/1', ' stp edged-port', ' quit']);
+assert.strictEqual(r('sugWrap("comware", ["lldp global enable"])'), 'system-view\nlldp global enable\nreturn');
+assert.deepStrictEqual(r('sugCleanCli("system-view\\nstp mode mstp\\nreturn")'), ['stp mode mstp']);
+assert.strictEqual(r('sugCleanCli("display stp brief")'), null);
+assert.deepStrictEqual(r('sugNtpLines("comware", ["10.0.0.5"])'), ['ntp-service enable', 'ntp-service unicast-server 10.0.0.5']);
+assert.deepStrictEqual(r('sugNtpLines("comware", ["10.0.0.5"], 5)'), ['ntp-service unicast-server 10.0.0.5']);
 console.log('ok - suggestions CLI helpers');

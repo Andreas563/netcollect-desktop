@@ -48,6 +48,27 @@ if (gen.status === 0) { const t = fs.readFileSync(require('os').tmpdir() + '/oui
   const old = P.parse(fs.readFileSync(path.join(dir, 'forti.txt'), 'utf8'), 'forti.txt');
   assert.strictEqual(old.fortiManaged, null, 'older collection without the mode: unknown');
   console.log('ok - FortiSwitch managed / standalone detection'); }
+// H3C / HPE Comware 7 (5940) and Comware 5 (5800, IRF): display output, "#" config blocks, <host> prompts
+{ const rd = f => P.parse(fs.readFileSync(path.join(dir, f), 'utf8'), f);
+  const c7 = rd('comware.txt');
+  assert.strictEqual(c7.vendor, 'comware'); assert.strictEqual(c7.hostname, 'CORE-5940-1');
+  assert(/^7\.1\./.test(c7.version), 'Comware 7 version');
+  assert.deepStrictEqual(Object.keys(c7.stp.instances), ['MST0', 'MST1']);
+  assert(c7.stp.instances.MST0.isRoot, 'MST0 root bridge');
+  assert.strictEqual(c7.ports['bagg1'].allowed, '1,10,20,99', 'trunk permits VLAN 1 plus the listed VLANs');
+  assert.strictEqual(c7.ports['te1/0/47'].lag, 'Bridge-Aggregation1');
+  assert(c7.ports['te1/0/1'].edge && c7.ports['te1/0/1'].bpduGuard && c7.ports['te1/0/1'].access === '10');
+  assert.strictEqual(c7.ports['te1/0/3'].mode, 'hybrid');
+  assert.deepStrictEqual(c7.vlanDefs, { 1: '', 10: 'USERS', 20: 'VOICE', 99: 'MGMT' });
+  assert(c7.lldp.some(n => n.sysName === 'CORE-5940-2' && n.key === 'fo1/0/49'), 'LLDP neighbour on FortyGigE1/0/49');
+  assert.deepStrictEqual(c7.time.ntp.servers, ['10.0.0.5']); assert.strictEqual(c7.time.ntp.synced, true);
+  const c5 = rd('comware5.txt');
+  assert.strictEqual(c5.vendor, 'comware'); assert.strictEqual(c5.hostname, 'DIST-5800-1');
+  assert(/^5\.20/.test(c5.version), 'Comware 5 version');
+  assert.strictEqual(c5.stp.instances.MST0.isRoot, false);
+  assert.deepStrictEqual(c5.stack.members, [1, 2]); assert.strictEqual(c5.stack.tech, 'IRF');
+  assert.strictEqual(P.normPort('Ten-GigabitEthernet1/0/49'), P.normPort('XGE1/0/49'), 'long and short Comware names are the same port');
+  console.log('ok - H3C / HPE Comware 5 and 7'); }
 require('./test-drawio.js');
 require('./test-suggest.js');
 // FortiSwitch: "get switch interface" table view (several pairs per line) and allowed-vlans-all from the full configuration

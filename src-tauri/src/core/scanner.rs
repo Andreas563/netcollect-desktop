@@ -125,10 +125,14 @@ const HPE_OUI: &[&str] = &["00:0B:86", "00:1A:1E", "00:24:6C", "04:BD:88", "18:6
     "70:3A:0E", "84:D4:7E", "88:3A:30", "94:B4:0F", "9C:1C:12", "AC:A3:1E", "B4:5D:50", "D0:15:A6", "F0:5C:19", "00:1C:2E", "00:21:F7", "00:26:F1",
     "10:4F:58", "1C:98:EC", "38:21:C7", "3C:A8:2A", "40:B9:3C", "54:80:28", "64:E8:81", "68:CC:AE", "7C:A8:EC", "98:F2:B3", "B0:B8:67", "B8:D4:E7",
     "E0:07:1B", "EC:EB:B8", "EC:9B:8B", "F4:03:43", "F8:60:F0", "08:F1:EA", "3C:4A:92", "94:57:A5", "A0:D3:C1", "D4:C9:EF"];
+/// New H3C / Hangzhou H3C (Comware). HPE-branded Comware switches (FlexFabric 5940, 5510 ...) carry HPE addresses and are
+/// told apart by their SSH banner ("SSH-2.0-Comware-7.1.070") or SNMP sysDescr; the "<name>" prompt settles it at login.
+const H3C_OUI: &[&str] = &["00:0F:E2", "00:23:89", "3C:E5:A6", "5C:DD:70", "70:BA:EF"];
 const FORTI_OUI: &[&str] = &["00:09:0F", "04:D5:90", "08:5B:0E", "70:4C:A5", "90:6C:AC", "94:F3:92", "E0:23:FF", "E8:1C:BA", "00:0E:B6"];
 
 /// vendor guess, and how it was found
 pub fn guess(banner: &str, descr: &str, mac: &str) -> (String, String) {
+    static COMWARE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)Comware|\bH3C\b|FlexFabric|\bHPE? FF \d|\bHPE? A?5[1589]\d0\b").unwrap());
     static CX: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)ArubaOS-CX|AOS-CX|\b(PL|FL|LL|GL|XL|TL|DL|ML|RL)\.10\.").unwrap());
     static CISCO: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)Cisco").unwrap());
     static FORTI: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)FortiSwitch|FortiSSH|Fortinet|FortiGate").unwrap());
@@ -136,12 +140,13 @@ pub fn guess(banner: &str, descr: &str, mac: &str) -> (String, String) {
     static OPENSSH: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)OpenSSH").unwrap());
     let t = format!("{banner} {descr}");
     let how = if !descr.is_empty() { "SNMP" } else { "SSH banner" };
-    for (rx, v) in [(&*CX, "arubacx"), (&*CISCO, "cisco"), (&*FORTI, "fortinet"), (&*PV, "aruba")] {
+    for (rx, v) in [(&*COMWARE, "comware"), (&*CX, "arubacx"), (&*CISCO, "cisco"), (&*FORTI, "fortinet"), (&*PV, "aruba")] {
         if rx.is_match(&t) { return (v.into(), how.into()); }
     }
     let oui = if mac.len() >= 8 { &mac[..8] } else { "" };
     if !oui.is_empty() {
         if FORTI_OUI.contains(&oui) { return ("fortinet".into(), "MAC vendor".into()); }
+        if H3C_OUI.contains(&oui) { return ("comware".into(), "MAC vendor".into()); }
         if HPE_OUI.contains(&oui) { return (if OPENSSH.is_match(banner) { "arubacx" } else { "aruba" }.into(), "MAC vendor".into()); }
     }
     (String::new(), String::new())
@@ -253,5 +258,8 @@ mod tests {
         assert_eq!(guess("SSH-2.0-OpenSSH_8.0", "", "94:F3:92:11:22:33").0, "fortinet");
         assert_eq!(guess("SSH-2.0-OpenSSH_8.0", "", "88:3A:30:11:22:33").0, "arubacx");
         assert_eq!(guess("SSH-2.0-Mocana SSH 6.3", "", "").0, "aruba");
+        assert_eq!(guess("SSH-2.0-Comware-7.1.070", "", "").0, "comware");
+        assert_eq!(guess("SSH-2.0-OpenSSH_8.0", "H3C Comware Platform Software, Software Version 7.1.064", "").0, "comware");
+        assert_eq!(guess("SSH-2.0-OpenSSH_8.0", "", "70:BA:EF:11:22:33").0, "comware");
     }
 }

@@ -7,7 +7,8 @@
 const CfgDiff = (() => {
   const NOISE = [/^(building configuration|current configuration|running configuration|startup configuration|using \d+ out of \d+ bytes)/i,
     /^!\s*(last configuration change|nvram config last updated|no configuration change|time:|version |export-password|command:|startup config saved at|running configuration last done at)/i, /^!\s*$/, /^;.*(configuration editor|created on release)/i,
-    /^ntp clock-period/i, /^\s*$/, /^--more--/i, /^\s*\^\s*$/];
+    /^ntp clock-period/i, /^\s*$/, /^--more--/i, /^\s*\^\s*$/,
+    /^#\s*$/, /^return$/i];   // Comware: "#" separates the blocks, "return" ends the configuration
   const isNoise = l => NOISE.some(r => r.test(l.trim()));
   const key = l => isNoise(l) ? '\u0000' : l.replace(/\s+$/, '');
   const MAX_D = 6000;
@@ -62,7 +63,7 @@ const CfgDiff = (() => {
   /** the block a line belongs to: the closest line above it that is not indented */
   function sections(ops) {
     let cur = '';
-    for (const o of ops) { if (/^\S/.test(o.l) && !isNoise(o.l)) cur = o.l.trim(); o.sec = /^\S/.test(o.l) ? o.l.trim() : cur; }
+    for (const o of ops) { if (/^#\s*$/.test(o.l)) cur = ''; else if (/^\S/.test(o.l) && !isNoise(o.l)) cur = o.l.trim(); o.sec = /^\S/.test(o.l) ? o.l.trim() : cur; }
     return ops;
   }
   /** hunks of changed lines with `ctx` lines of context around them */

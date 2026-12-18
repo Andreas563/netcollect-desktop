@@ -4,8 +4,8 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => newUuid();   // every site, device and cable gets a UUID
 const { normPort, normMac, shortName, isIp } = Parser;
-const VENDORS = { cisco: 'Cisco', aruba: 'Aruba (ProVision)', arubacx: 'Aruba AOS-CX', fortinet: 'FortiSwitch', unknown: 'Unknown' };
-const VCOLOR = { cisco: '#1ba0d7', aruba: '#ff8300', arubacx: '#01a982', fortinet: '#d0453f', unknown: '#6b7785', '': '#6b7785' };
+const VENDORS = { cisco: 'Cisco', aruba: 'Aruba (ProVision)', arubacx: 'Aruba AOS-CX', fortinet: 'FortiSwitch', comware: 'H3C / HPE Comware', unknown: 'Unknown' };
+const VCOLOR = { cisco: '#1ba0d7', aruba: '#ff8300', arubacx: '#01a982', fortinet: '#d0453f', comware: '#7b5cd6', unknown: '#6b7785', '': '#6b7785' };
 const ROLES = ['core', 'distribution', 'access', 'other'];
 const STORE = 'stp-topology-project-v1';
 const APP = window.__APP__ || null;   // set when served by STP-Topology.exe
@@ -478,7 +478,7 @@ function importHostsCsv(text) {
     const name = r.hostname || r.name || r.sysname || ip;
     let sw = siteSw(sid).find(s => s.ip === ip) || siteSw(sid).find(s => shortName(s.hostname) === shortName(name));
     if (sw && sw.ipManual && sw.ip && sw.ip !== ip) continue;   // you set this device's IP by hand – a scan of its old address does not change it
-    const v = (r.vendor || '').toLowerCase();
+    let v = (r.vendor || '').toLowerCase(); if (/^(h3c|hpe? comware|comware\d?)$/.test(v)) v = 'comware';
     if (sw) { sw.ip = ip; if (v && (!sw.vendor || sw.vendor === 'unknown')) sw.vendor = v; if (sw.hostname === sw.ip && name !== ip) sw.hostname = name; if (r.mac && !sw.mac) sw.mac = r.mac; if (sw.stub && r.vendor) sw.stub = false; updated++; }
     else {
       const n = siteSw(sid).length; const pos = freeSpot(sid, 120 + (n % 6) * 220, 120 + Math.floor(n / 6) * 140);
@@ -585,6 +585,7 @@ function fixEdge(vendor, ports) {
     case 'aruba': return `spanning-tree ${ps.join(',')} admin-edge-port\nspanning-tree ${ps.join(',')} bpdu-protection`;
     case 'cisco': return ps.map(p => `interface ${p}\n spanning-tree portfast\n spanning-tree bpduguard enable`).join('\n');
     case 'fortinet': return 'config switch interface\n' + ps.map(p => `    edit "${p}"\n        set edge-port enabled\n        set stp-bpdu-guard enabled\n    next`).join('\n') + '\nend';
+    case 'comware': return 'system-view\n' + ps.map(p => `interface ${p}\n stp edged-port\n stp port bpdu-protection enable\n quit`).join('\n') + '\nreturn';
     default: return '';
   }
 }
@@ -595,6 +596,7 @@ function fixBpduGuard(vendor, ports) {
     case 'aruba': return `spanning-tree ${ps.join(',')} bpdu-protection`;
     case 'cisco': return 'spanning-tree portfast edge bpduguard default   ! or per port: spanning-tree bpduguard enable';
     case 'fortinet': return 'config switch interface\n' + ps.map(p => `    edit "${p}"\n        set stp-bpdu-guard enabled\n    next`).join('\n') + '\nend';
+    case 'comware': return 'stp bpdu-protection   ! system view: every edge port; or per port: stp port bpdu-protection enable';
     default: return '';
   }
 }
@@ -605,6 +607,7 @@ function fixPriority(vendor, prio, instId = 'MST0') {
     case 'aruba': return n === '0' ? `spanning-tree priority ${prio / 4096}   ! value x 4096` : `spanning-tree instance ${n} priority ${prio / 4096}`;
     case 'cisco': return /^VLAN/.test(instId) ? `spanning-tree vlan ${n} priority ${prio}` : `spanning-tree mst ${n} priority ${prio}`;
     case 'fortinet': return `config switch stp instance\n    edit "${n}"\n        set priority ${prio}\n    next\nend`;
+    case 'comware': return /^VLAN/.test(instId) ? `stp vlan ${n} priority ${prio}` : `stp instance ${n} priority ${prio}`;
     default: return `priority ${prio}`;
   }
 }
@@ -701,7 +704,7 @@ function analyze(sid = site().id, id = curInst()) {
         { who: minority.map(x => x.id), list: SM.modes.filter(m => m !== 'off').map(m => `${m.padEnd(12)} ${SM.by[m].map(x => x.hostname).join(', ')}`).join('\n'),
           fix: [...new Set(minority.map(x => x.vendor))].map(v => fixStpMode(v, SM.main) ? `! ${VENDORS[v] || v}: ${minority.filter(x => x.vendor === v).map(x => x.hostname).join(', ')}\n${fixStpMode(v, SM.main)}` : '').filter(Boolean).join('\n\n') });
     }
-    for (const x of SM.by.off || []) add('crit', `${x.hostname}: spanning tree is switched off`, 'Nothing prevents a loop on this switch. A single wrong patch cable can take down the network.', { who: [x.id], fix: { arubacx: 'configure terminal\nspanning-tree\nend', aruba: 'configure\nspanning-tree\nexit', cisco: 'configure terminal\nspanning-tree mode ' + (SM.main === 'MSTP' ? 'mst' : 'rapid-pvst') + '\nend' }[x.vendor] || '' });
+    for (const x of SM.by.off || []) add('crit', `${x.hostname}: spanning tree is switched off`, 'Nothing prevents a loop on this switch. A single wrong patch cable can take down the network.', { who: [x.id], fix: { arubacx: 'configure terminal\nspanning-tree\nend', aruba: 'configure\nspanning-tree\nexit', cisco: 'configure terminal\nspanning-tree mode ' + (SM.main === 'MSTP' ? 'mst' : 'rapid-pvst') + '\nend', comware: 'system-view\nstp global enable   ! Comware 5: stp enable\nreturn' }[x.vendor] || '' });
     const slow = [...(SM.by.STP || []), ...(SM.by['PVST+'] || [])];
     if (slow.length) add('warn', `${slow.length} switch(es) run classic 802.1D timers (${[...new Set(slow.map(x => stpModeOf(x).mode))].join(', ')})`, 'Classic STP / PVST+ needs 30–50 s to converge after a change and slows down its rapid neighbours on the same links. Use MSTP or Rapid-PVST+.', { who: slow.map(x => x.id), list: slow.map(x => x.hostname).join('\n') });
   }
@@ -709,7 +712,7 @@ function analyze(sid = site().id, id = curInst()) {
   const viaTelnet = siteSw().filter(x => x.data?.via === 'telnet');
   for (const x of viaTelnet) add('warn', `${x.hostname}: collected with telnet – SSH did not work`,
     'SSH could not connect to this switch, so it was collected with telnet: the username, password and output crossed the network unencrypted. Enable SSH on the switch (and turn telnet off when SSH works), then collect again without the telnet fallback.',
-    { who: [x.id], fix: ({ arubacx: 'configure terminal\nssh server vrf mgmt   ! or: ssh server vrf default\nno telnet server   ! only after SSH works\nend', aruba: 'configure\ncrypto key generate ssh rsa bits 2048\nip ssh\nno telnet-server   ! only after SSH works\nexit', cisco: 'configure terminal\nip domain name <your.domain>\ncrypto key generate rsa modulus 2048\nip ssh version 2\nline vty 0 15\n transport input ssh   ! only after SSH works\nend', fortinet: 'config system interface\n    edit "<mgmt-interface>"\n        set allowaccess ping https ssh\n    next\nend' })[x.vendor] || '' });
+    { who: [x.id], fix: ({ arubacx: 'configure terminal\nssh server vrf mgmt   ! or: ssh server vrf default\nno telnet server   ! only after SSH works\nend', aruba: 'configure\ncrypto key generate ssh rsa bits 2048\nip ssh\nno telnet-server   ! only after SSH works\nexit', cisco: 'configure terminal\nip domain name <your.domain>\ncrypto key generate rsa modulus 2048\nip ssh version 2\nline vty 0 15\n transport input ssh   ! only after SSH works\nend', fortinet: 'config system interface\n    edit "<mgmt-interface>"\n        set allowaccess ping https ssh\n    next\nend', comware: 'system-view\npublic-key local create rsa\nssh server enable\nline vty 0 63   ! Comware 5: user-interface vty 0 15\n authentication-mode scheme\n protocol inbound ssh   ! only after SSH works\n quit\nundo telnet server enable   ! only after SSH works\nreturn' })[x.vendor] || '' });
   // host ports not edge
   for (const s of withStp) {
     const ps = hostPortsNotEdge(s, id);

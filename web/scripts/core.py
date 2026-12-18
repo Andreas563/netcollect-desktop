@@ -19,7 +19,7 @@
 #  Read-only: the script only sends paging-off and show/get/diagnose commands.
 # =============================================================================
 
-VENDOR = "%%VENDOR%%"        # cisco | aruba | arubacx | fortinet | auto
+VENDOR = "%%VENDOR%%"        # cisco | aruba | arubacx | fortinet | comware | auto
 SITE_NAME = "%%SITE%%"       # used for the embedded list / output sub-folder
 
 # Embedded hosts: (site, hostname, ip, vendor).  vendor "" -> uses VENDOR.
@@ -86,6 +86,23 @@ PROFILES = {
             "get switch trunk",
         ],
     },
+}
+PROFILES["comware"] = {  # H3C / HPE Comware 5 and 7 (5130, 5510, 5800, 5900, 5920, 5940, 5945 ...)
+    "paging": ["screen-length disable"],
+    "commands": [
+        "display version",
+        "display device manuinfo",
+        "display current-configuration",
+        "display stp",
+        "display stp brief",
+        "display stp region-configuration",
+        "display lldp neighbor-information verbose",
+        "display lldp neighbor-information",
+        "display link-aggregation summary",
+        "display interface brief",
+        "display vlan brief",
+        "display irf",
+    ],
 }
 # FortiGate-managed (FortiLink) switches: run on the FortiGate instead, e.g.
 #   diagnose switch-controller switch-info stp <switch-SN> 0
@@ -203,6 +220,8 @@ class Collector:
         return "\n".join(l.rstrip() for l in lines).rstrip() + "\n"
 
     def detect_vendor(self, scr, prompt):
+        if prompt.startswith("<") and prompt.endswith(">"):
+            return "comware"   # <hostname> is the Comware user-view prompt
         out = self.run(scr, prompt, "show version")
         low = out.lower()
         if "arubaos-cx" in low or "aos-cx" in low or re.search(r"\b(pl|fl|ll|gl|xl|tl|dl)\.10\.", low):
@@ -211,6 +230,8 @@ class Collector:
             return "cisco"
         if "image stamp" in low or re.search(r"\b(wc|kb|ya|yb|wb|kb|ra)\.1\d\.", low):
             return "aruba"
+        if "comware" in low or "h3c" in low or "unrecognized command found at" in low:
+            return "comware"
         if "fortiswitch" in low or "unknown action" in low or "command parse error" in low:
             return "fortinet"
         st = self.run(scr, prompt, "get system status")
@@ -233,14 +254,14 @@ class Collector:
             prompt = self.wait_prompt(scr)
             if not prompt:
                 raise RuntimeError("no CLI prompt")
-            if prompt.endswith(">") and vendor in ("cisco", "aruba", "auto"):
+            if prompt.endswith(">") and not prompt.startswith("<") and vendor in ("cisco", "aruba", "auto"):
                 scr.Send("enable\r")
                 idx = scr.WaitForStrings(["#", "assword:", ">"], 10)
                 if idx == 2 and self.enable_pw:
                     scr.Send(self.enable_pw + "\r")
                     scr.WaitForStrings(["#", ">"], 10)
                 prompt = self.wait_prompt(scr) or prompt
-            hostname = re.sub(r"\s*(\(.*\))?\s*[#>]\s*$", "", prompt).strip() or label
+            hostname = re.sub(r"\s*(\(.*\))?\s*[#>]\s*$", "", prompt).strip().lstrip("<").strip() or label
             if vendor == "auto":
                 vendor = self.detect_vendor(scr, prompt)
             prof = PROFILES.get(vendor, PROFILES["cisco"])

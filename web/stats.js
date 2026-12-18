@@ -1,6 +1,6 @@
 /* ============================== Reset statistics ==============================
    Zeroes the interface counters and the spanning-tree BPDU / topology-change counters, so you get a
-   fresh view to find bad ports and rogue switches. Cisco IOS / NX-OS, ArubaOS-Switch and AOS-CX.
+   fresh view to find bad ports and rogue switches. Cisco IOS / NX-OS, ArubaOS-Switch, AOS-CX and H3C / HPE Comware.
    Two steps, like Push VLANs: pick the switches, then review the exact lines for every switch and
    approve (tick + type the number of switches). The reviewed lines are sent to the backend, which
    only accepts them if they are exactly its own list for the switch's OS (guard::reset_stats_cmds) and
@@ -8,7 +8,7 @@
    configuration change, nothing is saved, so there is no rollback. */
 
 // which switches this works on (desktop app, a Cisco / ArubaOS-Switch / AOS-CX switch with a management IP)
-const RESET_VENDORS = ['cisco', 'aruba', 'arubacx'];
+const RESET_VENDORS = ['cisco', 'aruba', 'arubacx', 'comware'];
 function resetStatsOk(sw) { return APP && sw && sw.ip && RESET_VENDORS.includes(sw.vendor) && (!sw.kind || sw.kind === 'switch'); }
 
 /* The commands per OS - the same table as guard::reset_stats_cmds on the backend, which refuses anything else.
@@ -19,6 +19,7 @@ const RESET_CMDS = {
   nxos: [['clear counters interface all', 'interface counters (errors, drops, input/output)'], ['clear spanning-tree counters', 'spanning-tree BPDU and topology-change counters']],
   aruba: [['clear statistics global', 'port counters on all ports'], ['spanning-tree clear-debug-counters', 'spanning-tree debug counters (BPDUs, TCNs, topology changes)']],
   arubacx: [['clear interface statistics global', 'interface counters for all sessions (the plain form only clears your own CLI view)'], ['clear spanning-tree statistics', 'spanning-tree BPDU statistics']],
+  comware: [['reset counters interface', 'interface counters on all interfaces (errors, drops, input/output)'], ['reset stp', 'spanning-tree BPDU and topology-change statistics']],
 };
 /* the quick check right after a reset: read-only, only the commands whose counters were just cleared */
 const RESET_CHECK = {
@@ -26,8 +27,9 @@ const RESET_CHECK = {
   nxos: ['show interfaces', 'show spanning-tree detail'],
   aruba: ['show interfaces', 'show spanning-tree detail'],
   arubacx: ['show interface', 'show spanning-tree detail'],
+  comware: ['display interface', 'display stp'],
 };
-const RESET_OS_NAME = { ios: 'Cisco IOS', nxos: 'Cisco NX-OS', aruba: 'ArubaOS-Switch', arubacx: 'AOS-CX' };
+const RESET_OS_NAME = { ios: 'Cisco IOS', nxos: 'Cisco NX-OS', aruba: 'ArubaOS-Switch', arubacx: 'AOS-CX', comware: 'Comware' };
 const resetOs = S => S.vendor === 'cisco' ? pushOs(S) : S.vendor;
 const resetCmds = S => (RESET_CMDS[resetOs(S)] || []).map(x => x[0]);
 
@@ -54,7 +56,7 @@ const resetScriptHtml = lines => lines.map(l => l.startsWith('!') ? `<span class
     `preSel` – optional switch ids to pre-tick (e.g. the ones selected in the Devices table) */
 function resetStatsDialog(sw, preSel) {
   const all = siteSw().filter(resetStatsOk).sort((a, b) => (a.hostname || '').localeCompare(b.hostname || ''));
-  if (!all.length) { toast('No Cisco, ArubaOS-Switch or AOS-CX switches with a management IP in this site.', { err: true }); return; }
+  if (!all.length) { toast('No Cisco, ArubaOS-Switch, AOS-CX or Comware switches with a management IP in this site.', { err: true }); return; }
   const ids = new Set(all.map(s => s.id));
   let start = [];
   if (preSel && preSel.length) start = preSel.filter(id => ids.has(id));
@@ -63,7 +65,7 @@ function resetStatsDialog(sw, preSel) {
   const listHtml = all.map(s => `<label class="chk" style="display:block"><input type="checkbox" data-rs="${s.id}" ${sel.has(s.id) ? 'checked' : ''}> ${esc(s.hostname || s.ip)} <span class="mono muted">${esc(s.ip)}</span> <span class="muted">· ${esc(RESET_OS_NAME[resetOs(s)] || s.vendor)}</span></label>`).join('');
   const m = modal({
     title: 'Reset statistics – pick switches', width: 760, body: `
-      <p style="margin-top:0">Zeroes the interface and spanning-tree counters so you get a fresh view to spot bad ports and rogue switches. Only counters are cleared – <b>no configuration change</b>, forwarding and spanning-tree keep running, and nothing is saved. Works on Cisco IOS / NX-OS, ArubaOS-Switch and AOS-CX.</p>
+      <p style="margin-top:0">Zeroes the interface and spanning-tree counters so you get a fresh view to spot bad ports and rogue switches. Only counters are cleared – <b>no configuration change</b>, forwarding and spanning-tree keep running, and nothing is saved. Works on Cisco IOS / NX-OS, ArubaOS-Switch, AOS-CX and H3C / HPE Comware.</p>
       <div style="margin:6px 0"><b><span id="rsN">${sel.size}</span></b> of ${all.length} switch(es) in ${esc(site().name)} selected:
         <button class="btn sm ghost" id="rsAll">Select all</button> <button class="btn sm ghost" id="rsNone">Clear</button>${sw && ids.has(sw.id) ? ' <button class="btn sm ghost" id="rsOne">Just this one</button>' : ''}</div>
       <div style="max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:6px">${listHtml}</div>

@@ -1,5 +1,5 @@
 /* ============================== Update switch (firmware) ==============================
-   ArubaOS-Switch, AOS-CX and Cisco IOS / IOS-XE only (never FortiSwitch or NX-OS). Desktop app only.
+   ArubaOS-Switch, AOS-CX, Cisco IOS / IOS-XE and H3C / HPE Comware only (never FortiSwitch or NX-OS). Desktop app only.
    1. pick the image (native Open dialog) and the switches, and how the image gets there:
       NETCOLLECT's own TFTP server (with a Windows firewall check for UDP 69), SCP upload from this PC,
       or your own TFTP / FTP / SFTP / SCP server.
@@ -9,7 +9,7 @@
    3. The program runs the switches one after the other: transfer -> verify (MD5 / SHA-256 / version) ->
       boot setting -> optional reboot, wait, check the new version (IOS-XE: install commit). Any failure stops. */
 
-const FW_VENDORS = ['cisco', 'aruba', 'arubacx'];
+const FW_VENDORS = ['cisco', 'aruba', 'arubacx', 'comware'];
 function fwOk(sw) { return APP && sw && sw.ip && FW_VENDORS.includes(sw.vendor) && (!sw.kind || sw.kind === 'switch') && !(sw.vendor === 'cisco' && typeof pushOs === 'function' && pushOs(sw) === 'nxos'); }
 const FW = { image: null, method: 'tftp', proto: 'tftp', host: '', user: '', path: '', reboot: false, allowDowngrade: false, cleanInactive: false, fwst: null, sel: null };
 const fwMB = n => n == null ? '?' : n >= 1 << 30 ? (n / (1 << 30)).toFixed(2) + ' GB' : (n / (1 << 20)).toFixed(1) + ' MB';
@@ -17,16 +17,16 @@ const fwMB = n => n == null ? '?' : n >= 1 << 30 ? (n / (1 << 30)).toFixed(2) + 
 /** step 1 - image, switches, method, options. `sws`: devices the button was pressed on (pre-selected). */
 function fwDialog(sws) {
   const all = siteSw().filter(fwOk).sort((a, b) => (a.hostname || '').localeCompare(b.hostname || ''));
-  if (!all.length) { toast('No Cisco, ArubaOS-Switch or AOS-CX switches with a management IP in this site. FortiSwitches are not updated from NETCOLLECT.', { err: true }); return; }
+  if (!all.length) { toast('No Cisco, ArubaOS-Switch, AOS-CX or Comware switches with a management IP in this site. FortiSwitches are not updated from NETCOLLECT.', { err: true }); return; }
   if (!sws?.length) sws = typeof multiList === 'function' && ui.multi?.size ? multiList() : ui.sel?.type === 'sw' && swById(ui.sel.id) ? [swById(ui.sel.id)] : [];
   const pre = (sws || []).filter(fwOk).map(s => s.id);
   const sel = new Set(pre.length ? pre : FW.sel ? [...FW.sel].filter(id => all.some(s => s.id === id)) : []);
   const skipped = (sws || []).filter(s => !fwOk(s));
   const m = modal({ title: 'Update switch firmware', width: 900, body: `
-    <p style="margin-top:0">Copies a firmware image to the selected switches, checks it on the switch and sets it as the boot image. It goes into the flash bank / file the switch is <b>not</b> running from, so the running image stays as fallback. Nothing is changed before you have seen and approved every command. ArubaOS-Switch, AOS-CX and Cisco IOS / IOS-XE only.</p>
+    <p style="margin-top:0">Copies a firmware image to the selected switches, checks it on the switch and sets it as the boot image. It goes into the flash bank / file the switch is <b>not</b> running from, so the running image stays as fallback. Nothing is changed before you have seen and approved every command. ArubaOS-Switch, AOS-CX, Cisco IOS / IOS-XE and H3C / HPE Comware (5510, 5800, 5920, 5940 …: the .ipe / .bin is copied as a new file and set as the main startup image on every IRF member) only.</p>
     ${skipped.length ? `<p class="muted">Not offered for: ${skipped.map(s => esc(s.hostname)).join(', ')} (FortiSwitch, NX-OS, not a switch or no IP).</p>` : ''}
     <h4 style="margin:12px 0 6px">1. Firmware image</h4>
-    <div class="row" style="gap:6px"><button class="btn" id="fwPick">Choose file…</button><input type="text" id="fwPath" placeholder="or paste the full path of the .swi / .bin file" style="flex:1" value="${esc(FW.image?.path || '')}"><button class="btn ghost" id="fwInspect">Check file</button></div>
+    <div class="row" style="gap:6px"><button class="btn" id="fwPick">Choose file…</button><input type="text" id="fwPath" placeholder="or paste the full path of the .swi / .bin / .ipe file" style="flex:1" value="${esc(FW.image?.path || '')}"><button class="btn ghost" id="fwInspect">Check file</button></div>
     <div id="fwImg" style="margin-top:6px"></div>
     <h4 style="margin:14px 0 6px">2. Switches <span class="muted" style="font-weight:normal">– drag between the lists, double-click, or mark and use the arrows (Ctrl / Shift-click marks more)</span></h4>
     <div class="dl" id="fwDl">
@@ -42,10 +42,10 @@ function fwDialog(sws) {
     <h4 style="margin:14px 0 6px">3. How the image gets onto the switch</h4>
     <label class="chk" style="white-space:normal;display:block"><input type="radio" name="fwM" value="tftp" ${FW.method === 'tftp' ? 'checked' : ''}> <b>NETCOLLECT TFTP server</b> (recommended) – the switch downloads the image from this PC, like tftpd64. The server only serves this one file, only to the selected switches, only while the update runs.</label>
     <div id="fwFw" style="margin:4px 0 8px 24px"></div>
-    <label class="chk" style="white-space:normal;display:block"><input type="radio" name="fwM" value="push" ${FW.method === 'push' ? 'checked' : ''}> <b>Upload from this PC with SCP</b> – Cisco (needs <code>ip scp server enable</code>) and ArubaOS-Switch (needs <code>ip ssh filetransfer</code>); not AOS-CX. Uses the switch login.</label>
+    <label class="chk" style="white-space:normal;display:block"><input type="radio" name="fwM" value="push" ${FW.method === 'push' ? 'checked' : ''}> <b>Upload from this PC with SCP</b> – Cisco (needs <code>ip scp server enable</code>) and ArubaOS-Switch (needs <code>ip ssh filetransfer</code>); not AOS-CX or Comware. Uses the switch login.</label>
     <label class="chk" style="white-space:normal;display:block;margin-top:4px"><input type="radio" name="fwM" value="ext" ${FW.method === 'ext' ? 'checked' : ''}> <b>Your own server</b> – the switch downloads from a TFTP / FTP / SFTP / SCP server you run.</label>
     <div id="fwExt" class="form" style="margin:6px 0 0 24px;${FW.method === 'ext' ? '' : 'display:none'}">
-      <label>Protocol</label><select id="fwProto">${[['tftp', 'TFTP (all three)'], ['sftp', 'SFTP (ArubaOS-Switch, AOS-CX)'], ['ftp', 'FTP (Cisco)'], ['scp', 'SCP (Cisco)']].map(([k, l]) => `<option value="${k}" ${FW.proto === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <label>Protocol</label><select id="fwProto">${[['tftp', 'TFTP (all vendors; the only one for Comware)'], ['sftp', 'SFTP (ArubaOS-Switch, AOS-CX)'], ['ftp', 'FTP (Cisco)'], ['scp', 'SCP (Cisco)']].map(([k, l]) => `<option value="${k}" ${FW.proto === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <label>Server IP</label><input type="text" id="fwHost" value="${esc(FW.host)}" placeholder="10.0.0.10" style="font-family:var(--mono)">
       <label>User name</label><input type="text" id="fwUser" value="${esc(FW.user)}" placeholder="not used for TFTP" autocomplete="off">
       <label>File on the server</label><input type="text" id="fwSrvPath" value="${esc(FW.path)}" placeholder="e.g. images/WC_16_11_0013.swi" style="font-family:var(--mono)">

@@ -1,0 +1,123 @@
+#STPCOLLECT vendor=comware
+#STPCOLLECT hostname=DIST-5800-1
+#STPCOLLECT target=10.0.0.31
+#STPCOLLECT site=Demo
+#STPCOLLECT collected=2026-12-18T10:00:00
+
+<DIST-5800-1> display version
+HP Comware Platform Software
+Comware Software, Version 5.20.99, Release 1810P16
+Copyright (c) 2010-2016 Hewlett-Packard Development Company, L.P.
+HP A5800-24G Switch with 1 Interface Slot uptime is 0 week, 12 days, 3 hours, 1 minute
+
+<DIST-5800-1> display current-configuration
+#
+ version 5.20.99, Release 1810P16
+#
+ sysname DIST-5800-1
+#
+ stp mode rstp
+ stp instance 0 priority 8192
+ stp enable
+#
+vlan 1
+#
+vlan 30
+ name PRINTERS
+#
+interface Vlan-interface1
+ ip address 10.0.0.31 255.255.255.0
+#
+interface GigabitEthernet1/0/1
+ port link-type trunk
+ port trunk permit vlan all
+#
+interface GigabitEthernet1/0/2
+ port access vlan 30
+ stp edged-port enable
+#
+interface GigabitEthernet2/0/24
+ port link-type trunk
+ port trunk permit vlan 1 30
+#
+ ip route-static 0.0.0.0 0.0.0.0 10.0.0.1
+#
+return
+
+<DIST-5800-1> display stp
+-------[CIST Global Info][Mode RSTP]-------
+CIST Bridge         :8192.000f-e200-0031
+Bridge Times        :Hello 2s MaxAge 20s FwdDly 15s MaxHop 20
+CIST Root/ERPC      :4096.70ba-ef6a-1000 / 20000
+CIST RegRoot/IRPC   :8192.000f-e200-0031 / 0
+CIST RootPortId     :128.1
+BPDU-Protection     :disabled
+TC or TCN received  :14
+Time since last TC  :0 days 0h:5m:42s
+
+----[Port1(GigabitEthernet1/0/1)][FORWARDING]----
+ Port Protocol       :enabled
+ Port Role           :Root Port
+ Port Priority       :128
+ Port Cost(Legacy)   :Config=auto / Active=20000
+ Desg. Bridge/Port   :4096.70ba-ef6a-1000 / 128.47
+ Port Edged          :Config=disabled / Active=disabled
+ Point-to-point      :Config=auto / Active=true
+ BPDU Sent           :12
+          TCN: 0, Config: 0, RST: 12, MST: 0
+ BPDU Received       :3456
+          TCN: 0, Config: 0, RST: 3456, MST: 0
+
+----[Port2(GigabitEthernet1/0/2)][FORWARDING]----
+ Port Protocol       :enabled
+ Port Role           :Designated Port
+ Port Cost(Legacy)   :Config=auto / Active=200000
+ Port Edged          :Config=enabled / Active=enabled
+
+----[Port48(GigabitEthernet2/0/24)][DISCARDING]----
+ Port Protocol       :enabled
+ Port Role           :Alternate Port
+ Port Cost(Legacy)   :Config=auto / Active=20000
+
+<DIST-5800-1> display lldp neighbor-information
+LLDP neighbor-information of port 1[GigabitEthernet1/0/1]:
+  Neighbor index   : 1
+  Update time      : 0 days,0 hours,1 minutes,1 seconds
+  Chassis type     : MAC address
+  Chassis ID       : 70ba-ef6a-1000
+  Port ID type     : Interface name
+  Port ID          : Ten-GigabitEthernet1/0/2
+  Port description : Ten-GigabitEthernet1/0/2 Interface
+  System name        : CORE-5940-1
+  System capabilities supported : Bridge,Router
+  System capabilities enabled   : Bridge,Router
+  Management address type       : ipv4
+  Management address            : 10.0.0.11
+
+<DIST-5800-1> display interface brief
+The brief information of interface(s) under bridge mode:
+Interface            Link      Speed        Duplex   Link-type  PVID
+GE1/0/1              UP        1G(a)        full(a)  trunk      1
+GE1/0/2              UP        100M(a)      half     access     30
+GE2/0/24             DOWN      auto         auto     trunk      1
+
+<DIST-5800-1> display interface
+GigabitEthernet1/0/2 current state : UP
+ IP Packet Frame Type: PKTFMT_ETHNT_2, Hardware Address: 000f-e200-0033
+ Description : GigabitEthernet1/0/2 Interface
+ Media type is twisted pair, port hardware type is 1000_BASE_T
+ 100Mbps-speed mode, half-duplex mode
+ Input (total):  12345 packets, 9876543 bytes
+ Input:  0 input errors, 0 runts, 0 giants, 0 throttles
+         0 CRC, 0 frame, - overruns, 0 aborts
+ Output (total): 23456 packets, 8765432 bytes
+ Output: 0 output errors, - underruns, - buffer failures
+         0 aborts, 0 deferred, 0 collisions, 12 late collisions
+
+<DIST-5800-1> display clock
+11:03:30 UTC Fri 12/18/2026
+
+<DIST-5800-1> display ntp-service status
+ Clock status: unsynchronized
+ Clock stratum: 16
+ Reference clock ID: none
