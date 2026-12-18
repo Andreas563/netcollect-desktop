@@ -968,8 +968,15 @@ const Parser = (() => {
         o = (ports[normPort(n)] ||= { name: n, desc: '', edge: false, bpduGuard: false, bpduFilter: false, bpduTimeout: null, rootGuard: false, loopGuard: false, loopProtect: false, shutdown: false, mode: '', access: '', allowed: '', native: '', lag: '', untagged: [], tagged: [], dot1x: false, macAuth: false });
         continue;
       }
-      if (!o || !(m = raw.match(/^\s*([a-z0-9][\w\-]*)\s*:\s*(.*?)\s*$/i))) continue;
-      const [, k, v0] = m, v = v0.replace(/^"|"$/g, '');
+      if (!o) continue;
+      // one "key : value" per line, or several "key: value   key: value" pairs on one line (table view)
+      const pairs = [], rx = /([a-z][\w\-]*)\s*:[ \t]?(.*?)(?=\s+[a-z][\w\-]*\s*:(?:\s|$)|\s*$)/gi;
+      for (const x of raw.matchAll(rx)) pairs.push([x[1], x[2]]);
+      for (const [k, v0] of pairs) fortiPortSetting(o, k, v0.trim().replace(/^"|"$/g, ''), on);
+    }
+  }
+  function fortiPortSetting(o, k, v, on) {
+    {
       if (k === 'description') o.desc = v || o.desc;
       else if (k === 'edge-port') o.edge = on(v);
       else if (k === 'stp-bpdu-guard') o.bpduGuard = on(v);
@@ -981,6 +988,24 @@ const Parser = (() => {
       else if (k === 'allowed-vlans-all') o.allowedAll = on(v);
       else if (k === 'port-security-mode') { o.dot1x = /^802\.1X/i.test(v); o.macAuth = /mac/i.test(v); }
       else if (k === 'stp-state') o.stpOn = on(v);
+    }
+  }
+  // "show full-configuration switch interface": every port with every setting, defaults included (allowed-vlans-all,
+  // which is on by default on trunks / ISLs and therefore missing from "show")
+  function fortiFullIf(lines, ports) {
+    let o = null, depth = 0, m;
+    for (const raw of lines) {
+      const t = raw.trim();
+      if (/^config /.test(t)) { depth++; continue; }
+      if (t === 'end') { depth = Math.max(0, depth - 1); continue; }
+      if (depth !== 1) continue;
+      if ((m = t.match(/^edit\s+"?([^"]+)"?$/))) { const n = m[1].trim(); o = /^__|^internal$/i.test(n) ? null : (ports[normPort(n)] ||= { name: n, desc: '', edge: false, bpduGuard: false, shutdown: false, mode: '', access: '', allowed: '', native: '', lag: '', untagged: [], tagged: [], dot1x: false, macAuth: false }); continue; }
+      if (t === 'next') { o = null; continue; }
+      if (!o || !(m = t.match(/^set\s+([\w\-]+)\s*(.*)$/))) continue;
+      const k = m[1], v = m[2].replace(/"/g, '').trim();
+      if (k === 'allowed-vlans-all') o.allowedAll = /^enable/i.test(v);
+      else if (k === 'allowed-vlans') { o.allowed = v; o.tagged = v ? [v] : []; }
+      else if (k === 'native-vlan' && /^\d+$/.test(v)) { o.access = v; o.native = v; o.untagged = [v]; }
     }
   }
   /** Is this FortiSwitch managed by a FortiGate (FortiLink) or standalone? A managed switch gets its configuration
@@ -1003,7 +1028,7 @@ const Parser = (() => {
     // the address a FortiGate hands out on the FortiLink (169.254.x.x on "internal")
     if ((m = all.match(/(?:ip\s*:?\s*|set ip\s+)(169\.254\.\d+\.\d+)/i))) r.evidence.push(`FortiLink address ${m[1]}`);
     if (r.mode === 'fortilink') r.managed = true;
-    else if (r.mode === 'local') r.managed = flanUp ? true : false;
+    else if (r.mode === 'local') r.managed = flanUp || flink ? true : false;
     else if (flanUp || flink) r.managed = true;
     return r;
   }
@@ -1072,7 +1097,7 @@ const Parser = (() => {
     const out = { vendor, hostname: '', model: '', version: '', serial: '', mgmtIp: '', uptime: '', uptimeSec: null, collected: meta.collected || '', via: meta.via || 'ssh',
       target: meta.target || '', siteHint: meta.site || '', stp: { protocol: '', enabled: null, instances: {} }, region: {}, ports: {}, lldp: [], location: '', baseMac: '' };
     const prompts = secs.map(s => s.prompt).filter(Boolean);
-    const runSec = pick(secs, /^(show (run|running-config|full-configuration)|show$|show configuration)/).pop();
+    const runSec = pick(secs, /^(show (run|running-config|full-configuration$)|show$|show configuration)/).pop();
     const cfg = runSec ? parseConfig(runSec.lines, vendor) : null;
     if (runSec) {
       out.cfgText = runSec.lines.join('\n');        // kept outside the project file (see cfgStore)
@@ -1092,6 +1117,7 @@ const Parser = (() => {
     out.hostname = meta.hostname || (cfg && cfg.hostname) || prompts[0] || out.hostname || (fileName || '').replace(/\.(txt|log)$/i, '');
     if (vendor === 'fortinet') {
       for (const s of pick(secs, /^get switch interface$/)) fortiPortSettings(s.lines, out.ports);
+      for (const s of pick(secs, /^show full-configuration switch interface$/)) fortiFullIf(s.lines, out.ports);
       const f = fortiMgmt(secs, runSec ? runSec.lines : []);
       out.forti = { mode: f.mode, fortigate: f.fortigate, evidence: f.evidence };
       out.fortiManaged = f.managed;   // true = managed by a FortiGate (read-only in this app), false = standalone, null = unknown
