@@ -111,7 +111,7 @@ function pushNow(vendor, c) {
 }
 function pushPlanFor(S, d, vlans, opts) {
   const vendor = S.vendor, os = pushOs(S), excl = opts.excl || {};
-  const r = { S, vendor, os, ports: [], skipped: [], warn: [], block: [], cmds: [] };
+  const r = { S, vendor, os, ports: [], skipped: [], warn: [], block: [], cmds: [], same: [] };
   if (devLocked(S)) { r.block.push(devLocked(S)); return r; }
   if (!PUSH_VENDORS.includes(vendor)) { r.block.push(`VLAN push is not supported for ${VENDORS[vendor] || vendor || 'this device'}`); return r; }
   if (!d) { r.block.push('not collected yet'); return r; }
@@ -123,9 +123,12 @@ function pushPlanFor(S, d, vlans, opts) {
     const have = Object.prototype.hasOwnProperty.call(defs, v.id) ? defs[v.id] : null;
     if (vtpClient) { if (have == null) r.block.push(`VTP client: VLAN ${v.id} must first be created on the VTP server`); continue; }
     if (d.vtpMode === 'server') r.warn.push(`VTP server: VLAN ${v.id} is also sent to the VTP clients of this domain`);
-    const rename = !!(have && v.name && have !== v.name);
-    if (rename) r.warn.push(`VLAN ${v.id} exists as '${have}' – it is renamed to '${v.name}'`);
-    create.push({ id: v.id, name: v.name || '', exists: have != null, rename: rename ? have : '' });
+    // a VLAN that exists with the same name (or no name was asked for) needs nothing: it is not sent again
+    const norm = x => String(x ?? '').trim().replace(/^"(.*)"$/, '$1').toLowerCase();
+    const rename = !!(have != null && v.name && norm(have) !== norm(v.name));
+    if (have != null && !rename) { r.same.push(v.id); continue; }
+    if (rename) r.warn.push(`VLAN ${v.id} exists as '${have || '(no name)'}' – it is renamed to '${v.name}'`);
+    create.push({ id: v.id, name: v.name || '', exists: have != null, rename: rename ? (have || '(no name)') : '' });
   }
   r.create = create;
   // ports: uplinks / downlinks always, access points when chosen
@@ -213,10 +216,10 @@ function pushVlans() {
 
 /** the VLANs a switch gets created (a trunk that allows all VLANs only carries a VLAN that exists on the switch) */
 function pushCreateHtml(p) {
-  if (!p.create?.length || p.block.length) return '';
+  if ((!p.create?.length && !p.same?.length) || p.block.length) return '';
   const nw = p.create.filter(c => !c.exists), ex = p.create.filter(c => c.exists);
   return `<div style="font-size:12px;margin:0 0 6px;padding:4px 8px;border-left:3px solid var(--accent);border-radius:0 6px 6px 0;white-space:normal">
-    ${nw.length ? `<b>Creates VLAN ${esc(nw.map(c => c.id + (c.name ? ' ' + c.name : '')).join(', '))}</b> on this switch` : ''}${p.create.filter(c => c.rename).map(c => `<div><b>Renames VLAN ${esc(c.id)}</b> <span class="mono">${esc(c.rename)}</span> → <span class="mono">${esc(c.name)}</span></div>`).join('')}${ex.filter(c => !c.rename).length ? `<div class="muted">VLAN ${esc(ex.filter(c => !c.rename).map(c => c.id).join(', '))} already exists – sent again (no change)</div>` : ''}
+    ${nw.length ? `<b>Creates VLAN ${esc(nw.map(c => c.id + (c.name ? ' ' + c.name : '')).join(', '))}</b> on this switch` : ''}${p.create.filter(c => c.rename).map(c => `<div><b>Renames VLAN ${esc(c.id)}</b> <span class="mono">${esc(c.rename)}</span> → <span class="mono">${esc(c.name)}</span></div>`).join('')}${p.same?.length ? `<div class="muted">VLAN ${esc(p.same.join(', '))} already exists with this name – nothing to install</div>` : ''}
     ${!p.ports.length && p.skipped.some(x => /allows all/.test(x.reason)) ? '<div class="muted">No port needs tagging: the trunks allow all VLANs, so the VLAN only has to exist here.</div>' : ''}</div>`;
 }
 /** one port in the switch list: the VLANs added (green), then what the port already has (kept) */
