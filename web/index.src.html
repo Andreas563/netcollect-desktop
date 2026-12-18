@@ -476,6 +476,59 @@ table.t td .mono,table.t td .badge,table.t td .flag,table.t td a[data-login]{whi
 .hist-tbl tr.hl-add td{background:color-mix(in srgb,var(--green) 13%,transparent)}.hist-tbl tr.hl-add td.sg{color:var(--green)}
 .hist-tbl tr.hl-del td{background:color-mix(in srgb,var(--red) 13%,transparent)}.hist-tbl tr.hl-del td.sg{color:var(--red)}
 .hist-pre{flex:1;overflow:auto;margin:0;padding:10px;background:var(--bg);border:1px solid var(--border);border-radius:8px;white-space:pre-wrap;word-break:break-all;font-size:12px;line-height:1.45}
+
+/* Devices: second row of tabs (Inventory, LLDP, Suggestions, Config history) */
+.subnav{position:sticky;top:0;z-index:6;display:flex;gap:4px;align-items:center;padding:8px 26px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(6px);border-bottom:1px solid var(--border)}
+.subnav button{display:inline-flex;align-items:center;gap:7px;background:none;border:1px solid transparent;border-radius:99px;padding:5px 13px;color:var(--muted);font:500 12.5px var(--sans);cursor:pointer;transition:background .12s,color .12s}
+.subnav button:hover{color:var(--text);background:var(--hover)}
+.subnav button.on{color:var(--text);background:color-mix(in srgb,var(--accent) 16%,var(--panel));border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
+.subnav button.on .ic{color:var(--accent)}
+.subnav .ic{width:15px;height:15px;opacity:.85}
+/* Spanning-Tree: instance picker on the page */
+.inst-pick{display:flex;align-items:center;gap:10px;margin:0 0 14px;padding:9px 14px;background:var(--panel);border:1px solid var(--border);border-radius:10px;font-size:12.5px}
+.inst-pick label{font-weight:650;color:var(--text)}.inst-pick select{min-width:220px}
+/* Devices: one card per device */
+.dtool{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px}
+.dtool .seg{display:inline-flex;border:1px solid var(--border2);border-radius:var(--radius-sm);overflow:hidden;background:var(--panel)}
+.dtool .seg button{font:500 12.5px var(--sans);color:var(--muted);background:transparent;border:0;padding:5px 11px;cursor:pointer;display:inline-flex;gap:6px;align-items:center}
+.dtool .seg button+button{border-left:1px solid var(--border2)}
+.dtool .seg button.on{background:color-mix(in srgb,var(--accent) 18%,var(--panel));color:var(--text)}
+.dtool .sortby{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted)}
+.dcard>summary{gap:12px}
+.dcard>summary input[type=checkbox]{margin:0}
+.dcard .dname{display:flex;flex-direction:column;min-width:0;line-height:1.25}
+.dcard .dname a{font-weight:650}
+.dcard .dname small{font-weight:400;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dcard>summary .cnt{align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.dcard[open]{border-color:color-mix(in srgb,var(--accent) 40%,var(--border))}
+.dcard[open]>summary{border-bottom:1px solid var(--border)}
+.dcard .ibody{padding:14px 16px 16px}
+.dsec{font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:600;margin:0 0 8px}
+.dsec+.dgrid,.dsec+.devx{margin-top:0}
+.dgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px 14px;margin-bottom:16px}
+.df{display:flex;flex-direction:column;gap:4px;min-width:0}
+.df>label{font-size:11px;color:var(--muted);font-weight:500}
+.df>div{min-height:28px;display:flex;align-items:center;flex-wrap:wrap;gap:4px;font-size:12.5px}
+.df input[type=text],.df select{width:100%}
+.dacts{display:flex;flex-wrap:wrap;gap:6px;margin:-4px 0 16px}
+/* Update switch firmware: two lists, drag or arrows between them */
+.dl{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:10px;align-items:stretch}
+.dl-col{display:flex;flex-direction:column;border:1px solid var(--border2);border-radius:10px;background:var(--panel);min-width:0;overflow:hidden}
+.dl-h{display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--panel2);border-bottom:1px solid var(--border);font-weight:650;font-size:12.5px}
+.dl-h .n{margin-left:auto;font-weight:500;color:var(--muted);font-variant-numeric:tabular-nums}
+.dl-col.sel .dl-h{background:color-mix(in srgb,var(--accent) 14%,var(--panel2))}
+.dl-f{padding:6px 8px;border-bottom:1px solid var(--border)}.dl-f input{width:100%;min-height:26px;font-size:12px}
+.dl-list{height:230px;overflow:auto;padding:4px;outline:none}
+.dl-list.over{background:color-mix(in srgb,var(--accent) 8%,transparent);box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--accent) 60%,transparent)}
+.dl-it{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;cursor:pointer;user-select:none;font-size:12.5px;border:1px solid transparent}
+.dl-it:hover{background:var(--hover)}
+.dl-it.on{background:color-mix(in srgb,var(--accent) 20%,transparent);border-color:color-mix(in srgb,var(--accent) 50%,transparent)}
+.dl-it .grip{color:var(--muted);cursor:grab;font-size:11px;letter-spacing:-2px}
+.dl-it .t{display:flex;flex-direction:column;min-width:0}.dl-it .t b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dl-it .t small{color:var(--muted);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dl-empty{color:var(--muted);font-size:12px;padding:18px 10px;text-align:center}
+.dl-mid{display:flex;flex-direction:column;justify-content:center;gap:6px}
+.dl-mid .btn{min-width:38px;justify-content:center;padding:4px 8px}
 </style>
 </head>
 <body>
