@@ -238,11 +238,18 @@ const Parser = (() => {
           if ((m = t.match(/^set stp-bpdu-guard-timeout\s+(\d+)/))) o.bpduTimeout = +m[1] * 60;
           if (/^set stp-root-guard enabled/.test(t)) o.rootGuard = true;
           if (/^set loop-guard enabled/.test(t)) o.loopProtect = true;
-          if ((m = t.match(/^set native-vlan\s+(\d+)/))) { o.access = m[1]; o.untagged = [m[1]]; }
-          if ((m = t.match(/^set allowed-vlans\s+(.+)/))) o.tagged = [m[1].replace(/"/g, '').trim()];
+          if ((m = t.match(/^set native-vlan\s+(\d+)/))) { o.access = m[1]; o.native = m[1]; o.untagged = [m[1]]; }
+          if ((m = t.match(/^set allowed-vlans\s+(.+)/))) { o.allowed = m[1].replace(/"/g, '').trim(); o.tagged = [o.allowed]; }
+          if (/^set allowed-vlans-all enable/.test(t)) o.allowedAll = true;
           if (/^set port-security-mode\s+802\.1X/i.test(t)) o.dot1x = true;
           if (/802\.1X-mac-based|mac-auth/i.test(t) && /^set port-security-mode/.test(t)) o.macAuth = true;
         }
+        if (fortiCtx === 'port-security' && (m = t.match(/^set port-security-mode\s+(\S+)/))) {
+          const par = fortiStack[fortiStack.length - 1] || [];
+          if (par[0] === 'switch interface' && par[1]) { const o = port(par[1]); o.dot1x = /^802\.1X/i.test(m[1]); o.macAuth = /mac/i.test(m[1]); }
+        }
+        if (fortiCtx === 'switch physical-port' && fortiEdit && /^set status down/.test(t)) port(fortiEdit).shutdown = true;
+        if (fortiCtx === 'switch trunk' && fortiEdit && !/^__/.test(fortiEdit) && (m = t.match(/^set members\s+(.+)/))) { port(fortiEdit); for (const x of m[1].match(/"[^"]+"|\S+/g) || []) port(x.replace(/"/g, '')).lag = fortiEdit; }
         if (fortiCtx === 'switch stp settings') {
           if ((m = t.match(/^set name\s+"?([^"]+)"?/))) r.stp.region = m[1];
           if ((m = t.match(/^set revision\s+(\d+)/))) r.stp.revision = m[1];
@@ -971,6 +978,8 @@ const Parser = (() => {
       else if (k === 'loop-guard') o.loopProtect = on(v);
       else if (k === 'native-vlan' && /^\d+$/.test(v)) { o.access = v; o.native = v; o.untagged = [v]; }
       else if (k === 'allowed-vlans') { o.allowed = v; o.tagged = v ? [v] : []; }
+      else if (k === 'allowed-vlans-all') o.allowedAll = on(v);
+      else if (k === 'port-security-mode') { o.dot1x = /^802\.1X/i.test(v); o.macAuth = /mac/i.test(v); }
       else if (k === 'stp-state') o.stpOn = on(v);
     }
   }

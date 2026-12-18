@@ -14,6 +14,8 @@ fn main() {
     ncore::set_hooks(ncore::Hooks {
         quit: Box::new(|| std::process::exit(0)),
         save_dialog: Box::new(move |name| { let _ = std::fs::create_dir_all(&dl); Some(dl.join(name)) }),
+        // no window: the page can type the path of the file instead
+        open_dialog: Box::new(|_, _| None),
         open_window: Box::new(|what, arg| { println!("open window {what} {arg} (open #pingwin={arg} in a browser tab)"); Ok(()) }),
     });
     let server = tiny_http::Server::http(("127.0.0.1", port)).expect("port");

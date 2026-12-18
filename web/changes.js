@@ -7,8 +7,11 @@
    still be as collected), save, arm rollback, apply, reconnect, post-check (every change is there, nothing else
    broke), confirm. Hardware facts (MAC, serial, model, vendor of a collected switch) are never editable. */
 
-const CHG_VENDORS = ['cisco', 'aruba', 'arubacx'];
+const CHG_VENDORS = ['cisco', 'aruba', 'arubacx', 'fortinet'];
 const chgOk = S => APP && S && S.data && S.ip && CHG_VENDORS.includes(S.vendor) && (!S.kind || S.kind === 'switch') && !S.stub && !(typeof devLocked === 'function' && devLocked(S));
+/** the management IP / VLAN / gateway can be moved from the install wizard (not on FortiSwitch) */
+const chgIpOk = S => chgOk(S) && S.vendor !== 'fortinet';
+const CHG_WHO = 'collected Cisco, ArubaOS-Switch, AOS-CX and standalone FortiSwitch switches';
 
 /* ---------- the pending list (kept in the project) ---------- */
 const pendAll = () => (P.pending ||= []);
@@ -30,7 +33,7 @@ function addPendingChange({ sw, title, lines, source = '', sev = 'warn', key = '
   const S = swById(sw);
   if (!S) return null;
   if (setClock) {   // a one-time clock set: the command is made by the program from this PC's clock when it runs
-    if (!chgOk(S)) { toast(`${esc(S.hostname)}: changes can only be pushed to collected Cisco, ArubaOS-Switch and AOS-CX switches from the desktop app.`, { err: true }); return null; }
+    if (!chgOk(S)) { toast(`${esc(S.hostname)}: changes can only be pushed to ${CHG_WHO} from the desktop app.`, { err: true }); return null; }
     if (!(S.vendor === 'arubacx' || (S.vendor === 'cisco' && pushOs(S) !== 'nxos'))) { toast(`${esc(S.hostname)}: setting the clock from here is offered for Cisco IOS / IOS-XE and AOS-CX.`, { err: true }); return null; }
     const A = pendAll(), i = A.findIndex(x => x.swId === S.id && x.type === 'clock');
     const e = { id: i >= 0 ? A[i].id : uid(), siteId: S.siteId, swId: S.id, type: 'clock', key: '', field: 'set', from: false, to: true, label: String(title || 'Set the clock').slice(0, 120), source: String(source).slice(0, 40), at: new Date().toISOString() };
@@ -38,7 +41,7 @@ function addPendingChange({ sw, title, lines, source = '', sev = 'warn', key = '
     save(); pendBadge();
     if (!lines || !lines.length) return e;
   }
-  if (!chgOk(S)) { toast(`${esc(S.hostname)}: changes can only be pushed to collected Cisco, ArubaOS-Switch and AOS-CX switches from the desktop app.`, { err: true }); return null; }
+  if (!chgOk(S)) { toast(`${esc(S.hostname)}: changes can only be pushed to ${CHG_WHO} from the desktop app.`, { err: true }); return null; }
   const L = (lines || []).map(l => String(l)).filter(l => l.trim());
   if (!L.length) return null;
   if (L.some(l => l.length > 400 || /[\x00-\x08\x0b-\x1f]/.test(l))) { toast('A command line is too long or has control characters.', { err: true }); return null; }
@@ -83,7 +86,12 @@ const PORT_LABEL = { desc: 'description', untagged: 'untagged VLAN', tagged: 'ta
 function portBase(S, d, key) {
   const c = d?.ports?.[key] || {}, vendor = S.vendor;
   let mode = c.mode || '', untagged = '', tagged = [], all = false;
-  if (vendor === 'aruba') {
+  if (vendor === 'fortinet') {
+    untagged = +(c.native || c.access || 1);
+    all = !!c.allowedAll;
+    tagged = all ? [] : vlanList(String(c.allowed || (c.tagged || [])[0] || '').replace(/\s/g, '')) || [];
+    mode = all || tagged.length ? 'trunk' : 'access';
+  } else if (vendor === 'aruba') {
     untagged = c.untagged?.length ? +c.untagged[0] : '';
     tagged = (c.tagged || []).map(Number).filter(Boolean).sort((a, b) => a - b);
     mode = tagged.length ? 'trunk' : 'access';
@@ -120,17 +128,49 @@ function askRecordOrPush(S, field, from, to, apply) {
     ${field === 'ip' ? '<p class="muted">Changing the management IP on the switch moves your own connection to the new address. It must stay in the same subnet (the default gateway is not changed), and it needs the rollback timer: if the switch cannot be reached on the new address, it goes back by itself.</p>' : ''}`,
     buttons: [{ label: 'Cancel', onClick: () => apply('cancel') }, { label: 'Only in NETCOLLECT', onClick: () => apply('record') }, { label: 'On the switch (pending)', cls: 'primary', onClick: () => apply('push') }] });
 }
+/** the management-IP dialog for a switch that can be changed: new address, subnet, VLAN and default gateway */
+function mgmtMoveDialog(S, value, rerender) {
+  const mg = mgmtIf(S), d = S.data || {}, p = pendGet(S, 'ip', '', 'value'), m0 = p?.mv || {};
+  const curGw = d.l3?.defaultGw || '', len0 = m0.len || mg?.len || 24, vl0 = m0.vlan || mg?.vlan || '';
+  const ip0 = value || p?.to || S.ip;
+  const oldIf = mg && (d.l3?.ifs || []).find(x => x.name === mg.name);
+  const gwLike = !!(oldIf && ((oldIf.fhrp || []).length || (oldIf.helpers || []).length));
+  const body = `<p style="margin-top:0"><b>${esc(S.hostname)}</b> is managed on <span class="mono">${esc(S.ip)}${mg ? '/' + mg.len + ' (' + esc(mg.name) + ')' : ''}</span>, default gateway <span class="mono">${esc(curGw || 'none')}</span>.</p>
+    <div class="kv" style="grid-template-columns:190px 1fr;row-gap:8px;align-items:center">
+      <div>New management IP</div><div><input type="text" id="mvIp" value="${esc(ip0)}" style="width:150px;font-family:var(--mono)"> / <input type="text" id="mvLen" value="${esc(len0)}" style="width:44px;font-family:var(--mono)"></div>
+      <div>VLAN</div><div><input type="text" id="mvVlan" value="${esc(vl0)}" style="width:70px;font-family:var(--mono)"> <span class="muted" id="mvVlanNote"></span></div>
+      <div>VLAN name (if new)</div><div><input type="text" id="mvVname" value="${esc(m0.vname || '')}" placeholder="optional" style="width:180px"></div>
+      <div>Default gateway</div><div><input type="text" id="mvGw" value="${esc(m0.gw || curGw)}" style="width:150px;font-family:var(--mono)"></div>
+      <div></div><div><label class="chk"><input type="checkbox" id="mvRm" ${(m0.removeOld ?? !gwLike) ? 'checked' : ''}> Remove the old address ${esc(S.ip)} from ${esc(mg?.name || 'the old interface')}</label>${gwLike ? '<div style="color:var(--amber);font-size:12px">The old interface is a gateway for other devices (helper / VRRP / HSRP) – keep its address.</div>' : ''}</div>
+    </div>
+    <p class="muted" style="margin-bottom:0">Nothing is sent now: this becomes a pending change. When you push it, the switch gets the new address (and VLAN / gateway) under the rollback timer, NETCOLLECT logs in on the new address to confirm, and only then the rollback is cancelled. If the new address cannot be reached, the switch goes back by itself.</p>`;
+  const m = modal({ title: 'Change the management IP', width: 680, body, buttons: [{ label: 'Cancel', onClick: () => rerender() },
+    { label: 'Only in NETCOLLECT', onClick: bg => { const ip = $('#mvIp', bg).value.trim(); if (!isIp(ip)) { toast('Not a valid IP address.', { err: true }); return false; } if (p) pendDrop([p.id]); setIpByHand(S, ip); save(); rerender(); } },
+    { label: 'Add to the install wizard', cls: 'primary', onClick: bg => {
+      const ip = $('#mvIp', bg).value.trim(), len = +$('#mvLen', bg).value.trim(), vlan = +$('#mvVlan', bg).value.trim(), gw = $('#mvGw', bg).value.trim(), vname = $('#mvVname', bg).value.trim(), removeOld = $('#mvRm', bg).checked;
+      const err = !isIp(ip) ? 'Not a valid IP address.' : !(len >= 8 && len <= 30) ? 'The prefix length must be 8–30.' : !(Number.isInteger(vlan) && vlan >= 1 && vlan <= 4094) ? 'The VLAN must be 1–4094.' : gw && !isIp(gw) ? 'The default gateway is not a valid IP address.' : gw && !sameNet(ip, gw, len) ? `The gateway ${gw} is not in ${ip}/${len}.` : gw === ip ? 'The gateway cannot be the switch itself.' : vname && !/^[A-Za-z0-9_.-]{1,32}$/.test(vname) ? 'The VLAN name may use letters, digits, _ . - (max 32).' : '';
+      if (err) { toast(err, { err: true }); return false; }
+      if (ip === S.ip && vlan === mg?.vlan && gw === curGw) { if (p) pendDrop([p.id]); rerender(); return; }
+      pendSet(S, 'ip', '', 'value', S.ip, ip === S.ip ? ip + ' ' : ip, 'ip');
+      const it = pendGet(S, 'ip', '', 'value'); if (it) { it.to = ip; it.mv = { len, vlan, vname, gw, gwOld: curGw, removeOld }; save(); pendBadge(); }
+      rerender();
+    } }] });
+  const note = () => { const v = +$('#mvVlan', m.el).value; const ex = v && (String(v) in (d.vlanDefs || {}) || v in (d.vlanDefs || {})); $('#mvVlanNote', m.el).textContent = !v ? '' : v === mg?.vlan ? 'the current management VLAN' : ex ? 'exists on the switch' : 'new – it is created'; };
+  $('#mvVlan', m.el).oninput = note; note();
+  return m;
+}
 /** called by the Devices list and the device panel instead of writing the field directly */
 function editHostOrIp(S, field, value, rerender) {
   value = String(value || '').trim();
   const cur = field === 'hostname' ? S.hostname : S.ip;
   const p = pendGet(S, field, '', 'value');
   if (value === (p ? p.to : cur)) return;
-  if (!chgOk(S)) { if (field === 'ip') { if (!setIpByHand(S, value)) return rerender(); } else S.hostname = value; save(); return rerender(); }
+  if (!chgOk(S) || (field === 'ip' && !chgIpOk(S))) { if (field === 'ip') { if (!setIpByHand(S, value)) return rerender(); } else S.hostname = value; save(); return rerender(); }
   if (p && value === cur) { pendDrop([p.id]); toast(`Pending ${field} change removed.`); return rerender(); }
   if (field === 'hostname' && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(value)) { toast('A hostname may contain letters, digits, . _ - (max 63).', { err: true }); return rerender(); }
   if (field === 'ip' && !isIp(value)) { toast('Not a valid IP address.', { err: true }); return rerender(); }
   if (editHostOrIp.busy && document.body.contains(editHostOrIp.busy)) return;   // one question at a time
+  if (field === 'ip') { editHostOrIp.busy = mgmtMoveDialog(S, value, rerender).el; return; }
   editHostOrIp.busy = askRecordOrPush(S, field, cur, value, how => {
     if (how === 'record') { if (p) pendDrop([p.id]); if (field === 'ip') setIpByHand(S, value); else S.hostname = value; save(); }
     if (how === 'push') pendSet(S, field, '', 'value', cur, value, field);
@@ -170,7 +210,21 @@ function chgPlan(S, items) {
     if (f.untagged) need.add(+f.untagged.to);
     add.forEach(x => need.add(x));
     const blk = [];
-    if (v === 'aruba') {
+    if (v === 'fortinet') {
+      // FortiSwitchOS: one "config switch interface" / "edit port" block per port; status lives under physical-port
+      const tl = f.tagged ? f.tagged.to : null;
+      if (f.desc || f.untagged || f.tagged || f.edge || f.bpduGuard || f.dot1x) {
+        blk.push('config switch interface', `edit ${name}`);
+        if (f.desc) blk.push(f.desc.to ? `set description "${f.desc.to.replace(/"/g, '')}"` : 'unset description');
+        if (f.untagged) blk.push(`set native-vlan ${f.untagged.to}`);
+        if (tl) blk.push(tl.length ? `set allowed-vlans ${vlanText(tl)}` : 'unset allowed-vlans');
+        if (f.edge) blk.push(`set edge-port ${f.edge.to ? 'enabled' : 'disabled'}`);
+        if (f.bpduGuard) blk.push(`set stp-bpdu-guard ${f.bpduGuard.to ? 'enabled' : 'disabled'}`);
+        if (f.dot1x) blk.push('config port-security', `set port-security-mode ${f.dot1x.to ? '802.1X' : 'none'}`, 'end');
+        blk.push('next', 'end');
+      }
+      if (f.shutdown) blk.push('config switch physical-port', `edit ${name}`, `set status ${f.shutdown.to ? 'down' : 'up'}`, 'next', 'end');
+    } else if (v === 'aruba') {
       if (f.desc || f.shutdown) { blk.push(`interface ${name}`); if (f.desc) blk.push(f.desc.to ? `name "${f.desc.to.replace(/"/g, '')}"` : 'no name'); if (f.shutdown) blk.push(f.shutdown.to ? 'disable' : 'enable'); blk.push('exit'); }
       if (f.untagged) blk.push(`vlan ${f.untagged.to}`, `untagged ${name}`, 'exit');
       for (const x of add) blk.push(`vlan ${x}`, `tagged ${name}`, 'exit');
@@ -195,7 +249,7 @@ function chgPlan(S, items) {
     if (f.shutdown?.to) W(crit ? 'crit' : 'warn', `${name}${where}: the port is switched off${crit ? ' – this cuts the connection to everything behind it' : ''}.`);
     if (f.untagged) W(b.mode === 'trunk' ? 'crit' : crit ? 'crit' : 'warn', b.mode === 'trunk' ? `${name}${where}: native VLAN ${f.untagged.from} → ${f.untagged.to}. Both ends of a trunk must use the same native VLAN – change the other end too, or untagged traffic is lost.` : `${name}${where}: moves to VLAN ${f.untagged.to} – the device on it gets an address in the new VLAN (it may need to reconnect).`);
     if (rem.length) W(crit || (mg?.vlan && rem.includes(mg.vlan)) ? 'crit' : 'warn', `${name}${where}: VLAN ${vlanText(rem)} no longer crosses this port${mg?.vlan && rem.includes(mg.vlan) ? ` – VLAN ${mg.vlan} is the management VLAN` : ''}.`);
-    if (f.dot1x?.to) W(crit ? 'crit' : 'warn', `${name}${where}: 802.1X on – the port only passes traffic after the device authenticates. 802.1X / RADIUS must already be set up globally on the switch${v === 'aruba' ? ' (aaa authentication port-access eap-radius, radius-server host)' : v === 'arubacx' ? ' (radius-server host, aaa authentication port-access dot1x authenticator enable)' : ' (aaa new-model, dot1x system-auth-control, a RADIUS server)'}.`);
+    if (f.dot1x?.to) W(crit ? 'crit' : 'warn', `${name}${where}: 802.1X on – the port only passes traffic after the device authenticates. 802.1X / RADIUS must already be set up globally on the switch${v === 'fortinet' ? ' (config user radius, config switch global / port-security settings)' : v === 'aruba' ? ' (aaa authentication port-access eap-radius, radius-server host)' : v === 'arubacx' ? ' (radius-server host, aaa authentication port-access dot1x authenticator enable)' : ' (aaa new-model, dot1x system-auth-control, a RADIUS server)'}.`);
     if (f.edge?.to && crit) W('crit', `${name}${where}: edge port towards another switch – a loop is no longer caught by spanning-tree in time.`);
     if (f.bpduGuard?.to && crit) W('crit', `${name}${where}: BPDU guard towards another switch – the port shuts itself down at the first BPDU.`);
     if (f.dot1x?.to === false || f.edge?.to === false || f.bpduGuard?.to === false) info.push(`${name}: a protection is switched off.`);
@@ -204,11 +258,12 @@ function chgPlan(S, items) {
   // VLANs that do not exist yet are created first (otherwise the switch refuses or the port carries nothing)
   const create = [...need].filter(x => !(String(x) in defs) && !(x in defs));
   const pre = [];
-  for (const x of create) { pre.push(`vlan ${x}`, 'exit'); info.push(`VLAN ${x} does not exist on this switch – it is created first (without a name).`); }
+  if (v === 'fortinet' && create.length) pre.push('config switch vlan', ...create.flatMap(x => [`edit ${x}`, 'next']), 'end');
+  for (const x of create) { if (v !== 'fortinet') pre.push(`vlan ${x}`, 'exit'); info.push(`VLAN ${x} does not exist on this switch – it is created first (without a name).`); }
   L.push(...pre, ...per.flat());
   // ---- hostname
   const hn = items.find(x => x.type === 'hostname');
-  if (hn) { L.push(v === 'aruba' ? `hostname "${hn.to}"` : `hostname ${hn.to}`); info.push(`The prompt changes to ${hn.to}; NETCOLLECT logs in again expecting the new name.`); checks.push({ field: 'hostname', to: hn.to, from: hn.from }); }
+  if (hn) { L.push(...(v === 'fortinet' ? ['config system global', `set hostname ${hn.to}`, 'end'] : [v === 'aruba' ? `hostname "${hn.to}"` : `hostname ${hn.to}`])); info.push(`The prompt changes to ${hn.to}; NETCOLLECT logs in again expecting the new name.`); checks.push({ field: 'hostname', to: hn.to, from: hn.from }); }
   // ---- command blocks added by other pages (Suggestions, scripts): sent as written, after the interface changes
   for (const sc of items.filter(x => x.type === 'script')) {
     const lines = (Array.isArray(sc.to) ? sc.to : []).map(l => String(l).replace(/\s+$/, '')).filter(l => l.trim());
@@ -226,20 +281,55 @@ function chgPlan(S, items) {
     else { setClock = true; info.push(`The clock is set once to this PC's time (${new Date().toTimeString().slice(0, 8)} now – the exact time is taken when it runs).${S.data?.time?.ntp?.servers?.length ? ' This switch uses NTP, which will correct it again.' : ' Configure NTP so the clock stays right.'}`); }
   }
   const ipc = items.find(x => x.type === 'ip');
+  let tail = 0;
   if (ipc) {
+    const mv = ipc.mv || { len: mg?.len, vlan: mg?.vlan, gw: d.l3?.defaultGw || '', gwOld: d.l3?.defaultGw || '', removeOld: true };
+    const ifo = mg && (d.l3?.ifs || []).find(x => x.name === mg.name);
+    const routed = !!d.l3?.routing, gwOld = mv.gwOld || '', gw = mv.gw || '';
+    const newVlan = mv.vlan !== mg?.vlan;
+    const vExists = String(mv.vlan) in defs || mv.vlan in defs;
     if (os === 'nxos') block.push('Changing the management IP is not offered on NX-OS (it has no timed rollback).');
-    else if (!mg) block.push(`The interface that holds ${S.ip} was not found in the collected configuration – change the IP with a script.`);
-    else if (!sameNet(ipc.from, ipc.to, mg.len)) block.push(`${ipc.to} is not in the same /${mg.len} subnet as ${ipc.from} – the default gateway would be wrong. Use a script.`);
+    else if (v === 'fortinet') block.push('Changing the management IP of a FortiSwitch is not offered from here – change it by hand (config system interface).');
+    else if (!mg) block.push(`The interface that holds ${S.ip} was not found in the collected configuration – collect the switch again.`);
+    else if (!mg.vlan) block.push(`${S.ip} is on ${mg.name}, not on a VLAN interface – change it by hand.`);
+    else if (ifo?.vrf && !/^default$/i.test(ifo.vrf)) block.push(`${mg.name} is in VRF ${ifo.vrf} – change it by hand.`);
+    else if (!gw && !sameNet(ipc.from, ipc.to, mv.len)) block.push(`${ipc.to}/${mv.len} is another subnet: give the default gateway of the new subnet.`);
+    else if (newVlan && !pushNeighbours(S, d).some(n => { if (n.kind !== 'switch') return false; let c = d.ports?.[n.key]; if (c?.lag) c = d.ports[Parser.normPort(c.lag)] || c; if (!c) return false; if (v !== 'aruba' && (c.mode === 'trunk' || c.allowed) && (!c.allowed || /^all$/i.test(c.allowed))) return true; const r = pushCarried(c); return r.all || r.set.has(mv.vlan); }))
+      block.push(`VLAN ${mv.vlan} is not carried on any link to another switch, so the switch could not reach ${gw || 'the gateway'} on the new address. Add VLAN ${mv.vlan} to the uplinks first (Add VLANs), push that, then move the management IP.`);
     else {
       ipAfter = ipc.to;
-      if (v === 'aruba') L.push(`vlan ${mg.vlan ?? String(mg.name).replace(/\D/g, '')}`, `ip address ${ipc.to}/${mg.len}`, `no ip address ${ipc.from}/${mg.len}`);
-      else if (v === 'arubacx') L.push(`interface ${mg.name}`, `ip address ${ipc.to}/${mg.len}`);
-      else L.push(`interface ${mg.name}`, `ip address ${ipc.to} ${maskOf(mg.len)}`);
-      W('crit', `Management IP ${ipc.from} → ${ipc.to} on ${mg.name}: the session to the old address ends on the last line. NETCOLLECT logs in on the new address; if that fails, the rollback restores the old configuration (keep the rollback timer on). Update DNS, monitoring, ACLs and jump hosts that use the old address.`);
+      const msk = maskOf(mv.len), newIf = v === 'cisco' ? `interface Vlan${mv.vlan}` : `interface vlan ${mv.vlan}`;
+      const pre = [], fin = [];   // pre: sent line by line; fin: sent together at the end (they can end this session)
+      // 1 · the new address (on a new VLAN: create the VLAN and its interface first)
+      if (v === 'aruba') {
+        if (newVlan) { pre.push(`vlan ${mv.vlan}`); if (mv.vname && !vExists) pre.push(`name "${mv.vname}"`); pre.push(`ip address ${ipc.to}/${mv.len}`, 'exit'); }
+        else if (ipc.to !== ipc.from) pre.push(`vlan ${mg.vlan}`, `ip address ${ipc.to}/${mv.len}`, 'exit');
+      } else {
+        if (newVlan) { if (!vExists) { pre.push(`vlan ${mv.vlan}`); if (mv.vname) pre.push(`name ${mv.vname}`); pre.push('exit'); } pre.push(newIf, v === 'cisco' ? `ip address ${ipc.to} ${msk}` : `ip address ${ipc.to}/${mv.len}`, 'no shutdown', 'exit'); }
+        else if (ipc.to !== ipc.from) fin.push(`interface ${mg.name}`, v === 'cisco' ? `ip address ${ipc.to} ${msk}` : `ip address ${ipc.to}/${mv.len}`, 'exit');   // replaces the address in place
+      }
+      // 2 · the default gateway
+      if (gw && gw !== gwOld) {
+        if (v === 'arubacx' || routed) {
+          fin.push(v === 'arubacx' ? `ip route 0.0.0.0/0 ${gw}` : `ip route 0.0.0.0 0.0.0.0 ${gw}`);
+          if (gwOld) fin.push(v === 'arubacx' ? `no ip route 0.0.0.0/0 ${gwOld}` : `no ip route 0.0.0.0 0.0.0.0 ${gwOld}`);
+        } else fin.push(`ip default-gateway ${gw}`);
+      }
+      // 3 · the old address
+      if (mv.removeOld && (newVlan || v === 'aruba') && ipc.to !== ipc.from) {
+        if (v === 'aruba') fin.push(`vlan ${mg.vlan}`, `no ip address ${ipc.from}/${mg.len}`, 'exit');
+        else fin.push(`interface ${mg.name}`, v === 'cisco' ? `no ip address ${ipc.from} ${maskOf(mg.len)}` : `no ip address ${ipc.from}/${mg.len}`, 'exit');
+      }
+      if (!fin.length && pre.length) fin.push(pre.pop());   // the engine needs at least one final line
+      L.push(...pre, ...fin); tail = fin.length;
+      if (newVlan && !vExists) info.push(`VLAN ${mv.vlan} does not exist on this switch – it is created${mv.vname ? ` as ${mv.vname}` : ''}.`);
+      W('crit', `Management ${ipc.from}/${mg.len} on ${mg.name} → ${ipc.to}/${mv.len}${newVlan ? ` on VLAN ${mv.vlan}` : ''}${gw !== gwOld ? `, default gateway ${gwOld || 'none'} → ${gw}` : ''}. The last ${tail} line(s) are sent together because they move the switch away from this session. NETCOLLECT then logs in on ${ipc.to}; if that fails, the rollback restores the old configuration – keep the rollback timer on. Update DNS, monitoring, ACLs and jump hosts that use the old address.`);
+      if (newVlan) W('warn', `Every switch between this one and ${gw || 'the gateway'} must carry VLAN ${mv.vlan}, and the gateway must have an address in ${ipc.to}/${mv.len}.`);
+      if (!mv.removeOld && ipc.to !== ipc.from && newVlan) info.push(`${ipc.from} stays on ${mg.name}.`);
       checks.push({ field: 'ip', to: ipc.to, from: ipc.from });
     }
   }
-  return { S, os, vendor: v, items, lines: L, warn, info, checks, block, ipAfter, setClock, hostnameAfter: hn ? hn.to : '', hostname: hn ? hn.from : S.hostname, ip: S.ip };
+  return { S, os, vendor: v, items, lines: L, warn, info, checks, block, ipAfter, tail, setClock, hostnameAfter: hn ? hn.to : '', hostname: hn ? hn.from : S.hostname, ip: S.ip };
 }
 
 /* ---------- every line around the change (shown in the review) ---------- */
@@ -248,12 +338,13 @@ function chgScript(p, rb, saveAfter) {
   L.push(`! 1 · Pre-check (read only): ${PUSH_PRE[p.vendor].join(', ')}`, '!     the switch must still be as collected – stop if anything differs');
   L.push('! 2 · Save the current configuration', x.save);
   if (rb) L.push(`! 3 · Arm the automatic rollback (${rb} min)`, ...x.arm(rb)); else L.push('! 3 · Automatic rollback: OFF');
-  L.push('! 4 · The change', p.vendor === 'aruba' ? 'configure' : 'configure terminal', ...(() => { let inBlk = false; return p.lines.map(l => { if (/^(interface|vlan)\b/.test(l)) { inBlk = true; return l; } if (/^exit\b/.test(l)) { inBlk = false; return l; } return (inBlk ? '  ' : '') + l; }); })(), ...(p.ipAfter ? ['!   (the connection to the old address ends here – NETCOLLECT logs in on ' + p.ipAfter + ')'] : ['end']),
+  const forti = p.vendor === 'fortinet';
+  L.push('! 4 · The change', ...(forti ? [] : [p.vendor === 'aruba' ? 'configure' : 'configure terminal']), ...(() => { let inBlk = false, depth = 0; const out = forti ? p.lines.map(l => { if (/^(end|next)$/.test(l)) { if (l === 'end') depth = Math.max(0, depth - 1); const r = '    '.repeat(depth) + (l === 'next' ? '' : '') + l; return r; } const r = '    '.repeat(depth) + l; if (/^config\s/.test(l)) depth++; return r; }) : p.lines.map(l => { if (/^(interface|vlan)\b/.test(l)) { inBlk = true; return l; } if (/^exit\b/.test(l)) { inBlk = false; return l; } return (inBlk ? '  ' : '') + l; }); if (p.ipAfter && p.tail > 1) out.splice(out.length - p.tail, 0, `!   --- the next ${p.tail} lines are sent together (they move the switch away from this session) ---`); return out; })(), ...(p.ipAfter ? ['!   (the connection to the old address ends here – NETCOLLECT logs in on ' + p.ipAfter + ')'] : forti ? [] : ['end']),
     ...(p.setClock ? [p.vendor === 'arubacx' ? 'clock datetime <YYYY-MM-DD HH:MM:SS of this PC when it runs>' : 'clock set <HH:MM:SS D Mon YYYY of this PC when it runs>', '!   (exec mode; if the switch refuses it, the change still counts – the clock is not part of the configuration)'] : []));
   L.push('! 5 · Validate: log in again, check every change above is in place, LLDP neighbours and the spanning-tree root are unchanged');
   L.push(rb ? '! 6 · Only if every check passes – cancel the automatic rollback' + (saveAfter ? ' and save' : '') : '! 6 · Only if every check passes' + (saveAfter ? ' – save' : ''));
   if (rb) L.push(...x.ok);
-  if (saveAfter) L.push(x.save);
+  if (saveAfter && !(forti && rb)) L.push(x.save);   // FortiSwitch: confirming already saves
   L.push(rb ? `! If a check fails or the switch cannot be reached: ${x.revert(rb)}` : '! If a check fails: the run stops; nothing is undone automatically');
   return L;
 }
@@ -264,7 +355,7 @@ const warnHtml = p => [...p.block.map(t => `<div class="ins crit" style="padding
 
 /* ---------- the pending changes section of the Push changes page ---------- */
 function chgSt() { ui.chg ||= { rollback: 10, saveAfter: true, continueOnFail: false, run: null, sel: {} }; return ui.chg; }
-const PEND_TXT = it => it.type === 'clock' ? `${it.label || 'Set the clock'}: once, to this PC's time${it.source ? ' (' + it.source + ')' : ''}` : it.type === 'script' ? `${it.label || 'command block'}${it.source ? ' (' + it.source + ')' : ''}: ${(it.to || []).length} line(s)` : it.type === 'hostname' ? `hostname ${it.from} → ${it.to}` : it.type === 'ip' ? `management IP ${it.from} → ${it.to}` :
+const PEND_TXT = it => it.type === 'ip' && it.mv ? `management IP ${it.from} → ${it.to}/${it.mv.len} · VLAN ${it.mv.vlan}${it.mv.gw && it.mv.gw !== it.mv.gwOld ? ` · gateway ${it.mv.gwOld || 'none'} → ${it.mv.gw}` : ''}` : it.type === 'clock' ? `${it.label || 'Set the clock'}: once, to this PC's time${it.source ? ' (' + it.source + ')' : ''}` : it.type === 'script' ? `${it.label || 'command block'}${it.source ? ' (' + it.source + ')' : ''}: ${(it.to || []).length} line(s)` : it.type === 'hostname' ? `hostname ${it.from} → ${it.to}` : it.type === 'ip' ? `management IP ${it.from} → ${it.to}` :
   `${PORT_LABEL[it.field] || it.field}: ${fmtPend(it.field, it.from)} → ${fmtPend(it.field, it.to)}`;
 const fmtPend = (f, v) => f === 'tagged' ? (v.length ? vlanText(v) : 'none') : typeof v === 'boolean' ? (v ? 'on' : 'off') : v === '' ? '(none)' : String(v);
 function renderPending(el, pg) {
@@ -367,7 +458,7 @@ async function chgRun(plans, dry, login, confirmN, pg, allowAccess = false) {
   try {
     r = await api('/api/change/approve', { kind: 'config', siteId: site().id, siteName: site().name, dryRun: dry, confirm: confirmN, rollbackMin: dry ? 0 : rb, saveAfter: st.saveAfter, allowAccess, ...login,
       summary: plans.map(p => `${p.S.hostname}: ${p.items.map(PEND_TXT).join('; ')}`).join(' | ').slice(0, 2000),
-      switches: plans.map(p => ({ id: p.S.id, ip: p.ip, hostname: p.hostname, vendor: p.vendor, commands: p.lines, hostnameAfter: p.hostnameAfter, ipAfter: p.ipAfter, setClock: !!p.setClock })) });
+      switches: plans.map(p => ({ id: p.S.id, ip: p.ip, hostname: p.hostname, vendor: p.vendor, commands: p.lines, hostnameAfter: p.hostnameAfter, ipAfter: p.ipAfter, tail: p.ipAfter ? p.tail || 0 : 0, setClock: !!p.setClock })) });
   } catch (e) { chgLog('NOT STARTED: ' + e.message); st.run.state = 'failed'; rr(); return; }
   chgLog(`${dry ? 'Dry run' : 'Change'} approved – audit log: ${r.dir}`);
   let ok = 0, fail = 0;
@@ -448,7 +539,7 @@ async function chgOne(id, plan, dry, rb) {
       if (after.ifs) for (const x of plan.checks.filter(x => x.key)) if (after.ifs[x.key] && S.data.ifs?.[x.key]) Object.assign(S.data.ifs[x.key], { desc: after.ifs[x.key].desc, untagged: after.ifs[x.key].untagged, tagged: after.ifs[x.key].tagged, dot1x: after.ifs[x.key].dot1x });
       S.data.vlanDefs = { ...(S.data.vlanDefs || {}), ...(after.vlanDefs || {}) };
       if (plan.hostnameAfter) { S.hostname = plan.hostnameAfter; S.data.hostname = plan.hostnameAfter; }
-      if (plan.ipAfter) setIpByHand(S, plan.ipAfter);
+      if (plan.ipAfter) { setIpByHand(S, plan.ipAfter); if (typeof loadCreds === 'function') Promise.resolve().then(loadCreds).catch(() => {}); }
       S.importedAt = new Date().toISOString();
       pendDrop(plan.items.map(x => x.id));
     } catch (e) { console.error(e); }
@@ -526,7 +617,7 @@ function devIfaceHtml(S) {
   const rows = devIfKeys(S).map(k => ({ k, o: d.ifs?.[k] || {}, v: portView(S, k) }))
     .filter(r => all || r.o.link === 'up' || r.o.sev || nbs.has(r.k) || Object.keys(r.v.pend).length || (!r.o.link && !d.ifs))
     .filter(r => !f || [r.v.name, r.o.port, r.v.desc, r.v.untagged, vlanText(r.v.tagged || [])].join(' ').toLowerCase().includes(f));
-  const why = ok ? '' : !APP ? 'Changing switches needs the desktop app.' : !S.data ? 'Collect this switch first.' : !CHG_VENDORS.includes(S.vendor) ? 'Changes can be pushed to Cisco, ArubaOS-Switch and AOS-CX switches.' : 'This device cannot be changed from here.';
+  const why = ok ? '' : !APP ? 'Changing switches needs the desktop app.' : !S.data ? 'Collect this switch first.' : !CHG_VENDORS.includes(S.vendor) ? 'Changes can be pushed to Cisco, ArubaOS-Switch, AOS-CX and standalone FortiSwitch switches.' : 'This device cannot be changed from here.';
   const pc = c => c ? ` class="pendv" title="pending: ${esc(String(c.from === '' ? '–' : Array.isArray(c.from) ? vlanText(c.from) || 'none' : c.from))} → ${esc(String(Array.isArray(c.to) ? vlanText(c.to) || 'none' : c.to))}"` : '';
   const dis = (r, fld) => { const e = r.ed[fld]; return !ok ? ` disabled title="${esc(why)}"` : e ? ` disabled title="${esc(e)}"` : ''; };
   const body = rows.map(r => {

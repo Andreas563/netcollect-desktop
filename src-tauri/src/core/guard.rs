@@ -27,14 +27,20 @@ pub const DESCRIPTION: &[&str] = &[
     "  diagnose stp instance list | diagnose switch physical-ports summary | diagnose sys ntp status   (FortiSwitch)",
     "  terminal length|width <n>, no page   (paging off for this session only)",
     "  enable                       (privileged EXEC, not configuration mode)",
+    "  show boot                    (exactly this - the boot image setting)",
     "Blocked anywhere in a command: | ; < > & ` $ and the words redirect, append, tee, write, copy, erase, delete, reload, configure, conf, set, unset, execute, clear, boot, format, debug, reset, shutdown, save.",
     "Sessions are ended by closing the SSH connection - no logout or save prompts are answered.",
     "Push changes: lines that change logins or management access (AAA login/enable/exec, users, passwords, TACACS+, VTY/console, SSH server, management ACLs) are refused unless 'Allow login and management access changes' is ticked, and then only with the rollback timer on.",
     "Exception: the Push VLANs page. It sends only commands you reviewed and approved there (create a VLAN, name it, add it to trunk ports), plus save / rollback commands, each step checked - see change.rs.",
+    "Exception: Update switch (firmware). It sends only the copy / verify / boot / reload commands NETCOLLECT generated for the switch and you approved, each checked against fixed forms - see firmware.rs.",
 ];
+
+/// read-only commands that contain a blocked word ("boot") but only display: allowed exactly as written
+pub const READ_EXACT: &[&str] = &["show boot"];
 
 pub fn is_allowed(cmd: &str) -> bool {
     let c = cmd.trim();
+    if READ_EXACT.contains(&cmd) { return true; }
     !c.is_empty() && !DENY.is_match(cmd) && ALLOW.iter().any(|r| r.is_match(c))
 }
 
@@ -117,10 +123,37 @@ static CHANGE_VENDOR: Lazy<Vec<(&'static str, Regex)>> = Lazy::new(|| {
     ]
 });
 
+// FortiSwitch (standalone): create a VLAN with a description (FortiSwitchOS has no VLAN name) and set a trunk's
+// allowed-vlans. "set allowed-vlans" REPLACES the list: the page builds it from the list read in the pre-check plus
+// the new VLANs, and the run stops when the switch differs from the approved plan.
+static CHANGE_FORTI: Lazy<Vec<Regex>> = Lazy::new(|| {
+    [
+        r"^config switch (vlan|interface)$",
+        r"^edit (\d{1,4})$",
+        r#"^edit "?[A-Za-z0-9_./\-]{1,32}"?$"#,
+        r"^set description [A-Za-z0-9_.\-]{1,32}$",
+        r"^set allowed-vlans \d{1,4}(-\d{1,4})?(,\d{1,4}(-\d{1,4})?){0,127}$",
+        r"^(next|end)$",
+    ]
+    .iter().map(|r| Regex::new(r).unwrap()).collect()
+});
+
 /// One line of an approved VLAN change. Everything else (no, default, shutdown, access, mode, erase, …) is refused.
 pub fn check_change(vendor: &str, cmd: &str) -> Result<(), String> {
     let c = cmd.trim();
-    if c.is_empty() || c.len() > 300 || c.chars().any(|ch| ch.is_control()) { return Err(format!("not allowed in a VLAN change: '{c}'")); }
+    if c.is_empty() || c.len() > 600 || c.chars().any(|ch| ch.is_control()) { return Err(format!("not allowed in a VLAN change: '{c}'")); }
+    if vendor == "fortinet" {
+        if c.contains(['|', ';', '<', '>', '&', '`', '$', '\\']) || !CHANGE_FORTI.iter().any(|r| r.is_match(c)) { return Err(format!("not allowed in a VLAN change: '{c}'")); }
+        if let Some(m) = Regex::new(r"^edit (\d{1,4})$").unwrap().captures(c) {
+            let v: u32 = m[1].parse().unwrap_or(0);
+            if !(1..=4094).contains(&v) { return Err(format!("VLAN {v} cannot be used")); }
+        }
+        if c.starts_with("set allowed-vlans") {
+            for n in Regex::new(r"\d{1,4}").unwrap().find_iter(c) { let v: u32 = n.as_str().parse().unwrap_or(0); if !(1..=4094).contains(&v) { return Err(format!("VLAN {v} cannot be used")); } }
+        }
+        return Ok(());
+    }
+    if c.len() > 300 { return Err(format!("not allowed in a VLAN change: '{c}'")); }
     // a VLAN name is free text within [A-Za-z0-9_.-] (it may contain words like "no" or "access")
     if Regex::new(r"^name [A-Za-z0-9_.\-]{1,32}$").unwrap().is_match(c) { return Ok(()); }
     if DENY_CHANGE.is_match(c) {
@@ -174,20 +207,35 @@ static ACCESS: Lazy<Regex> = Lazy::new(|| {
       | line\s+(vty|con|console|aux)\b | transport\s+(input|output)\b | access-class\b | login(\s|$) | exec-timeout\b | privilege\b
       | ip\s+ssh\b | ssh\s+server\b | ip\s+authorized-managers\b | ipv6\s+authorized-managers\b | management-access\b
       | crypto\s+key\s+(zeroize|import)\b | console\s+(local-terminal|inactivity-timer)\b
+      | config\s+system\s+(admin|accprofile|api-user|password-policy|console)\b | config\s+user\b
+      | set\s+(allowaccess|trusthost\d*|ip6-trusthost\d*|admin-\S+|accprofile|password|passwd|admintimeout)\b
+      | append\s+allowaccess\b | unselect\s+allowaccess\b | unset\s+(allowaccess|trusthost\d*|password|accprofile)\b
     )").unwrap()
 });
+
+/// FortiSwitchOS: lines the engine owns or that go beyond what the revert restores
+static DENY_FORTI: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)[|;<>`$\\]|^\s*(execute|exec|diagnose|diag|get|show|purge|delete|clone|rename|move|sudo)\b|\b(cfg-save|cfg-revert-timeout|switch-mgmt-mode|factoryreset|factory-reset|reboot|shutdown|restore|backup|upgrade|format)\b").unwrap()
+});
+static FREE_TEXT_FORTI: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?i)^set\s+(description|alias|hostname)\s+"?[A-Za-z0-9 _.,:/()&@#'+=*!?\-]{0,240}"?$"#).unwrap());
 
 /// the reason a line changes management access (None = an ordinary configuration line)
 pub fn access_line(cmd: &str) -> bool { ACCESS.is_match(cmd.trim()) }
 
 /// One line of an approved configuration change. `vendor` is kept for vendor specific rules later.
 /// `allow_access`: the user explicitly allowed changes to logins and management access for this push.
-pub fn check_config(_vendor: &str, cmd: &str, allow_access: bool) -> Result<(), String> {
+pub fn check_config(vendor: &str, cmd: &str, allow_access: bool) -> Result<(), String> {
     let c = cmd.trim();
     if c.is_empty() || c.len() > 400 || c.chars().any(|ch| ch.is_control()) { return Err(format!("not allowed in a configuration change: '{c}'")); }
     if c.starts_with('!') { return Err("comment lines ('!') are not sent - remove them".into()); }
     if !allow_access && access_line(c) {
         return Err(format!("'{c}' changes logins or management access (AAA, users, passwords, VTY/console, SSH) - tick 'Allow login and management access changes' to push it"));
+    }
+    if vendor == "fortinet" {
+        if c.starts_with('#') { return Err("comment lines ('#') are not sent - remove them".into()); }
+        if FREE_TEXT_FORTI.is_match(c) { return Ok(()); }
+        if DENY_FORTI.is_match(c) { return Err(format!("not allowed in a configuration change: '{c}' (saving, the revert timer, execute / diagnose commands and deleting entries are done by NETCOLLECT itself or not at all)")); }
+        return Ok(());
     }
     if FREE_TEXT.is_match(c) { return Ok(()); }
     if DENY_CONFIG.is_match(c) { return Err(format!("not allowed in a configuration change: '{c}' (save, reload, erase, copy, boot, rollback and leaving configuration mode are done by NETCOLLECT itself or not at all)")); }
@@ -235,6 +283,47 @@ pub fn check_reset_stats(os: &str, cmd: &str) -> Result<(), String> {
     if reset_stats_cmds(os).contains(&c) { Ok(()) } else { Err(format!("not a reset-statistics command: '{c}'")) }
 }
 
+// ------------------------------------------------------------------ firmware updates (Update switch)
+// The commands of a firmware update are generated by the program (firmware.rs), never typed on the page, and each
+// one must match one of these exact forms for the switch's OS before it is sent. File names, user names, server
+// addresses and VRF names are restricted to plain characters, so nothing can be appended to a command.
+const FW_NAME: &str = r"[A-Za-z0-9._\-]{1,120}";
+const FW_PATH: &str = r"[A-Za-z0-9._\-/]{1,200}";
+const FW_USER: &str = r"[A-Za-z0-9._\-]{1,64}";
+const FW_IP: &str = r"(?:\d{1,3}\.){3}\d{1,3}";
+static FW_RULES: Lazy<Vec<(&'static str, Regex)>> = Lazy::new(|| {
+    let r = |p: String| Regex::new(&format!("^(?:{p})$")).unwrap();
+    let (n, pa, u, ip) = (FW_NAME, FW_PATH, FW_USER, FW_IP);
+    let mut v: Vec<(&'static str, Regex)> = vec![];
+    for os in ["ios", "iosxe"] {
+        v.push((os, r(format!(r"copy tftp://{ip}/{n} flash:{n}"))));
+        v.push((os, r(format!(r"copy ftp://{u}:[A-Za-z0-9!#%^*()_+=.,~\-]{{1,64}}@{ip}/{pa} flash:{n}"))));
+        v.push((os, r(format!(r"copy scp://{u}@{ip}/{pa} flash:{n}"))));
+        v.push((os, r(format!(r"copy flash:{n} flash\d{{1,2}}:{n}"))));
+        v.push((os, r(format!(r"verify /md5 flash\d{{0,2}}:{n}"))));
+        v.push((os, r("configure terminal|end|no boot system|write memory|reload".into())));
+        v.push((os, r(format!(r"boot system (switch all )?flash:{n}"))));
+    }
+    v.push(("iosxe", r(format!(r"install add file flash:{n}"))));
+    v.push(("iosxe", r("install activate|install commit|install remove inactive".into())));
+    v.push(("aruba", r(format!(r"copy tftp flash {ip} {n} (primary|secondary)"))));
+    v.push(("aruba", r(format!(r"copy sftp flash {u}@{ip} {pa} (primary|secondary)"))));
+    v.push(("aruba", r("boot set-default flash (primary|secondary)|reload".into())));
+    v.push(("arubacx", r(format!(r"copy tftp://{ip}/{n} (primary|secondary) vrf [A-Za-z0-9_\-]{{1,32}}"))));
+    v.push(("arubacx", r(format!(r"copy sftp://{u}@{ip}/{pa} (primary|secondary) vrf [A-Za-z0-9_\-]{{1,32}}"))));
+    v.push(("arubacx", r("boot set-default (primary|secondary)|boot system (primary|secondary)".into())));
+    v
+});
+
+/// One line of a firmware update for a switch running `os` (ios, iosxe, aruba, arubacx). Anything else is refused.
+pub fn check_firmware(os: &str, cmd: &str) -> Result<(), String> {
+    let c = cmd.trim();
+    if c.is_empty() || c.len() > 400 || c.chars().any(|ch| ch.is_control()) || c.contains(['|', ';', '<', '>', '&', '`', '$', '\\', '"', '\'']) || c.contains("..") {
+        return Err(format!("not allowed in a firmware update: '{c}'"));
+    }
+    if FW_RULES.iter().any(|(o, r)| *o == os && r.is_match(c)) { Ok(()) } else { Err(format!("not allowed in a firmware update on {os}: '{c}'")) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +332,26 @@ mod tests {
         for v in VENDORS {
             for c in paging(v) { assert!(is_allowed(c), "{c}"); }
             for c in commands(v).unwrap() { assert!(is_allowed(c), "{c}"); }
+        }
+    }
+    #[test]
+    fn forti_rules() {
+        for c in ["config switch vlan", "edit 30", "set description GUEST", "next", "end", "config switch interface", "edit port49", "edit \"port49\"", "set allowed-vlans 10,20-30,40"] {
+            assert!(check_change("fortinet", c).is_ok(), "{c}");
+        }
+        for c in ["delete 30", "set native-vlan 30", "set allowed-vlans 0", "execute reboot", "unset allowed-vlans", "set description a;b", "config system global", "set cfg-save automatic"] {
+            assert!(check_change("fortinet", c).is_err(), "{c}");
+        }
+        for c in ["config switch interface", "edit port5", "set description \"install closet\"", "set native-vlan 20", "set allowed-vlans 10,20", "set edge-port disabled",
+                  "config port-security", "set port-security-mode 802.1X", "end", "next", "config system global", "set hostname FS-2", "unset description", "config switch physical-port", "set status down"] {
+            assert!(check_config("fortinet", c, false).is_ok(), "{c}");
+        }
+        for c in ["execute reboot", "execute factoryreset", "set cfg-save automatic", "set cfg-revert-timeout 60", "delete 10", "diagnose sys kill 11 1", "set switch-mgmt-mode fortilink", "show", "set description a|b"] {
+            assert!(check_config("fortinet", c, true).is_err(), "{c}");
+        }
+        for c in ["config system admin", "set allowaccess ping https", "set trusthost1 10.0.0.0 255.0.0.0", "set password x", "config user local"] {
+            assert!(check_config("fortinet", c, false).is_err(), "{c}");
+            assert!(check_config("fortinet", c, true).is_ok(), "{c}");
         }
     }
     #[test]
@@ -325,6 +434,25 @@ mod tests {
         assert!(reset_stats_cmds("fortinet").is_empty());
     }
     #[test]
+    fn firmware_lines() {
+        for (os, c) in [("ios", "copy tftp://10.1.1.5/c2960x-universalk9-mz.152-7.E9.bin flash:c2960x-universalk9-mz.152-7.E9.bin"),
+                        ("ios", "verify /md5 flash:c2960x-universalk9-mz.152-7.E9.bin"), ("ios", "verify /md5 flash2:x.bin"), ("ios", "copy flash:x.bin flash2:x.bin"),
+                        ("ios", "boot system switch all flash:x.bin"), ("ios", "no boot system"), ("ios", "copy scp://admin@10.0.0.9/img/x.bin flash:x.bin"),
+                        ("ios", "copy ftp://ftpuser:Secret.1@10.0.0.9/x.bin flash:x.bin"),
+                        ("iosxe", "install add file flash:cat9k_iosxe.17.09.05.SPA.bin"), ("iosxe", "install activate"), ("iosxe", "install commit"),
+                        ("aruba", "copy tftp flash 10.1.1.5 WC_16_11_0013.swi secondary"), ("aruba", "boot set-default flash secondary"), ("aruba", "copy sftp flash admin@10.0.0.9 fw/WC_16_11_0013.swi primary"),
+                        ("arubacx", "copy tftp://10.1.1.5/ArubaOS-CX_6300_6400_10_13_1000.swi secondary vrf mgmt"), ("arubacx", "boot set-default secondary"), ("arubacx", "boot system secondary")] {
+            assert!(check_firmware(os, c).is_ok(), "{os} {c}");
+        }
+        for (os, c) in [("ios", "copy tftp://10.1.1.5/x.bin flash:x.bin ; reload"), ("ios", "copy tftp://10.1.1.5/x.bin nvram:startup-config"), ("ios", "delete flash:x.bin"),
+                        ("ios", "format flash:"), ("ios", "boot system tftp://x"), ("ios", "copy tftp://10.1.1.5/../x flash:x"), ("ios", "install add file flash:x.bin"),
+                        ("aruba", "copy tftp flash 10.1.1.5 x.swi"), ("aruba", "erase flash secondary"), ("aruba", "boot system flash secondary"),
+                        ("arubacx", "copy tftp://10.1.1.5/x.swi primary"), ("arubacx", "copy tftp://10.1.1.5/x.swi startup-config vrf mgmt"), ("arubacx", "erase startup-config"),
+                        ("fortinet", "execute restore image tftp x.out 10.1.1.5"), ("ios", "reload in 5"), ("ios", "copy tftp://10.1.1.5/x.bin flash:x.bin\nreload")] {
+            assert!(check_firmware(os, c).is_err(), "{os} {c}");
+        }
+    }
+    #[test]
     fn blocks_writes() {
         for c in ["write memory", "copy running-config startup-config", "configure terminal", "conf t", "show run | include x", "show run > x",
                   "reload", "show; reload", "set system x", "erase startup-config", "show running-config\r\nreload", "debug all", ""] {
@@ -336,6 +464,8 @@ mod tests {
         for c in ["get system global | grep x", "diagnose switch physical-ports clear-stats", "diagnose sys ntp set", "execute reboot", "get system admin password"] {
             assert!(!is_allowed(c), "{c}");
         }
+        assert!(is_allowed("show boot"));
+        for c in ["show boot system flash:x", "show boot | x", " show boot\nreload", "boot"] { assert!(!is_allowed(c), "{c:?}"); }
         for c in ["show startup-config", "show config", "show spanning-tree instance 3", "show lldp info remote-device 1,2,3", "show interfaces 1,2,A1"] {
             assert!(is_allowed(c), "{c}");
         }

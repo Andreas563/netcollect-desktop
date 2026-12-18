@@ -1,6 +1,6 @@
 [package]
 name = "netcollect-desktop"
-version = "4.2.4"
+version = "4.2.8"
 description = "NETCOLLECT Desktop - read-only network collector and topology viewer"
 authors = ["Andreas Westergaard Brun"]
 edition = "2021"
@@ -46,6 +46,7 @@ aes = "0.8"
 cbc = { version = "0.1", features = ["alloc", "block-padding"] }
 hmac = "0.12"
 sha2 = "0.10"
+md-5 = "0.10"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 dns-lookup = "2"
 percent-encoding = "2"

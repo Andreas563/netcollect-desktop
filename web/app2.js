@@ -298,7 +298,7 @@ function bindTopo() {
       const tagItems = [...grpItems, { key: 'tag', label: many ? `Add tag to ${ui.multi.size} devices…` : 'Add tag…', fn: () => tagDialog(sw) },
         ...(sw.tags || []).map(t => ({ key: 'rt' + t.t, label: `Remove tag “${t.t}”`, fn: () => removeTag(sw, t.t) }))];
       const rsMany = many ? multiList().filter(resetStatsOk) : [];
-      showCtx(e.clientX, e.clientY, [...tagItems, ...(many ? [{ key: 'bedit', label: 'Edit selected…', fn: () => bulkEditDialog(multiList()) }, ...(rsMany.length ? [{ key: 'brs', label: `Reset statistics on ${rsMany.length} switch${rsMany.length > 1 ? 'es' : ''}…`, fn: () => resetStatsReview(rsMany) }] : []), { key: 'bdel', label: `Remove ${ui.multi.size} devices…`, cls: 'danger', fn: () => deleteDevices(multiList().map(x => x.id)) }] : deviceActions(sw))], many ? `${ui.multi.size} devices` : sw.hostname);
+      showCtx(e.clientX, e.clientY, [...tagItems, ...(many ? [{ key: 'bedit', label: 'Edit selected…', fn: () => bulkEditDialog(multiList()) }, ...(multiList().some(fwOk) ? [{ key: 'bfw', label: `Update firmware on ${multiList().filter(fwOk).length} switch(es)…`, fn: () => fwDialog(multiList()) }] : []), ...(rsMany.length ? [{ key: 'brs', label: `Reset statistics on ${rsMany.length} switch${rsMany.length > 1 ? 'es' : ''}…`, fn: () => resetStatsReview(rsMany) }] : []), { key: 'bdel', label: `Remove ${ui.multi.size} devices…`, cls: 'danger', fn: () => deleteDevices(multiList().map(x => x.id)) }] : deviceActions(sw))], many ? `${ui.multi.size} devices` : sw.hostname);
     }
     else { const l = P.links.find(x => x.id === lk.dataset.link); ui.sel = { type: 'link', id: l.id }; drawTopo(); renderPanel();
       showCtx(e.clientX, e.clientY, [{ key: 'edit', label: 'Edit ports / label', fn: () => linkDialog(l.a.sw, l.b.sw, l) }, { key: 'str', label: 'Straighten', fn: () => { l.bend = null; save(); drawTopo(); } },
@@ -697,6 +697,8 @@ function deviceActions(sw) {
   const acts = [];
   if (sw.ip) acts.push({ key: 'ssh', label: 'SSH', cls: 'primary', title: 'Open an SSH session (also: double-click)', fn: () => openSsh(sw) });
   if (APP && sw.ip && (!sw.kind || sw.kind === 'switch')) acts.push({ key: 'collect', label: 'Collect now', title: 'Read this switch again (read-only)', fn: () => { const keep = P.activeSiteId; P.activeSiteId = sw.siteId; startCollect([sw]); P.activeSiteId = keep; } });
+  if (fwOk(sw)) acts.push({ key: 'fwup', label: 'Update switch…', title: 'Upload a firmware image, check it on the switch and set it as boot image', fn: () => fwDialog([sw]) });
+  if (typeof chgIpOk === 'function' && chgIpOk(sw)) acts.push({ key: 'mgmtip', label: 'Change management IP / VLAN / gateway…', title: 'Move the switch to a new address, VLAN or default gateway – becomes a pending change in the install wizard', fn: () => mgmtMoveDialog(sw, '', () => { save(); render(); }) });
   if (resetStatsOk(sw)) acts.push({ key: 'resetstats', label: 'Reset statistics…', title: 'Zero the interface and spanning-tree topology-change counters for a fresh view (statistics only – no config change)', fn: () => resetStatsReview([sw]) });
   if (sw.data?.cfgId) {
     acts.push({ key: 'cfgview', label: 'Show running-config', title: 'The configuration collected from the switch (kept encrypted on this PC)', fn: () => showConfig(sw) });
@@ -801,7 +803,7 @@ function panelSwitch(el, sw) {
   bindCfgPanel(el, sw);
   $$('[data-f]', el).forEach(inp => inp.onchange = () => {
     const f = inp.dataset.f; if (fieldLocked(sw, f)) { toast(esc(devLocked(sw)), { err: true }); return renderPanel(); }
-    if (f === 'hostname' || (f === 'ip' && chgOk(sw))) { editHostOrIp(sw, f, inp.value, () => { save(); drawTopo(); renderSites(); renderPanel(); }); return; }
+    if (f === 'hostname' || (f === 'ip' && chgIpOk(sw))) { editHostOrIp(sw, f, inp.value, () => { save(); drawTopo(); renderSites(); renderPanel(); }); return; }
     if (f === 'ip') { if (!setIpByHand(sw, inp.value)) { inp.value = sw.ip || ''; return; } } else sw[f] = inp.value.trim();
     if (f === 'siteId') { P.links = P.links.filter(l => l.a.sw !== sw.id && l.b.sw !== sw.id); ui.sel = null; toast('Moved to ' + esc(P.sites.find(s => s.id === sw.siteId).name) + ' (its cables were removed).'); save(); return render(); }
     save(); drawTopo(); if (f === 'hostname') renderSites(); if (f === 'kind') renderPanel();
