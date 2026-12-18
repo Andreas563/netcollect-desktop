@@ -452,6 +452,37 @@ table.t td .mono,table.t td .badge,table.t td .flag,table.t td a[data-login]{whi
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 @media (max-width:900px){aside.panel{position:absolute;right:0;top:0;bottom:0;z-index:8;width:min(400px,92vw)}.grid2{grid-template-columns:1fr}}
 
+/* collect: discovered switches beside the collect list */
+.collect-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,360px);gap:16px;margin-top:16px;align-items:start}
+.disc-card{position:sticky;top:12px;max-height:calc(100vh - 120px);display:flex;flex-direction:column;padding:13px 13px 12px}
+.disc-top{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.disc-live{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;color:var(--accent);padding:1px 8px;border-radius:9px;background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.disc-live .spin{width:9px;height:9px}
+.disc-lead{font-size:12px;margin:6px 0 10px}
+.disc-list{overflow:auto;display:flex;flex-direction:column;gap:8px;min-height:0;padding:2px 2px 2px 0}
+.disc-item{border:1px solid var(--border);border-left:3px solid var(--blue);border-radius:9px;background:var(--panel2);padding:9px 10px 10px}
+.disc-item.noip{border-left-color:var(--amber)}
+.disc-item.fresh{animation:discIn .45s ease}
+@keyframes discIn{from{opacity:0;transform:translateY(-6px);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 60%,transparent)}to{opacity:1;transform:none;box-shadow:none}}
+.disc-head{display:flex;align-items:center;gap:6px}
+.disc-name{flex:1;min-width:0;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.disc-head .btn{padding:1px 6px;min-height:22px}
+.disc-meta{font-size:11.5px;color:var(--muted);margin:2px 0 8px;line-height:1.45}
+.disc-row{display:flex;gap:6px;align-items:center}
+.disc-row input{flex:1;min-width:0;padding:3px 7px}
+.disc-row .btn span{max-width:110px;overflow:hidden;text-overflow:ellipsis}
+.disc-warn{font-size:11.5px;color:var(--amber);margin-top:5px}
+.disc-actions{display:flex;gap:6px;margin-top:9px;flex-wrap:wrap}
+.disc-empty{display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px;padding:22px 12px;border:1px dashed var(--border2);border-radius:9px;font-size:12.5px}
+.disc-empty .ic{width:22px;height:22px;opacity:.6;margin-bottom:4px}
+.disc-q{margin-top:10px;padding-top:10px;border-top:1px solid var(--border)}
+.disc-qrow{display:flex;align-items:center;gap:8px;font-size:12.5px;padding:3px 0}
+.disc-qrow .spin{width:9px;height:9px;color:var(--dim)}
+@media (max-width:1250px){.collect-split{grid-template-columns:minmax(0,1fr)}.disc-card{position:static;max-height:none}}
+/* ping: a device that is not in the run yet */
+.pg-one{padding:1px 7px;min-height:22px}
+table[data-tkey=ping] td{white-space:nowrap}
+
 /* config history */
 .hd-add{color:var(--green);font-weight:650;font-variant-numeric:tabular-nums}.hd-del{color:var(--red);font-weight:650;font-variant-numeric:tabular-nums;margin-left:2px}
 .hist-grid{display:grid;grid-template-columns:minmax(280px,1fr) minmax(0,2.2fr);gap:12px;align-items:start}
