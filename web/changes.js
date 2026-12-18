@@ -8,7 +8,7 @@
    broke), confirm. Hardware facts (MAC, serial, model, vendor of a collected switch) are never editable. */
 
 const CHG_VENDORS = ['cisco', 'aruba', 'arubacx', 'fortinet'];
-const chgOk = S => APP && S && S.data && S.ip && CHG_VENDORS.includes(S.vendor) && (!S.kind || S.kind === 'switch') && !S.stub && !(typeof devLocked === 'function' && devLocked(S));
+const chgOk = S => APP && S && S.data && S.ip && CHG_VENDORS.includes(S.vendor) && (!S.kind || S.kind === 'switch') && !S.stub && !(typeof devLocked === 'function' && devLocked(S)) && !(typeof fortiPushBlock === 'function' && fortiPushBlock(S));
 /** the management IP / VLAN / gateway can be moved from the install wizard (not on FortiSwitch) */
 const chgIpOk = S => chgOk(S) && S.vendor !== 'fortinet';
 const CHG_WHO = 'collected Cisco, ArubaOS-Switch, AOS-CX and standalone FortiSwitch switches';

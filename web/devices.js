@@ -32,6 +32,15 @@ function ensureIdentity() {
 function fortiManaged(sw) { return !!sw && sw.vendor === 'fortinet' && sw.data?.fortiManaged === true; }
 /** the FortiSwitch management state: 'managed' | 'standalone' | 'unknown' ('' for other vendors) */
 function fortiMgmtState(sw) { if (!sw || sw.vendor !== 'fortinet') return ''; const f = sw.data?.fortiManaged; return f === true ? 'managed' : f === false ? 'standalone' : 'unknown'; }
+/** a FortiSwitch is only changed when the collected data shows it is standalone (switch-mgmt-mode local, no FortiLink).
+    Managed or unknown: never pushed to ('' = it may be). */
+function fortiPushBlock(sw) {
+  if (!sw || sw.vendor !== 'fortinet') return '';
+  const st = fortiMgmtState(sw);
+  if (st === 'standalone') return '';
+  if (st === 'managed') return devLocked(sw) || 'Managed by a FortiGate – make changes on the FortiGate.';
+  return 'Could not confirm that this FortiSwitch is standalone (switch-mgmt-mode local) – collect it again. Nothing is pushed to a FortiSwitch that may be managed by a FortiGate.';
+}
 /** why this device's configuration must not be changed from the app ('' = it may be) */
 function devLocked(sw) {
   if (!fortiManaged(sw)) return '';
