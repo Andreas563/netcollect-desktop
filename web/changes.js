@@ -59,8 +59,8 @@ function pendBadge() {
   const n = pendSite().length;
   b.innerHTML = `${icon('push')}<span>Install wizard</span>${n ? ` <span class="badge warn">${n}</span>` : ''}`;
   b.classList.toggle('on', ui.tab === 'push');
-  b.title = n ? `${n} change(s) waiting to be pushed to the switches – review and push them here` : 'Review and push changes to switches: pending edits, VLANs, statistics reset';
-  b.onclick = () => { ui.pushMode = pendSite().length ? 'pending' : (ui.pushMode || 'pending'); go('push'); };
+  b.title = n ? `${n} change(s) waiting to be pushed to the switches – review and push them here` : 'Review and push changes to switches: pending edits, VLANs, custom commands, statistics reset, firmware';
+  b.onclick = () => { if (pendSite().length) wizSt().do.pending = true; go('push'); };
 }
 
 /* ---------- VLAN lists ---------- */
@@ -354,52 +354,9 @@ const warnHtml = p => [...p.block.map(t => `<div class="ins crit" style="padding
   ...p.warn.map(w => `<div class="ins ${w.sev}" style="padding:6px 10px;margin:4px 0"><b>${SEV_TXT[w.sev]}:</b> ${esc(w.t)}</div>`),
   ...p.info.map(t => `<div class="muted" style="margin:2px 0">ℹ ${esc(t)}</div>`)].join('');
 
-/* ---------- the pending changes section of the Push changes page ---------- */
-function chgSt() { ui.chg ||= { rollback: 10, saveAfter: true, continueOnFail: false, run: null, sel: {} }; return ui.chg; }
 const PEND_TXT = it => it.type === 'ip' && it.mv ? `management IP ${it.from} → ${it.to}/${it.mv.len} · VLAN ${it.mv.vlan}${it.mv.gw && it.mv.gw !== it.mv.gwOld ? ` · gateway ${it.mv.gwOld || 'none'} → ${it.mv.gw}` : ''}` : it.type === 'clock' ? `${it.label || 'Set the clock'}: once, to this PC's time${it.source ? ' (' + it.source + ')' : ''}` : it.type === 'script' ? `${it.label || 'command block'}${it.source ? ' (' + it.source + ')' : ''}: ${(it.to || []).length} line(s)` : it.type === 'hostname' ? `hostname ${it.from} → ${it.to}` : it.type === 'ip' ? `management IP ${it.from} → ${it.to}` :
   `${PORT_LABEL[it.field] || it.field}: ${fmtPend(it.field, it.from)} → ${fmtPend(it.field, it.to)}`;
 const fmtPend = (f, v) => f === 'tagged' ? (v.length ? vlanText(v) : 'none') : typeof v === 'boolean' ? (v ? 'on' : 'off') : v === '' ? '(none)' : String(v);
-function renderPending(el, pg) {
-  const st = chgSt(), items = pendSite(), running = st.run?.state === 'running';
-  const bySw = {}; for (const it of items) (bySw[it.swId] ||= []).push(it);
-  const plans = Object.entries(bySw).map(([id, its]) => { const S = swById(id); return S ? chgPlan(S, its) : null; }).filter(Boolean);
-  for (const p of plans) if (st.sel[p.S.id] === undefined) st.sel[p.S.id] = !p.block.length;
-  const sel = plans.filter(p => st.sel[p.S.id] && !p.block.length);
-  el.innerHTML = `
-    <div class="card"><h3 style="margin-top:0">Pending changes · ${items.length}</h3>
-      <p class="muted" style="margin-top:0">Changes you made in Devices (interfaces, hostname, management IP). Nothing has been sent to the switches. Open a switch's interfaces in <a href="#" onclick="go('switches');return false">Devices</a> to change more.</p>
-      ${plans.length ? `<div class="row pbar" style="gap:8px;flex-wrap:wrap;align-items:center">
-        <button class="btn primary" id="cgGo" ${running || !sel.length ? 'disabled' : ''}>Review and push ${sel.length} switch${sel.length === 1 ? '' : 'es'}…</button>
-        <button class="btn" id="cgDry" ${running || !sel.length ? 'disabled' : ''}>Dry run</button>
-        <label>Rollback <select id="cgRb" ${running ? 'disabled' : ''}>${[0, 5, 10, 15, 20, 30].map(m => `<option value="${m}" ${+st.rollback === m ? 'selected' : ''}>${m ? m + ' min' : 'off'}</option>`).join('')}</select></label>
-        <label class="chk"><input type="checkbox" id="cgSave" ${st.saveAfter ? 'checked' : ''}> Save after success</label>
-        <label class="chk"><input type="checkbox" id="cgCont" ${st.continueOnFail ? 'checked' : ''}> Continue to the next switch if one fails</label>
-      </div>` : '<p>No pending changes.</p>'}
-      ${plans.map(p => `<div class="card" style="margin:10px 0;padding:10px">
-        <div class="row" style="gap:8px;align-items:center"><input type="checkbox" data-cgsel="${p.S.id}" ${st.sel[p.S.id] && !p.block.length ? 'checked' : ''} ${p.block.length || running ? 'disabled' : ''} style="width:auto">
-          <b>${esc(p.S.hostname)}</b> <span class="mono muted">${esc(p.S.ip)}</span> <span class="muted">${esc(RESET_OS_NAME[p.os] || p.vendor)}</span>
-          ${st.run?.sw?.[p.S.id] ? `<b style="margin-left:8px">${esc(st.run.sw[p.S.id].state)}</b> <span class="muted">${esc(st.run.sw[p.S.id].msg || '')}</span>` : ''}
-          <span style="margin-left:auto"></span><button class="btn sm ghost" data-cgcmd="${p.S.id}">Commands</button></div>
-        <ul style="margin:6px 0 6px 18px;padding:0">${p.items.map(it => `<li>${esc(it.type === 'port' ? (portBase(p.S, p.S.data, it.key).name + ' – ') : '')}${esc(PEND_TXT(it))} <a href="#" data-cgdrop="${it.id}" title="Discard this change" style="color:var(--red)">discard</a></li>`).join('')}</ul>
-        ${warnHtml(p)}
-        ${ui.cgOpen?.[p.S.id] ? `<pre class="cli" style="max-height:none;white-space:pre-wrap">${pushScriptHtml(chgScript(p, +st.rollback, st.saveAfter))}</pre>` : ''}
-      </div>`).join('')}
-      ${plans.length ? `<div class="row"><button class="btn sm danger" id="cgDropAll" ${running ? 'disabled' : ''}>Discard all pending changes</button></div>` : ''}
-      ${st.run ? `<h4>Run log</h4><pre class="cli" id="cgLog" style="max-height:40vh;white-space:pre-wrap">${esc(st.run.log.join('\n'))}</pre>` : ''}
-    </div>`;
-  const re = () => keepScroll(() => renderPush(pg));
-  $$('[data-cgsel]', el).forEach(c => c.onchange = () => { st.sel[c.dataset.cgsel] = c.checked; re(); });
-  $$('[data-cgdrop]', el).forEach(a => a.onclick = e => { e.preventDefault(); pendDrop([a.dataset.cgdrop]); re(); });
-  $$('[data-cgcmd]', el).forEach(b => b.onclick = () => { (ui.cgOpen ||= {})[b.dataset.cgcmd] = !ui.cgOpen[b.dataset.cgcmd]; re(); });
-  if ($('#cgDropAll', el)) $('#cgDropAll', el).onclick = async () => { if (await confirmBox('Discard pending changes', `Discard all ${items.length} pending change(s) of this site? Nothing was sent to the switches.`, 'Discard', true)) { pendDrop(items.map(x => x.id)); re(); } };
-  if ($('#cgRb', el)) $('#cgRb', el).onchange = e => { st.rollback = +e.target.value; re(); };
-  if ($('#cgSave', el)) $('#cgSave', el).onchange = e => { st.saveAfter = e.target.checked; re(); };
-  if ($('#cgCont', el)) $('#cgCont', el).onchange = e => { st.continueOnFail = e.target.checked; };
-  if ($('#cgGo', el)) $('#cgGo', el).onclick = () => chgReview(sel, false, pg);
-  if ($('#cgDry', el)) $('#cgDry', el).onclick = () => chgReview(sel, true, pg);
-  const lg = $('#cgLog', el); if (lg) lg.scrollTop = lg.scrollHeight;
-}
-
 /* ---------- review + approve (as on Push VLANs) ---------- */
 // Lines that change who can log in or how (same list as guard.rs ACCESS). The program refuses them unless the
 // user ticks "Allow login and management access changes"; 802.1X / port access and crypto key generate stay normal.
@@ -416,147 +373,14 @@ const ACCESS_RX = new RegExp('^\\s*(no\\s+)?(' + [
   'ip\\s+ssh\\b', 'ssh\\s+server\\b', 'ip\\s+authorized-managers\\b', 'ipv6\\s+authorized-managers\\b', 'management-access\\b',
   'crypto\\s+key\\s+(zeroize|import)\\b', 'console\\s+(local-terminal|inactivity-timer)\\b'].join('|') + ')', 'i');
 const accessLines = p => p.lines.filter(l => ACCESS_RX.test(l.trim()));
-function chgReview(plans, dry, pg) {
-  const st = chgSt(), n = plans.length, rb = +st.rollback;
-  if (!n) return;
-  const acc = plans.map(p => ({ p, lines: accessLines(p) })).filter(x => x.lines.length);
-  if (!dry && acc.length && !rb) { toast('Changes to logins or management access need the rollback timer – it restores access if the change locks you out. Set Rollback to 5 minutes or more.', { err: true }); return; }
-  if (!dry && plans.some(p => p.ipAfter) && !rb) { toast('A management-IP change needs the rollback timer – set Rollback to 5 minutes or more.', { err: true }); return; }
-  const login = { username: site().loginUser ?? (defaultCred(site())?.user || ''), password: CRED.pw, enable: CRED.enable, loginKey: siteLoginKey(site()), legacy: appSettings().legacy };
-  const hasLogin = CRED.pw || defaultCred()?.hasPassword || plans.every(p => credFor(p.S.ip)?.hasPassword);
-  const crit = plans.reduce((a, p) => a + p.warn.filter(w => w.sev === 'crit').length, 0);
-  modal({ title: dry ? `Dry run – ${n} switch${n > 1 ? 'es' : ''} (reads only, changes nothing)` : `Review the change – ${n} switch${n > 1 ? 'es' : ''}`, width: 980, body: `
-    ${!hasLogin ? '<p style="color:var(--red)">Enter the username and password on the Collect page first (or save a login per switch).</p>' : ''}
-    <p style="margin-top:0">${dry ? '' : `Rollback ${rb ? rb + ' min' : '<b style="color:var(--red)">off</b>'} · save after success: ${st.saveAfter ? 'yes' : 'no'} · `}one switch at a time: ${plans.map(p => esc(p.S.hostname)).join(' → ')}${n > 1 ? (st.continueOnFail ? ' (continues if one fails)' : ' (stops at the first problem)') : ''}.</p>
-    ${acc.length ? `<div class="ins crit" style="padding:8px 10px"><b>Login and management access changes</b> – a mistake in these lines can lock everybody out of the switch. Make sure you have console or out-of-band access; the rollback timer restores the old configuration if the change is not confirmed.
-      ${acc.map(x => `<div class="mono" style="font-size:12px;margin-top:4px">${esc(x.p.S.hostname)}: ${x.lines.map(esc).join(' · ')}</div>`).join('')}
-      ${dry ? '' : '<label class="chk" style="margin-top:6px"><input type="checkbox" id="cgAccess"> Allow login and management access changes (AAA, users, passwords, VTY / console, SSH)</label>'}</div>` : ''}
-    ${crit ? `<div class="ins crit" style="padding:8px 10px"><b>${crit} change(s) may interrupt traffic</b> – read the red notes below before you approve.</div>` : ''}
-    ${plans.map(p => `<h4 style="margin:12px 0 4px">${esc(p.S.hostname)} <span class="mono muted">${esc(p.S.ip)}</span> <span class="muted">${esc(RESET_OS_NAME[p.os] || p.vendor)}</span></h4>
-      ${warnHtml(p)}
-      <pre class="cli" style="max-height:none;white-space:pre-wrap">${pushScriptHtml(dry ? [`! Pre-check (read only): ${PUSH_PRE[p.vendor].join(', ')}`, '! Dry run: the lines below are only shown – nothing is saved, armed or changed', ...p.lines] : chgScript(p, rb, st.saveAfter))}</pre>`).join('')}
-    ${dry ? '' : `${pingWinOfferHtml('cgPingNow')}
-    <label class="chk" style="margin-top:6px"><input type="checkbox" id="cgRead"> I have read the commands${crit ? ' and the warnings' : ''} for all ${n} switch${n > 1 ? 'es' : ''}</label>
-    <div style="margin-top:8px">Type <b>${n}</b> (the number of switches) to approve: <input type="text" id="cgN" style="width:60px"></div>`}`,
-    buttons: [{ label: 'Cancel' }, { label: dry ? 'Start dry run' : `Push to ${n} switch${n > 1 ? 'es' : ''}`, cls: dry ? 'primary' : 'danger', onClick: bg => {
-      if (!hasLogin) { toast('No login.', { err: true }); return false; }
-      if (!dry && (!$('#cgRead', bg).checked || $('#cgN', bg).value.trim() !== String(n))) { toast(`Tick the box and type ${n}.`, { err: true }); return false; }
-      if (!dry && acc.length && !$('#cgAccess', bg).checked) { toast('Tick "Allow login and management access changes" or remove those lines.', { err: true }); return false; }
-      if (!dry) pingWinOfferTake('cgPingNow', bg);
-      chgRun(plans, dry, login, dry ? '' : String(n), pg, acc.length > 0);
-    } }] });
-}
-
-/* ---------- the run ---------- */
-function chgLog(m) { const st = chgSt(); if (!st.run) return; st.run.log.push(`${new Date().toLocaleTimeString()}  ${m}`); const el = $('#cgLog'); if (el) { el.textContent = st.run.log.join('\n'); el.scrollTop = el.scrollHeight; } }
-async function chgRun(plans, dry, login, confirmN, pg, allowAccess = false) {
-  const st = chgSt(), rb = +st.rollback;
-  st.run = { state: 'running', dry, log: [], sw: {} };
-  for (const p of plans) st.run.sw[p.S.id] = { state: 'queued', msg: '' };
-  const rr = () => { if (ui.tab === 'push') renderMain(); };
-  rr();
-  let r;
-  try {
-    r = await api('/api/change/approve', { kind: 'config', siteId: site().id, siteName: site().name, dryRun: dry, confirm: confirmN, rollbackMin: dry ? 0 : rb, saveAfter: st.saveAfter, allowAccess, ...login,
-      summary: plans.map(p => `${p.S.hostname}: ${p.items.map(PEND_TXT).join('; ')}`).join(' | ').slice(0, 2000),
-      switches: plans.map(p => ({ id: p.S.id, ip: p.ip, hostname: p.hostname, vendor: p.vendor, commands: p.lines, hostnameAfter: p.hostnameAfter, ipAfter: p.ipAfter, tail: p.ipAfter ? p.tail || 0 : 0, setClock: !!p.setClock })) });
-  } catch (e) { chgLog('NOT STARTED: ' + e.message); st.run.state = 'failed'; rr(); return; }
-  chgLog(`${dry ? 'Dry run' : 'Change'} approved – audit log: ${r.dir}`);
-  let ok = 0, fail = 0;
-  for (const p of plans) {
-    const res = await chgOne(r.id, p, dry, rb);
-    if (res === 'done' || res === 'dry') ok++; else { fail++; if (!dry && !st.continueOnFail) { for (const q of plans) if (st.run.sw[q.S.id].state === 'queued') { st.run.sw[q.S.id].state = 'skipped'; st.run.sw[q.S.id].msg = 'not started – the run stopped after a failure'; } break; } }
-  }
-  try { await api('/api/change/finish', { id: r.id }); } catch (e) { }
-  st.run.state = 'finished';
-  chgLog(`Finished: ${ok} of ${plans.length} switch(es) ${dry ? 'checked' : 'changed and verified'}${fail ? `, ${fail} failed` : ''}.`);
-  rr();
-}
-/** the value of a pending change as found in a fresh reading */
 function chgNow(S, d, c) {
   if (c.field === 'hostname') return d.cfgHostname || d.hostname || '';
   return portBase(S, d, c.key)[c.field];
 }
-async function chgOne(id, plan, dry, rb) {
-  const st = chgSt(), S = plan.S, R = st.run.sw[S.id], H = S.hostname;
-  const set = (state, msg = '') => { R.state = state; R.msg = msg; if (ui.tab === 'push') renderMain(); };
-  const fail = msg => { set('failed', msg); chgLog(`${H}: FAILED – ${msg}`); return 'failed'; };
-  const step = (s, extra = {}) => api('/api/change/step', { id, sw: S.id, step: s, ...extra });
-  const read = async () => Parser.parse((await step('show', { cmds: PUSH_PRE[S.vendor] })).text, H + '.txt');
-  const close = () => step('disconnect').catch(() => { });
-  let armedNote = '', checkpoint = false, armedOnly = false;
-  const disarm = async () => { if (!armedOnly) return; armedOnly = false; try { await step('disarm'); chgLog(`${H}: rollback cancelled again – nothing was changed`); } catch (e) { chgLog(`${H}: COULD NOT CANCEL THE ROLLBACK – ${e.message}`); } };
-  try {
-    set('connecting'); chgLog(`${H}: connecting to ${S.ip}`);
-    const c = await step('connect'); chgLog(`${H}: logged in (${c.os})`);
-    if (c.os !== plan.os && !(plan.os === 'ios' && c.os === 'ios')) { await close(); return fail(`the switch runs ${c.os}, the commands were made for ${plan.os} – nothing was changed`); }
-    set('pre-check'); const before = await read();
-    // every change must start from what was collected - otherwise someone changed the switch meanwhile
-    const drift = plan.checks.filter(x => x.field !== 'ip' && !pendSame(chgNow(S, before, x), x.from));
-    if (drift.length) { await step('note', { note: 'pre-check: differs from the collected data: ' + drift.map(x => `${x.name || ''} ${x.field} now ${JSON.stringify(chgNow(S, before, x))}, expected ${JSON.stringify(x.from)}`).join('; ') }); await close(); return fail(`the switch changed since it was collected (${drift.map(x => `${x.name ? x.name + ' ' : ''}${PORT_LABEL[x.field] || x.field}`).join(', ')}). Collect it again and review again. Nothing was changed.`); }
-    const cd = before.cfgDiff;
-    if (cd?.checked && !cd.same) {
-      const lines = [...(cd.onlyRun || []).map(l => '+ ' + l), ...(cd.onlyStart || []).map(l => '− ' + l)].slice(0, 60);
-      const go = await pushAsk('Unsaved changes on ' + H, `<p style="margin-top:0">The running-config of <b>${esc(H)}</b> differs from its saved startup-config. Saving before the change would make these permanent:</p><pre class="cli">${esc(lines.join('\n'))}</pre><p>Continue and save them, or stop here? Nothing has been changed yet.</p>`, 'Save them and continue');
-      if (!go) { await close(); return fail('stopped: unsaved changes on the switch'); }
-    }
-    await step('precheck-ok', { note: `${(before.lldp || []).length} LLDP neighbours; every pending change starts from the collected value` });
-    chgLog(`${H}: pre-check OK`);
-    if (dry) { await close(); set('dry', 'pre-check OK, nothing changed'); return 'dry'; }
-    set('save'); await step('save'); chgLog(`${H}: configuration saved`);
-    if (rb) { set('arm'); const a = await step('arm'); armedNote = a.note; checkpoint = !a.auto; armedOnly = !!a.auto; chgLog(`${H}: ${a.note}`); }
-    set('apply'); armedOnly = false;
-    const ap = await step('apply');
-    for (const l of ap.lines || []) chgLog(`${H}#  ${l.cmd}${l.out && l.out.trim() ? '  →  ' + l.out.trim().split('\n').join(' | ') : ''}`);
-    if (ap.clockError) chgLog(`${H}: the clock was NOT set – ${ap.clockError} (the configuration change is not affected)`);
-    if (!ap.ok) {
-      if (checkpoint) { try { await step('revert'); chgLog(`${H}: rolled back to the checkpoint`); } catch (e) { chgLog(`${H}: ROLLBACK FAILED – ${e.message}`); } }
-      await close();
-      return fail(`a command was refused or the connection was lost: ${ap.error}. ${rb && !checkpoint ? armedNote.replace(/ \(.*\)$/, '') + ' – the switch rolls back by itself.' : rb ? '' : 'No rollback was armed: check the switch.'}`);
-    }
-    await close();
-    set('reconnect'); chgLog(`${H}: change applied – logging in again${plan.ipAfter ? ' on ' + plan.ipAfter : ''}`);
-    let reached = false, lastErr = '';
-    for (let i = 0; i < 6 && !reached; i++) { await new Promise(r => setTimeout(r, i ? 10000 : 3000)); try { await step('connect'); reached = true; } catch (e) { lastErr = e.message; chgLog(`${H}: reconnect ${i + 1}/6 failed – ${e.message}`); } }
-    if (!reached) return fail(`the switch cannot be reached after the change (${lastErr}). ${rb && !checkpoint ? armedNote + ' – it rolls back by itself; check it then.' : 'Check it via console / out-of-band.'}`);
-    set('post-check');
-    let after = await read(), problems = chgVerify(plan, before, after);
-    if (problems.some(x => x.lldp)) { chgLog(`${H}: LLDP neighbour(s) missing – waiting 30 s and checking again`); await new Promise(r => setTimeout(r, 30000)); after = await read(); problems = chgVerify(plan, before, after); }
-    if (problems.length) {
-      for (const x of problems) chgLog(`${H}: CHECK FAILED – ${x.t}`);
-      await step('note', { note: 'post-check failed:\n' + problems.map(x => x.t).join('\n') });
-      if (checkpoint) { try { await step('revert'); chgLog(`${H}: rolled back to the checkpoint`); } catch (e) { chgLog(`${H}: ROLLBACK FAILED – ${e.message}`); } }
-      await close();
-      return fail(`post-check failed (${problems.map(x => x.t).join('; ')}). ${rb && !checkpoint ? 'The rollback is NOT cancelled – ' + armedNote.replace(/ \(.*\)$/, '') + '.' : ''}`);
-    }
-    await step('verified', { note: `${plan.checks.length} change(s) in place; LLDP neighbours and spanning-tree root unchanged` });
-    chgLog(`${H}: post-check OK`);
-    set('confirm'); const cf = await step('confirm'); chgLog(`${H}: ${cf.notes.join(', ') || 'confirmed'}`);
-    await close();
-    // keep the result: the switch's data, the record (hostname / IP) and the pending list
-    try {
-      S.data.ports ||= {};
-      for (const x of plan.checks.filter(x => x.key)) if (after.ports?.[x.key]) S.data.ports[x.key] = after.ports[x.key];
-      if (after.ifs) for (const x of plan.checks.filter(x => x.key)) if (after.ifs[x.key] && S.data.ifs?.[x.key]) Object.assign(S.data.ifs[x.key], { desc: after.ifs[x.key].desc, untagged: after.ifs[x.key].untagged, tagged: after.ifs[x.key].tagged, dot1x: after.ifs[x.key].dot1x });
-      S.data.vlanDefs = { ...(S.data.vlanDefs || {}), ...(after.vlanDefs || {}) };
-      if (plan.hostnameAfter) { S.hostname = plan.hostnameAfter; S.data.hostname = plan.hostnameAfter; }
-      if (plan.ipAfter) { setIpByHand(S, plan.ipAfter); if (typeof loadCreds === 'function') Promise.resolve().then(loadCreds).catch(() => {}); }
-      S.importedAt = new Date().toISOString();
-      pendDrop(plan.items.map(x => x.id));
-    } catch (e) { console.error(e); }
-    set('done', `${plan.items.length} change(s)` + (cf.notes.length ? ' · ' + cf.notes.join(', ') : ''));
-    chgLog(`${H}: DONE`);
-    return 'done';
-  } catch (e) {
-    await disarm(); await close();
-    return fail(e.message + (armedNote && !checkpoint ? ` – ${armedNote.replace(/ \(.*\)$/, '')}, the switch rolls back by itself if the change was not confirmed` : ''));
-  }
-}
-/** after the change: every pending change is in place, nothing else broke */
 function chgVerify(plan, before, after) {
   const S = plan.S, out = [];
   for (const c of plan.checks) {
-    if (c.field === 'ip') continue;   // reaching the switch on the new address is the check
+    if (c.field === 'ip' || c.field === 'touch') continue;   // reaching the switch on the new address is the check; 'touch': a port named in custom / edited lines
     const now = chgNow(S, after, c);
     if (c.field === 'tagged') { const miss = c.to.filter(v => !now.includes(v)), extra = c.from.filter(v => !c.to.includes(v) && now.includes(v)); if (miss.length || extra.length) out.push({ t: `${c.name}: tagged VLANs are ${vlanText(now) || 'none'}, expected ${vlanText(c.to) || 'none'}` }); }
     else if (!pendSame(c.field === 'hostname' ? String(now).toLowerCase() : now, c.field === 'hostname' ? String(c.to).toLowerCase() : c.to)) out.push({ t: `${c.name ? c.name + ': ' : ''}${PORT_LABEL[c.field] || c.field} is ${JSON.stringify(now)}, expected ${JSON.stringify(c.to)}` });
@@ -571,7 +395,7 @@ function chgVerify(plan, before, after) {
     if (lost.length) out.push({ t: `${b.name || k} no longer carries VLAN ${pushCompact(lost)} – it was not part of the change` });
   }
   // the same LLDP neighbours (except on ports that were switched off or moved on purpose)
-  const off = new Set(plan.checks.filter(c => c.key && (c.field === 'shutdown' || c.field === 'untagged' || c.field === 'dot1x')).map(c => c.key));
+  const off = new Set(plan.checks.filter(c => c.key && (c.field === 'shutdown' || c.field === 'untagged' || c.field === 'dot1x' || c.field === 'touch')).map(c => c.key));
   const key = n => Parser.normPort(n.local) + '|' + String(n.sysName || n.chassis || '').toLowerCase();
   const now = new Set((after.lldp || []).map(key));
   const gone = (before.lldp || []).filter(n => !off.has(Parser.normPort(n.local)) && !now.has(key(n)));
@@ -667,7 +491,7 @@ function devIfaceBind(root, rerender) {
   });
   $$('[data-devall]', root).forEach(c => c.onchange = () => { ui.devIfAll = c.checked; rerender(); });
   $$('[data-devfull]', root).forEach(a => a.onclick = e => { e.preventDefault(); go('ifaces'); });
-  $$('[data-devpush]', root).forEach(b => b.onclick = () => { ui.pushMode = 'pending'; go('push'); });
+  $$('[data-devpush]', root).forEach(b => b.onclick = () => { wizSt().do.pending = true; go('push'); });
 }
 /** a caret in each collected switch's row that opens its interfaces below the row */
 function devExpand(pg, rerender) {

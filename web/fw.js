@@ -221,7 +221,7 @@ async function fwRun(p, ready, password) {
     buttons: [{ label: 'Stop after this step', cls: 'danger', onClick: () => { api('/api/cancel', { id: r.job }).then(() => toast('Stopping before the next step / switch.')); return false; } }, { label: 'Close' }] });
   while (true) {
     let snap; try { snap = await api(`/api/job?id=${r.job}&logSince=${logSeen}`); } catch (e) { break; }
-    for (const l of snap.log || []) log.push(l); logSeen += (snap.log || []).length;
+    for (const l of snap.log || []) { log.push(l); if (typeof FW.onLog === 'function') FW.onLog(l); } logSeen += (snap.log || []).length;
     const t = $('#fwRunT', m.el);
     if (t) {
       t.innerHTML = `<table class="t"><thead><tr><th>Switch</th><th>IP</th><th>From → to</th><th>Status</th><th></th></tr></thead><tbody>${(snap.items || []).map(it => `<tr><td>${esc(it.hostname)}</td><td class="mono">${esc(it.ip)}</td><td>${esc(it.from || '')} → ${esc(it.to || '')}</td><td>${it.status === 'done' ? '<span class="flag ok">✓ done</span>' : it.status === 'failed' ? '<span class="flag crit">✕ failed</span>' : esc(ST[it.status] || it.status)}</td><td class="muted">${esc(it.msg || '')}</td></tr>`).join('')}</tbody></table>`;
@@ -231,6 +231,7 @@ async function fwRun(p, ready, password) {
     if (snap.state !== 'running') {
       const it = snap.items || [], ok = it.filter(x => x.status === 'done').length, bad = it.filter(x => x.status === 'failed').length;
       toast(`Firmware update: ${ok} of ${it.length} switch(es) done${bad ? `, ${bad} failed` : ''}.`, bad ? { err: true } : {});
+      if (typeof FW.onDone === 'function') { const f = FW.onDone; FW.onDone = FW.onLog = null; f(`${ok} of ${it.length} switch(es) done${bad ? `, ${bad} failed` : ''}`); }
       // keep the new version in the app for the rebooted switches; collect again for the full picture
       for (const x of it) if (x.status === 'done' && p.reboot) { const sw = P.switches.find(s => s.ip === x.ip && s.siteId === site().id); if (sw?.data) sw.data.version = x.to; }
       if (p.reboot && ok) save();
