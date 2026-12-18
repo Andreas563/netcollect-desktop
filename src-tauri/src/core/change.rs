@@ -127,7 +127,8 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
         if kind == "config" {
             if !["cisco", "arubacx", "aruba", "fortinet", "comware"].contains(&vendor.as_str()) { return Err(format!("{hostname}: pushing changes is not supported for '{vendor}'")); }
             let commands: Vec<String> = s.get("commands").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|y| y.trim().to_string())).filter(|y| !y.is_empty()).collect()).unwrap_or_default();
-            if commands.is_empty() && !util::b(s, "setClock") { return Err(format!("{hostname}: no commands")); }
+            // no lines at all is only accepted for a one-time clock set or a plain save (the save step runs before every change)
+            if commands.is_empty() && !util::b(s, "setClock") && !(util::b(s, "saveOnly") && vendor != "fortinet") { return Err(format!("{hostname}: no commands")); }
             if commands.len() > 2000 { return Err(format!("{hostname}: too many commands")); }
             let allow_access = util::b(b, "allowAccess");
             if allow_access && !dry_run && rollback_min == 0 { return Err("login / management access changes need the rollback timer - it restores access if the change locks you out".into()); }

@@ -888,8 +888,8 @@ function suggestedFix(x) {
     add('comware', `system-view\nstp region-configuration\n region-name ${name}\n revision-level ${rev}\n instance 1 vlan <vlans>\n active region-configuration\n quit\nreturn`);
   } else if (/Mixed spanning-tree protocols/i.test(t)) {
     add('cisco', 'spanning-tree mode mst'); add('aruba', 'configure\n spanning-tree\n spanning-tree protocol-version mstp'); add('arubacx', 'configure terminal\n spanning-tree mode mstp\n spanning-tree'); add('comware', 'system-view\n stp mode mstp\nreturn');
-  } else if (/no ping reply/i.test(t) && sw) {
-    add('', `! from this PC\nping ${sw.ip}\ntracert ${sw.ip}\n! on the neighbour switch\n${neighborsOf(sw.id).map(n => `! ${swById(n.other.sw)?.hostname}: show interface ${n.other.port}`).join('\n') || 'show lldp neighbors'}`, 'Check power, uplink and management VLAN. ICMP may also be blocked by an ACL.');
+  } else if (/no ping reply/i.test(t)) {
+    // no suggested fix: the device did not answer ping - nothing to change on a switch
   } else if (/blocking port\(s\)/i.test(t) && sw) {
     add(v, { cisco: 'show spanning-tree blockedports\nshow spanning-tree mst detail', aruba: 'show spanning-tree detail', arubacx: 'show spanning-tree mst detail', comware: 'display stp brief\ndisplay stp', fortinet: 'diagnose stp instance list' }[v], 'Blocking ports are normal on redundant links. Check that the blocked port is the one you expect (backup uplink).');
   }

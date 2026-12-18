@@ -20,8 +20,25 @@ const swLink = s => `<a href="#" data-goto="${s.id}">${esc(s.hostname)}</a>`;
 function bindGoto(root) { $$('[data-goto]', root).forEach(a => a.onclick = e => { e.preventDefault(); if (a.dataset.goto) go('topology', a.dataset.goto); }); }
 
 /* ---------- Switches ---------- */
+/** the suggestion that fixes a device's clock ('clock') or unsaved running-config ('cfg'), when it can go to the install
+    wizard from here; null otherwise. ctx: () => the site's suggestion context (made once per page) */
+function devFixItem(s, what, ctx) {
+  if (!s?.data || s.stub || typeof sugBestPractice !== 'function' || typeof sugCanQueue !== 'function') return null;
+  const dr = what === 'clock' ? driftInfo(s) : null;
+  if (what === 'clock' ? !(dr && (dr.bad || dr.warn)) : cfgState(s) !== 'diff') return null;
+  const key = what === 'cfg' ? 'unsaved' : dr.bad && dr.hours ? 'tz' : 'clock';
+  const it = sugBestPractice(s, ctx()).find(x => x.id === `${s.id}:${key}`);
+  return it && sugCanQueue(s, it) ? it : null;
+}
+/** the small "fix" button beside the clock deviation / "not saved" flag (or a tick once it is in the install wizard) */
+function devFixBtn(s, what, ctx) {
+  const it = devFixItem(s, what, ctx); if (!it) return '';
+  if (sugQueued(s, it)) return ` <a href="#" class="badge ok" data-devfixgo title="Waiting in the install wizard – open it to push">✓ in wizard</a>`;
+  return ` <button class="btn sm fixmini" data-devfix="${s.id}|${what}" title="${esc(what === 'cfg' ? 'Save the running-config – adds it to the install wizard' : it.title + ' – adds the fix to the install wizard')}">fix</button>`;
+}
 function renderSwitches(pg) {
   const id = curInst(); const R = rootInfo();
+  let sctx = null; const ctx = () => (sctx ||= sugSiteCtx(site().id));
   const rows = siteSw().filter(s => !ui.filter || (s.hostname + ' ' + s.ip + ' ' + s.model).toLowerCase().includes(ui.filter.toLowerCase()));
   const cols = [
     { k: '_x', h: `<input type="checkbox" id="swAll" title="Select all shown" ${rows.length && rows.every(r => ui.multi.has(r.id)) ? 'checked' : ''}>`, v: () => '', html: s => `<input type="checkbox" data-pick="${s.id}" ${ui.multi.has(s.id) ? 'checked' : ''}>` },
@@ -40,10 +57,10 @@ function renderSwitches(pg) {
     { k: 'bp', h: 'Bridge prio', v: s => inst(s, id)?.bridgePrio, html: s => R.sw?.id === s.id ? `<b style="color:var(--amber)">${inst(s, id)?.bridgePrio ?? '?'} ROOT</b>` : esc(inst(s, id)?.bridgePrio ?? '') },
     { k: 'tc', h: 'TC count', v: s => inst(s, id)?.tcCount, html: s => { const n = inst(s, id)?.tcCount; return n == null ? '' : `<span style="color:${n >= 10000 ? 'var(--red)' : n >= 1000 ? 'var(--amber)' : 'inherit'}">${fmtN(n)}</span>`; } },
     ...(APP ? [{ k: 'pg', h: 'Ping', v: s => s.ip && PING[s.ip] ? PING[s.ip].ms : null, html: s => { const p = s.ip && PING[s.ip]; return !p ? '' : p.ms >= 0 ? `<span class="flag ok">${p.ms} ms</span>` : '<span class="flag crit">no reply</span>'; } }] : []),
-    { k: 'ck', h: 'Clock deviation', v: s => s.data?.time?.driftSec ?? null, html: s => { const d = driftInfo(s); return !d ? '' : `<span class="flag ${d.bad ? 'crit' : d.warn ? 'warn' : 'ok'}">${d.bad ? '⚑ ' : ''}${d.sec > 0 ? '+' : d.sec < 0 ? '−' : '±'}${fmtSec(d.sec).trim()}</span>`; } },
+    { k: 'ck', h: 'Clock deviation', v: s => s.data?.time?.driftSec ?? null, html: s => { const d = driftInfo(s); return !d ? '' : `<span class="nowrap"><span class="flag ${d.bad ? 'crit' : d.warn ? 'warn' : 'ok'}">${d.bad ? '⚑ ' : ''}${d.sec > 0 ? '+' : d.sec < 0 ? '−' : '±'}${fmtSec(d.sec).trim()}</span>${devFixBtn(s, 'clock', ctx)}</span>`; } },
     { k: 'ntp', h: 'NTP', v: s => s.data?.time?.ntp?.synced, html: s => { const n = s.data?.time?.ntp; if (!n) return ''; return !n.servers?.length ? '<span class="flag warn">none</span>' : n.synced === true ? '<span class="flag ok">synced</span>' : n.synced === false ? '<span class="flag warn">not synced</span>' : '<span class="dim">configured</span>'; } },
     { k: 'cf', h: 'Config', v: s => ({ diff: 0, unknown: 1, same: 2, '': 3 })[cfgState(s)], html: s => { const st = cfgState(s); if (!st) return '';
-      return `${st === 'diff' ? '<a href="#" data-cfgdiff="' + s.id + '"><span class="flag crit" title="running-config ≠ startup-config: write memory">⚑ not saved</span></a>' : st === 'same' ? '<span class="flag ok">saved</span>' : '<span class="flag">not checked</span>'}${s.data?.cfgId ? ` <a href="#" data-cfgv="${s.id}" title="View running-config">view</a> · <a href="#" data-cfgd="${s.id}" title="Download running-config">⤓</a>` : ''}`; } },
+      return `${st === 'diff' ? '<a href="#" data-cfgdiff="' + s.id + '"><span class="flag crit" title="running-config ≠ startup-config: write memory">⚑ not saved</span></a>' + devFixBtn(s, 'cfg', ctx) : st === 'same' ? '<span class="flag ok">saved</span>' : '<span class="flag">not checked</span>'}${s.data?.cfgId ? ` <a href="#" data-cfgv="${s.id}" title="View running-config">view</a> · <a href="#" data-cfgd="${s.id}" title="Download running-config">⤓</a>` : ''}`; } },
     { k: 'c', h: 'Collected', v: s => s.data?.collected || s.importedAt || '', html: s => esc((s.data?.collected || s.importedAt || '').slice(0, 16).replace('T', ' ')) },
     { k: 'a', h: '', v: () => '', html: s => `<span class="row-acts"><a href="#" class="ia" data-goto="${s.id}" title="Show on topology" aria-label="Show on topology">${icon('topology')}</a>${fwOk(s) ? `<a href="#" class="ia" data-fwup="${s.id}" title="Update switch firmware…" aria-label="Update switch firmware">⬆</a>` : ''}<a href="#" class="ia danger" data-del="${s.id}" title="Remove" aria-label="Remove">${icon('close')}</a></span>` },
   ];
@@ -60,7 +77,7 @@ function renderSwitches(pg) {
       <svg width="24" height="20" viewBox="0 0 28 28">${nodeIcon(s.kind || 'switch', VCOLOR[s.vendor || ''])}</svg>
       <span class="dname"><a href="#" data-goto="${s.id}" title="Show on topology">${esc(s.hostname)}</a><small>${[s.ip, modelName(s) || s.model, VENDORS[s.vendor] || ''].filter(Boolean).map(esc).join(' · ') || 'no management IP yet'}</small></span>
       <span class="cnt">${R.sw?.id === s.id ? '<span class="badge warn">STP root</span>' : ''}${s.stub ? '<span class="badge">LLDP discovered</span>' : s.data ? '<span class="badge ok">collected</span>' : '<span class="badge info">manual</span>'}${fortiBadge(s) || ''}
-        ${cf === 'diff' ? '<span class="flag crit" title="running-config ≠ startup-config: write memory">⚑ not saved</span>' : ''}${d?.bad ? '<span class="flag crit">clock off</span>' : ''}
+        ${cf === 'diff' ? '<span class="flag crit" title="running-config ≠ startup-config: write memory">⚑ not saved</span>' + devFixBtn(s, 'cfg', ctx) : ''}${d?.bad ? '<span class="flag crit">clock off</span>' + devFixBtn(s, 'clock', ctx) : ''}
         ${pg1 ? (pg1.ms >= 0 ? `<span class="flag ok">${pg1.ms} ms</span>` : '<span class="flag crit">no reply</span>') : ''}${np ? `<span class="badge warn" title="Interface changes waiting in the Install wizard">${np} pending</span>` : ''}
         <span class="row-acts">${fwOk(s) ? `<a href="#" class="ia" data-fwup="${s.id}" title="Update switch firmware…" aria-label="Update switch firmware">⬆</a>` : ''}<a href="#" class="ia danger" data-del="${s.id}" title="Remove" aria-label="Remove">${icon('close')}</a></span></span>`;
   };
@@ -115,6 +132,8 @@ function renderSwitches(pg) {
   $$('[data-f]', pg).forEach(inp => inp.onchange = () => { const s = swById(inp.dataset.id); if (fieldLocked(s, inp.dataset.f)) { toast(esc(devLocked(s)), { err: true }); return renderSwitches(pg); } if (inp.dataset.f === 'hostname' || (inp.dataset.f === 'ip' && chgIpOk(s))) { editHostOrIp(s, inp.dataset.f, inp.value, () => { renderSwitches(pg); renderSites(); }); return; } if (inp.dataset.f === 'ip') { if (!setIpByHand(s, inp.value)) { inp.value = s.ip || ''; return; } } else s[inp.dataset.f] = inp.value.trim(); if (inp.dataset.f === 'ip' || inp.dataset.f === 'vendor') { if (s.stub && s.ip) { /* keep stub until collected */ } } save(); renderSites(); });
   $$('[data-cfgv]', pg).forEach(a => a.onclick = e => { e.preventDefault(); showConfig(swById(a.dataset.cfgv)); });
   $$('[data-cfgd]', pg).forEach(a => a.onclick = e => { e.preventDefault(); downloadConfig(swById(a.dataset.cfgd)); });
+  $$('[data-devfix]', pg).forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); const [sid, what] = b.dataset.devfix.split('|'), s = swById(sid), it = devFixItem(s, what, ctx); if (it) sugAddDialog(s, [it], it.title); });
+  $$('[data-devfixgo]', pg).forEach(a => a.onclick = e => { e.preventDefault(); e.stopPropagation(); wizSt().do.pending = true; go('push'); });
   $$('[data-cfgdiff]', pg).forEach(a => a.onclick = e => { e.preventDefault(); showCfgDiff(swById(a.dataset.cfgdiff)); });
   $$('[data-del]', pg).forEach(a => a.onclick = e => { e.preventDefault(); deleteSwitch(a.dataset.del).then(() => {}); });
   $$('[data-login]', pg).forEach(a => a.onclick = e => { e.preventDefault(); loginDialog(swById(a.dataset.login), () => renderSwitches(pg)); });

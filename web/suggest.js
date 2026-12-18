@@ -270,7 +270,7 @@ function sugBestPractice(sw, ctx) {
       { lines: ['vtp mode transparent'], warn: d.vtpMode === 'server' ? 'Change the clients first, or they lose the VLANs this server sends them.' : '' });
     if (ci.lldp === false) add('rec', 'Management', 'lldp', 'LLDP is disabled', 'Without LLDP neighbours cannot be seen - NETCOLLECT cannot draw the cables and descriptions cannot be checked.', { lines: { cisco: ['lldp run'], aruba: ['lldp run'], arubacx: ['lldp'], comware: [sugCwGen(sw) === 5 ? 'lldp enable' : 'lldp global enable'] }[v] || [] });
   }
-  if (typeof cfgState === 'function' && cfgState(sw) === 'diff') add('urgent', 'Management', 'unsaved', 'Running-config is not saved', 'The running-config differs from the startup-config. A reboot or power cut loses those changes. Review the difference on the device panel, then save (Push changes also saves after every push).', { exec: () => [saveCmd(sw)] });
+  if (typeof cfgState === 'function' && cfgState(sw) === 'diff') add('urgent', 'Management', 'unsaved', 'Running-config is not saved', 'The running-config differs from the startup-config. A reboot or power cut loses those changes. Review the difference on the device panel, then save (Push changes also saves after every push).', { exec: () => [saveCmd(sw)], save: true });
   return out;
 }
 
@@ -326,7 +326,7 @@ function sugAll(sid = site().id) {
 /* ---------- install wizard hand-off ---------- */
 /** why the switch's config may not be changed from NETCOLLECT ('' = it may) */
 function sugLocked(sw) {
-  if (!sw) return 'Site-wide finding';
+  if (!sw) return 'Site-wide suggestion';
   if (typeof devLocked === 'function') { const r = devLocked(sw); if (r) return r; }
   if (sugFortiManaged(sw)) return 'Managed by a FortiGate - make the change on the FortiGate';
   if (!sw.data) return 'Not collected yet';
@@ -336,6 +336,8 @@ function sugLocked(sw) {
 }
 /** the commands of a suggestion: lines (config mode, go to the wizard) and exec (run by hand, once) */
 function sugCommands(sw, it) {
+  // saving the running-config: the install wizard does it with its own save step, so no exec line is left to run by hand
+  if (it.save && sw && sw.vendor !== 'fortinet') return { lines: it.lines || [], exec: [], save: true };
   const ex = it.exec ? it.exec() : [];
   // ProVision sets the clock from config mode, so it can go with the rest
   if (sw?.vendor === 'aruba' && ex.length && ex.every(l => /^time \d/.test(l))) return { lines: [...(it.lines || []), ...ex], exec: [] };
@@ -343,35 +345,36 @@ function sugCommands(sw, it) {
   if (it.clock && (sw?.vendor === 'arubacx' || sw?.vendor === 'comware' || (sw?.vendor === 'cisco' && !(typeof pushOs === 'function' && pushOs(sw) === 'nxos')))) return { lines: it.lines || [], exec: [], setClock: true };
   return { lines: it.lines || [], exec: ex };
 }
-function sugCanQueue(sw, it) { if (sugLocked(sw)) return false; const c = sugCommands(sw, it); return c.lines.length > 0 || !!c.setClock; }
+function sugCanQueue(sw, it) { if (sugLocked(sw)) return false; const c = sugCommands(sw, it); return c.lines.length > 0 || !!c.setClock || !!c.save; }
 const sugKey = it => 'sug:' + it.id.replace(/^[^:]*:/, '');
-const sugQueued = (sw, it) => typeof pendAll === 'function' && pendAll().some(x => x.swId === sw.id && (it.clock ? x.type === 'clock' : x.key === sugKey(it)));
+const sugQueued = (sw, it) => typeof pendAll === 'function' && pendAll().some(x => x.swId === sw.id && (it.clock ? (x.type === 'clock' || x.key === sugKey(it)) : it.save ? x.type === 'save' : x.key === sugKey(it)));
 const SUG_SEV = { urgent: 'crit', rec: 'warn', nice: 'info' };
 /** put suggestions on the Push changes (install wizard) list; the same suggestion replaces its earlier entry */
-function sugQueue(sw, it, lines, setClock) {
+function sugQueue(sw, it, lines, setClock, saveIt) {
   if (typeof addPendingChange !== 'function') { toast('The install wizard is not available in this version.', { kind: 'err' }); return null; }
+  if (saveIt && !lines.length) return addPendingChange({ sw: sw.id, title: 'Save the running-config', source: 'Suggestions', saveCfg: true });
   return addPendingChange({ sw: sw.id, title: setClock && !lines.length ? 'Set the clock' : it.title, lines, source: 'Suggestions', sev: SUG_SEV[it.lvl] || 'warn', key: sugKey(it), setClock: !!setClock });
 }
 function sugAddDialog(sw, items, title) {
   const why = sugLocked(sw); if (why) { toast(`${esc(sw.hostname)}: ${esc(why)}.`, { kind: 'err' }); return; }
-  const parts = items.map(it => ({ it, ...sugCommands(sw, it) })).filter(p => p.lines.length || p.setClock);
+  const parts = items.map(it => ({ it, ...sugCommands(sw, it) })).filter(p => p.lines.length || p.setClock || p.save);
   if (!parts.length) return;
   const warns = parts.flatMap(p => [p.it.warn, p.it.heavy ? `${p.it.title}: changes how clients get access - try it on a few ports first.` : ''].filter(Boolean));
   const ex = parts.flatMap(p => p.exec);
   modal({ title: 'Add to install wizard', width: 800, body: `<div class="muted" style="font-size:12.5px;margin-bottom:8px"><b>${esc(sw.hostname)}</b> · ${esc(sw.ip || '')} · ${esc(VNAME[sw.vendor] || sw.vendor || '')} – ${esc(title)}</div>
     ${warns.length ? `<div class="ins warn" style="margin:0 0 10px">${warns.map(w => `<div class="dd" style="margin:0">⚠ ${esc(w)}</div>`).join('')}</div>` : ''}
     <p class="muted" style="font-size:12px;margin:0 0 6px">Configuration-mode commands. The install wizard enters config mode, saves, arms the rollback and checks the switch afterwards. Edit them here if you like; replace every &lt;placeholder&gt; first. Nothing is sent to the switch now.</p>
-    ${parts.map((p, i) => `<div style="margin-top:8px"><b style="font-size:12.5px">${esc(p.it.title)}</b>${p.setClock ? `<div class="muted" style="font-size:12px">🕒 The clock is set once to this PC's time when the push runs (now ${new Date().toTimeString().slice(0, 8)}), in exec mode after the configuration.</div>` : ''}${!p.lines.length ? '' : `<textarea data-sgl="${i}" rows="${Math.min(14, Math.max(3, p.lines.length + 1))}" spellcheck="false" style="width:100%;font-family:var(--mono,monospace);font-size:12px;white-space:pre">${esc(p.lines.join('\n'))}</textarea>`}</div>`).join('')}
+    ${parts.map((p, i) => `<div style="margin-top:8px"><b style="font-size:12.5px">${esc(p.it.title)}</b>${p.setClock ? `<div class="muted" style="font-size:12px">🕒 The clock is set once to this PC's time when the push runs (now ${new Date().toTimeString().slice(0, 8)}), in exec mode after the configuration.</div>` : ''}${p.save ? `<div class="muted" style="font-size:12px">💾 The install wizard saves the running-config (${esc(saveCmd(sw))}). Before it saves, it shows the lines that are not saved yet, and you can still stop there.</div>` : ''}${!p.lines.length ? '' : `<textarea data-sgl="${i}" rows="${Math.min(14, Math.max(3, p.lines.length + 1))}" spellcheck="false" style="width:100%;font-family:var(--mono,monospace);font-size:12px;white-space:pre">${esc(p.lines.join('\n'))}</textarea>`}</div>`).join('')}
     ${ex.length ? `<p class="muted" style="font-size:12px;margin:10px 0 4px">Run these once by hand in exec mode (they cannot be pushed from config mode):</p><pre class="cli">${esc(ex.join('\n'))}</pre>` : ''}`,
     buttons: [{ label: 'Cancel' }, { label: parts.length > 1 ? `Add ${parts.length} to install wizard` : 'Add to install wizard', cls: 'primary', onClick: bg => {
       const got = parts.map((p, i) => ({ p, lines: ($(`[data-sgl="${i}"]`, bg)?.value || '').split('\n').map(l => l.replace(/\s+$/, '')).filter(l => l.trim() && !/^\s*!/.test(l)) }));
       const ph = got.flatMap(g => g.lines).find(l => /<[^<>]+>/.test(l));
       if (ph) { toast(`Fill in the placeholder first: ${esc(ph.trim())}`, { kind: 'err' }); return false; }
       let n = 0;
-      for (const g of got) if ((g.lines.length || g.p.setClock) && sugQueue(sw, g.p.it, g.lines, g.p.setClock)) { n++; ui.sugAdded[g.p.it.id] = true; }
+      for (const g of got) if ((g.lines.length || g.p.setClock || g.p.save) && sugQueue(sw, g.p.it, g.lines, g.p.setClock, g.p.save)) { n++; (ui.sugAdded ||= {})[g.p.it.id] = true; }
       if (!n) return false;
       toast(`${n} change(s) for ${esc(sw.hostname)} added to the install wizard.`);
-      if (ui.tab === 'insights') renderMain();
+      if (ui.tab === 'insights' || ui.tab === 'switches') renderMain();
     } }] });
 }
 
@@ -393,6 +396,7 @@ function renderSuggestions(pg) {
     let txt = sw ? sugWrap(sw.vendor, c.lines) : (it.lines || []).join('\n');
     if (c.exec.length) txt += (txt ? '\n\n' : '') + '! exec mode, once:\n' + c.exec.join('\n');
     if (c.setClock) txt += (txt ? '\n\n' : '') + '! exec mode, once - the install wizard uses this PC\'s time when it runs:\n' + sugClockSet(sw.vendor).join('\n');
+    if (c.save) txt += (txt ? '\n\n' : '') + '! the install wizard saves the running-config:\n' + saveCmd(sw);
     if (managed) {
       const rows = Array.isArray(it.fg) ? it.fg.filter(r => r.fg?.length) : [];
       txt = rows.length ? sugFortiGateCli(sw, rows) : '';

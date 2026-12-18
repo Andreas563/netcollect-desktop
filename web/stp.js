@@ -202,7 +202,7 @@ function stpInspector(M, i) {
   }).join('');
   return `<div><h3>${esc(S.data?.location || (M.coreIds.has(S.id) ? 'Core' : 'Switch'))}</h3><h2>${esc(S.hostname)}</h2></div>
     <div><span class="pill" style="--sw:${c}">${esc(id.label)}</span>${M.R.sw?.id === S.id ? ' <span class="pill" style="--sw:var(--amber)">ROOT</span>' : ''}</div>
-    ${ins.length ? `<div><h3>Findings</h3><ul class="notes">${ins.slice(0, 8).map(x => `<li>${esc(insTitle(x, S))}</li>`).join('')}</ul></div>` : ''}
+    ${ins.length ? `<div><h3>Suggestions</h3><ul class="notes">${ins.slice(0, 8).map(x => `<li>${esc(insTitle(x, S))}</li>`).join('')}</ul></div>` : ''}
     <dl>
       ${S.model || S.data?.model ? `<dt>Model</dt><dd>${esc(modelName(S) || S.model || S.data.model)}${S.data?.version ? ' · ' + esc(S.data.version) : ''}</dd>` : ''}
       ${(() => { const md = stpModeDetails(S); return `<dt>STP mode</dt><dd><span class="pill" style="--sw:${STP_MODES[md.mode]?.c}">${esc(md.mode === '?' ? 'unknown' : md.mode)}</span> <span class="st" title="${esc(md.how)}">ⓘ</span></dd>` + md.rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join(''); })()}
