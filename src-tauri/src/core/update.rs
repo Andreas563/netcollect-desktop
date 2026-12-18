@@ -206,12 +206,12 @@ impl Release {
     fn asset(&self, name: &str) -> Option<&(String, u64, u64)> { self.assets.iter().find(|a| a.0 == name) }
 }
 
-/// newest release: the public releases repository first (no token), the private one when a token is saved
+/// newest release: the source repository first (works without a token once it is public, or with a saved
+/// token while it is private), then the public releases-only repository
 fn latest() -> Result<Release, String> {
-    match latest_in(PUBLIC_REPO) {
+    match latest_in(REPO) {
         Ok(r) => Ok(r),
-        Err(e) if token().is_some() => latest_in(REPO).map_err(|e2| format!("{e}; {e2}")),
-        Err(e) => Err(e),
+        Err(e) => latest_in(PUBLIC_REPO).map_err(|e2| format!("{e}; {e2}")),
     }
 }
 
@@ -249,7 +249,7 @@ fn install_kind() -> &'static str {
 pub fn status() -> Value {
     let s = settings();
     let st = STATE.lock().unwrap().clone();
-    json!({ "current": crate::VERSION, "repo": PUBLIC_REPO, "auto": auto_check(&s), "hasToken": !util::s(&s, "token").is_empty(),
+    json!({ "current": crate::VERSION, "repo": REPO, "auto": auto_check(&s), "hasToken": !util::s(&s, "token").is_empty(),
         "signed": public_key().is_some(), "kind": install_kind(),
         "phase": st.phase, "done": st.done, "total": st.total, "error": st.error, "version": st.version })
 }
