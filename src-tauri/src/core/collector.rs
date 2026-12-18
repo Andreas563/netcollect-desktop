@@ -654,6 +654,8 @@ impl Collector {
 
 /// FortiSwitch management mode from "get system global" ("switch-mgmt-mode : fortilink") or the config
 /// ("set switch-mgmt-mode local"). "fortilink" = managed by a FortiGate: its configuration comes from the FortiGate.
+pub(crate) fn forti_flan_up(text: &str) -> bool { re!(r"(?i)FLAN_MGR_STATE_READY").is_match(text) }
+
 pub(crate) fn forti_mgmt_mode(text: &str) -> Option<String> {
     re!(r"(?mi)^\s*(?:set\s+)?switch-mgmt-mode\s*:?\s*([a-z\-]+)").captures(text).map(|m| m[1].to_lowercase())
 }
@@ -663,7 +665,12 @@ pub(crate) fn forti_mgmt_mode(text: &str) -> Option<String> {
 pub(crate) fn forti_change_allowed(c: &mut Collector) -> Result<(), String> {
     let g = c.run_cmd("get system global", 60000).map_err(cerr)?;
     match forti_mgmt_mode(&g).as_deref() {
-        Some("local") => Ok(()),
+        Some("local") => {
+            // standalone by its setting - but a live FortiLink / FortiLAN cloud connection still means a manager
+            let f = c.run_cmd("get system flan-cloud-mgr connection-info", 60000).unwrap_or_default();
+            if forti_flan_up(&f) { return Err("FortiSwitch has a live FortiLink / FortiLAN Cloud management connection - make the change there, nothing was changed".into()); }
+            Ok(())
+        }
         Some(m) => Err(format!("FortiSwitch is managed by a FortiGate (switch-mgmt-mode {m}) - make the change on the FortiGate, nothing was changed")),
         None => Err("could not read switch-mgmt-mode from 'get system global' - not changing a FortiSwitch that may be managed by a FortiGate".into()),
     }

@@ -98,7 +98,7 @@ pub fn commands(vendor: &str) -> Option<&'static [&'static str]> {
         // print "command parse error" and collection goes on.
         "fortinet" => &[
             "get system status", "get system performance status", "get system global", "get switch-controller global", "get system flan-cloud-mgr connection-info",
-            "show", "get system interface", "get switch interface", "get switch physical-port", "diagnose switch physical-ports summary",
+            "show", "get system interface", "get switch interface", "show full-configuration switch interface", "get switch physical-port", "diagnose switch physical-ports summary",
             "get switch vlan", "get switch stp settings", "get switch stp instance", "diagnose stp instance list",
             "get switch lldp neighbors-summary", "get switch lldp neighbors-detail", "get switch lldp auto-isl-status", "get switch trunk",
             "get switch modules summary", "get switch modules detail", "get router info routing-table all", "diagnose sys ntp status",

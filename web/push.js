@@ -9,7 +9,7 @@ const PUSH_PRE = {
   cisco: ['show running-config', 'show startup-config', 'show vlan brief', 'show vtp status', 'show lldp neighbors detail', 'show cdp neighbors detail', 'show spanning-tree'],
   arubacx: ['show running-config', 'show startup-config', 'show vlan', 'show lldp neighbor-info', 'show spanning-tree'],
   aruba: ['show running-config', 'show config', 'show vlans', 'show lldp info remote-device', 'show spanning-tree'],
-  fortinet: ['get system status', 'get system global', 'show', 'get switch interface', 'get switch vlan', 'get switch lldp neighbors-detail', 'diagnose stp instance list'],
+  fortinet: ['get system status', 'get system global', 'get system flan-cloud-mgr connection-info', 'show', 'get switch interface', 'show full-configuration switch interface', 'get switch vlan', 'get switch lldp neighbors-detail', 'diagnose stp instance list'],
   comware: ['display current-configuration', 'display saved-configuration', 'display vlan brief', 'display lldp neighbor-information verbose', 'display lldp neighbor-information', 'display stp brief'],
 };
 const PUSH_STEPS = {   // what the program sends besides the approved commands (shown in the review and under "Commands")
@@ -116,6 +116,7 @@ function pushPlanFor(S, d, vlans, opts) {
   const vendor = S.vendor, os = pushOs(S), excl = opts.excl || {};
   const r = { S, vendor, os, ports: [], skipped: [], warn: [], block: [], cmds: [], same: [] };
   if (devLocked(S)) { r.block.push(devLocked(S)); return r; }
+  if (fortiPushBlock(S)) { r.block.push(fortiPushBlock(S)); return r; }
   if (!PUSH_VENDORS.includes(vendor)) { r.block.push(`VLAN push is not supported for ${VENDORS[vendor] || vendor || 'this device'}`); return r; }
   if (!d) { r.block.push('not collected yet'); return r; }
   if (!d.vlanDefs) r.warn.push('collected with an older version – existing VLANs are read again before the change');

@@ -8,7 +8,7 @@
    broke), confirm. Hardware facts (MAC, serial, model, vendor of a collected switch) are never editable. */
 
 const CHG_VENDORS = ['cisco', 'aruba', 'arubacx', 'fortinet', 'comware'];
-const chgOk = S => APP && S && S.data && S.ip && CHG_VENDORS.includes(S.vendor) && (!S.kind || S.kind === 'switch') && !S.stub && !(typeof devLocked === 'function' && devLocked(S));
+const chgOk = S => APP && S && S.data && S.ip && CHG_VENDORS.includes(S.vendor) && (!S.kind || S.kind === 'switch') && !S.stub && !(typeof devLocked === 'function' && devLocked(S)) && !(typeof fortiPushBlock === 'function' && fortiPushBlock(S));
 /** the management IP / VLAN / gateway can be moved from the install wizard (not on FortiSwitch) */
 const chgIpOk = S => chgOk(S) && S.vendor !== 'fortinet';
 const CHG_WHO = 'collected Cisco, ArubaOS-Switch, AOS-CX, H3C / HPE Comware and standalone FortiSwitch switches';
@@ -125,7 +125,7 @@ function portEditable(S, b) {
     desc: '', shutdown: '',
     untagged: lagMember ? 'member of a port-channel / LAG – change the channel itself' : '',
     tagged: lagMember ? 'member of a port-channel / LAG – change the channel itself' : b.mode !== 'trunk' && b.mode !== 'hybrid' ? 'access port – turning it into a trunk is done with a script' : b.all ? 'this trunk allows all VLANs – change it with a script' : '',
-    dot1x: os === 'nxos' ? 'not offered for NX-OS' : lagMember || b.mode === 'trunk' || b.mode === 'hybrid' ? '802.1X is for access ports' : '',
+    dot1x: os === 'nxos' ? 'not offered for NX-OS' : lagMember ? 'member of a port-channel / LAG – change the channel itself' : '',   // trunk / tagged ports too: access ports with tagged VLANs (phones, APs) often need 802.1X
     edge: lagMember ? 'member of a port-channel / LAG' : '', bpduGuard: lagMember ? 'member of a port-channel / LAG' : '',
   };
 }
@@ -275,6 +275,7 @@ function chgPlan(S, items) {
     if (f.dot1x?.to) W(crit ? 'crit' : 'warn', `${name}${where}: 802.1X on – the port only passes traffic after the device authenticates. 802.1X / RADIUS must already be set up globally on the switch${v === 'fortinet' ? ' (config user radius, config switch global / port-security settings)' : v === 'aruba' ? ' (aaa authentication port-access eap-radius, radius-server host)' : v === 'arubacx' ? ' (radius-server host, aaa authentication port-access dot1x authenticator enable)' : v === 'comware' ? ' (dot1x globally, a radius scheme and an ISP domain that uses it)' : ' (aaa new-model, dot1x system-auth-control, a RADIUS server)'}.`);
     if (f.edge?.to && crit) W('crit', `${name}${where}: edge port towards another switch – a loop is no longer caught by spanning-tree in time.`);
     if (f.bpduGuard?.to && crit) W('crit', `${name}${where}: BPDU guard towards another switch – the port shuts itself down at the first BPDU.`);
+    if (f.dot1x?.to && (b.mode === 'trunk' || b.mode === 'hybrid')) W('warn', `${name}${where}: 802.1X on a port with tagged VLANs. ${v === 'cisco' ? 'Cisco IOS only accepts 802.1X on ports in switchport mode access (tagged voice VLAN is fine) – on a real trunk the switch refuses the command and the push stops there.' : 'Only the untagged VLAN is authenticated per device unless the RADIUS server assigns VLANs – check that phones / APs behind the port can still log in.'}`);
     if (f.dot1x?.to === false || f.edge?.to === false || f.bpduGuard?.to === false) info.push(`${name}: a protection is switched off.`);
     for (const it of its) checks.push({ key, field: it.field, to: it.to, from: it.from, name });
   }

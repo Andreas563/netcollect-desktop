@@ -71,3 +71,17 @@ if (gen.status === 0) { const t = fs.readFileSync(require('os').tmpdir() + '/oui
   console.log('ok - H3C / HPE Comware 5 and 7'); }
 require('./test-drawio.js');
 require('./test-suggest.js');
+// FortiSwitch: "get switch interface" table view (several pairs per line) and allowed-vlans-all from the full configuration
+{ const t = ['FS1 # get system status', 'Version: FortiSwitch-248D v7.2.5,build0469', 'Hostname: FS1', 'FS1 # get system global', 'hostname            : FS1', 'switch-mgmt-mode    : local',
+    'FS1 # show', 'config system global', '    set hostname "FS1"', 'end', 'config switch interface', '    edit "port1"', '        set allowed-vlans 10,20', '    next', 'end',
+    'FS1 # get switch interface', '== [ port1 ]', 'name: port1   description: up link   native-vlan: 1   allowed-vlans: 10,20   allowed-vlans-all: disable   edge-port: disabled   stp-bpdu-guard: enabled',
+    '== [ port2 ]', 'name: port2   description:    native-vlan: 30   allowed-vlans:    edge-port: enabled',
+    'FS1 # show full-configuration switch interface', 'config switch interface', '    edit "port3"', '        set allowed-vlans ', '        set allowed-vlans-all enable', '        set native-vlan 1', '    next', 'end', 'FS1 # '].join('\n');
+  const f = P.parse(t, 'fs1.txt');
+  assert.strictEqual(f.vendor, 'fortinet');
+  assert.strictEqual(f.fortiManaged, false);
+  assert.strictEqual(f.ports.port1.allowed, '10,20'); assert(!f.ports.port1.edge && f.ports.port1.bpduGuard, 'table view settings');
+  assert.strictEqual(f.ports.port2.native, '30'); assert(f.ports.port2.edge);
+  assert.strictEqual(f.ports.port3.allowedAll, true, 'allowed-vlans-all from show full-configuration');
+  assert(f.cfgText && f.cfgText.includes('set hostname'), 'running config is "show", not the full-configuration table');
+  console.log('ok - FortiSwitch interface table view + allowed-vlans-all'); }

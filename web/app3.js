@@ -47,17 +47,45 @@ function renderSwitches(pg) {
     { k: 'c', h: 'Collected', v: s => s.data?.collected || s.importedAt || '', html: s => esc((s.data?.collected || s.importedAt || '').slice(0, 16).replace('T', ' ')) },
     { k: 'a', h: '', v: () => '', html: s => `<span class="row-acts"><a href="#" class="ia" data-goto="${s.id}" title="Show on topology" aria-label="Show on topology">${icon('topology')}</a>${fwOk(s) ? `<a href="#" class="ia" data-fwup="${s.id}" title="Update switch firmware…" aria-label="Update switch firmware">⬆</a>` : ''}<a href="#" class="ia danger" data-del="${s.id}" title="Remove" aria-label="Remove">${icon('close')}</a></span>` },
   ];
-  pg.innerHTML = `<h2>Devices · ${esc(site().name)}</h2><p class="lead">Every switch, router, firewall and access point in this site. Edit name, management IP and type here. Expand ▸ a collected switch to change its interfaces – changes wait in the Install wizard until you push them. Values read from a switch (vendor, model, serial, MAC) are locked; “LLDP discovered” devices are neighbours that are not collected yet.</p>
-    <div class="row" style="margin-bottom:10px"><input type="text" id="swFilter" placeholder="Filter…" value="${esc(ui.filter)}" style="width:220px">
-    <button class="btn primary" onclick="addSwitchDialog()">${icon('plus')}<span>Add device</span></button><button class="btn" id="bulkAdd">Paste list…</button>${APP ? '<button class="btn" id="swReset" title="Zero the interface and spanning-tree topology-change counters for a fresh view (Cisco, ArubaOS-Switch, AOS-CX – statistics only)">⟲ Reset statistics…</button><button class="btn" id="swFw" title="Upload a firmware image to Cisco, ArubaOS-Switch or AOS-CX switches (TFTP / SCP / FTP / SFTP), check it and set it as boot image">⬆ Update switch…</button>' : ''}
-    <span class="muted" style="margin-left:auto">${rows.length} device(s) · ${rows.filter(s => s.ip).length} with IP</span></div>
+  const view = ui.devView === 'table' ? 'table' : 'cards';
+  const open = (ui.devOpen ||= new Set());
+  const rr = () => renderSwitches(pg);
+  // the fields of an opened card: every table column except the tick box and the row actions, plus notes
+  const fieldCols = [...cols.filter(c => !['_x', 'a'].includes(c.k)), { k: 'no', h: 'Notes', v: s => s.notes || '', html: s => `<input type="text" data-id="${s.id}" data-f="notes" value="${esc(s.notes || '')}" placeholder="–">` }];
+  const sortable = cols.filter(c => !['_x', 'a'].includes(c.k));
+  const st = ui.sort.sw || {};
+  const cardHead = s => {
+    const np = s.data && !s.stub ? pendFor(s).length : 0, cf = cfgState(s), pg1 = APP && s.ip && PING[s.ip], d = driftInfo(s);
+    return `<input type="checkbox" data-pick="${s.id}" ${ui.multi.has(s.id) ? 'checked' : ''} title="Select (shift-click for a range)">
+      <svg width="24" height="20" viewBox="0 0 28 28">${nodeIcon(s.kind || 'switch', VCOLOR[s.vendor || ''])}</svg>
+      <span class="dname"><a href="#" data-goto="${s.id}" title="Show on topology">${esc(s.hostname)}</a><small>${[s.ip, modelName(s) || s.model, VENDORS[s.vendor] || ''].filter(Boolean).map(esc).join(' · ') || 'no management IP yet'}</small></span>
+      <span class="cnt">${R.sw?.id === s.id ? '<span class="badge warn">STP root</span>' : ''}${s.stub ? '<span class="badge">LLDP discovered</span>' : s.data ? '<span class="badge ok">collected</span>' : '<span class="badge info">manual</span>'}${fortiBadge(s) || ''}
+        ${cf === 'diff' ? '<span class="flag crit" title="running-config ≠ startup-config: write memory">⚑ not saved</span>' : ''}${d?.bad ? '<span class="flag crit">clock off</span>' : ''}
+        ${pg1 ? (pg1.ms >= 0 ? `<span class="flag ok">${pg1.ms} ms</span>` : '<span class="flag crit">no reply</span>') : ''}${np ? `<span class="badge warn" title="Interface changes waiting in the Install wizard">${np} pending</span>` : ''}
+        <span class="row-acts">${fwOk(s) ? `<a href="#" class="ia" data-fwup="${s.id}" title="Update switch firmware…" aria-label="Update switch firmware">⬆</a>` : ''}<a href="#" class="ia danger" data-del="${s.id}" title="Remove" aria-label="Remove">${icon('close')}</a></span></span>`;
+  };
+  const cardBody = s => `<div class="dacts"><button class="btn sm" data-goto="${s.id}">${icon('topology')}<span>Show on topology</span></button>${APP && s.ip ? `<button class="btn sm" data-col1="${s.id}">⟳ Collect now</button>` : ''}${fwOk(s) ? `<button class="btn sm" data-fwup="${s.id}">⬆ Update firmware…</button>` : ''}${APP && s.data && !s.stub ? `<button class="btn sm" data-hist1="${s.id}">${icon('history')}<span>Config history</span></button>` : ''}</div>
+    <div class="dsec">Device</div>
+    <div class="dgrid">${fieldCols.map(c => { const h = c.html ? c.html(s) : esc(c.v(s) ?? ''); return `<div class="df"><label>${c.h}</label><div>${h === '' || h == null ? '<span class="dim">–</span>' : h}</div></div>`; }).join('')}</div>
+    <div class="dsec">Interfaces</div>
+    ${s.data && !s.stub ? devIfaceHtml(s) : `<p class="muted" style="margin:0">${s.stub ? 'Seen via LLDP only – give it a management IP and collect it to see its interfaces.' : 'Collect this device to see and change its interfaces.'}</p>`}`;
+  const cardsHtml = () => sortRows('sw', rows, cols).map(s => `<details class="igrp dcard" data-dc="${s.id}" ${open.has(s.id) ? 'open' : ''}><summary>${cardHead(s)}</summary><div class="ibody">${open.has(s.id) ? cardBody(s) : ''}</div></details>`).join('') || '<p class="muted">No devices match.</p>';
+  if (view === 'table') cols[cols.length - 1] = { ...cols[cols.length - 1], html: s => `<span class="row-acts"><a href="#" class="ia" data-dopen="${s.id}" title="Open the device card (fields and interfaces)" aria-label="Open">${icon('switches')}</a><a href="#" class="ia" data-goto="${s.id}" title="Show on topology" aria-label="Show on topology">${icon('topology')}</a>${fwOk(s) ? `<a href="#" class="ia" data-fwup="${s.id}" title="Update switch firmware…" aria-label="Update switch firmware">⬆</a>` : ''}<a href="#" class="ia danger" data-del="${s.id}" title="Remove" aria-label="Remove">${icon('close')}</a></span>` };
+  pg.innerHTML = `<h2>Devices · ${esc(site().name)}</h2><p class="lead">Every switch, router, firewall and access point in this site. Open a device to edit its name, management IP and type, and to change its interfaces – interface changes wait in the Install wizard until you push them. Values read from a switch (vendor, model, serial, MAC) are locked; “LLDP discovered” devices are neighbours that are not collected yet.</p>
+    <div class="dtool"><input type="search" id="swFilter" placeholder="Filter name, IP, model…" value="${esc(ui.filter)}" style="width:240px">
+      <span class="seg" role="group" aria-label="View"><button id="dvCards" class="${view === 'cards' ? 'on' : ''}" title="One card per device – open it for fields and interfaces">▤ Cards</button><button id="dvTable" class="${view === 'table' ? 'on' : ''}" title="Compact table with every column">☷ Table</button></span>
+      ${view === 'cards' ? `<label class="chk" title="Select all shown"><input type="checkbox" id="swAll" ${rows.length && rows.every(r => ui.multi.has(r.id)) ? 'checked' : ''}> All</label>
+      <span class="sortby">Sort <select id="dvSort"><option value="">as added</option>${sortable.map(c => `<option value="${c.k}" ${st.k === c.k ? 'selected' : ''}>${esc(c.h)}</option>`).join('')}</select><button class="btn sm ghost" id="dvDir" title="Reverse the order" ${st.k ? '' : 'disabled'}>${st.dir < 0 ? '▼' : '▲'}</button></span>
+      <button class="btn sm ghost" id="dvOpenAll">Open all</button><button class="btn sm ghost" id="dvCloseAll">Close all</button>` : ''}
+      <span class="muted" style="margin-left:auto">${rows.length} device(s) · ${rows.filter(s => s.ip).length} with IP</span>
+      <button class="btn primary" onclick="addSwitchDialog()">${icon('plus')}<span>Add device</span></button><button class="btn" id="bulkAdd">Paste list…</button>${APP ? '<button class="btn" id="swReset" title="Zero the interface and spanning-tree topology-change counters for a fresh view (Cisco, ArubaOS-Switch, AOS-CX – statistics only)">⟲ Reset statistics…</button><button class="btn" id="swFw" title="Upload a firmware image to Cisco, ArubaOS-Switch or AOS-CX switches – the ticked switches are already selected">⬆ Update switch…</button>' : ''}</div>
     <div id="bulkBar" class="bulkbar" style="${rows.some(r => ui.multi.has(r.id)) ? '' : 'display:none'}"><b id="bulkN"></b>
       <button class="btn sm" id="bkEdit">✎ Edit…</button>${APP ? '<button class="btn sm" id="bkCollect">⟳ Collect</button><button class="btn sm" id="bkLogin">🔑 Login…</button><button class="btn sm" id="bkReset" title="Reset statistics on the selected switches (review the commands first)">⟲ Reset statistics…</button><button class="btn sm" id="bkFw" title="Update the firmware of the selected switches">⬆ Update switch…</button>' : ''}
       <button class="btn sm" id="bkShow">◎ Show in topology</button><button class="btn sm danger" id="bkDel">✕ Remove</button><button class="btn ghost sm" id="bkClear">Clear selection</button></div>
-    ${tableHtml('sw', cols, rows)}`;
+    ${view === 'table' ? tableHtml('sw', cols, rows) : `<div id="dvCardsBox">${cardsHtml()}</div>`}`;
   bindSort(pg, () => renderSwitches(pg)); bindGoto(pg);
   const picked = () => rows.filter(r => ui.multi.has(r.id));
-  const syncBar = () => { const n = picked().length; $('#bulkBar').style.display = n ? '' : 'none'; $('#bulkN').textContent = `${n} selected`; const all = $('#swAll'); all.checked = n > 0 && n === rows.length; all.indeterminate = n > 0 && n < rows.length; };
+  const syncBar = () => { const n = picked().length; $('#bulkBar').style.display = n ? '' : 'none'; $('#bulkN').textContent = `${n} selected`; const all = $('#swAll'); if (!all) return; all.checked = n > 0 && n === rows.length; all.indeterminate = n > 0 && n < rows.length; };
   $('#swAll').onclick = e => { e.stopPropagation(); rows.forEach(r => e.target.checked ? ui.multi.add(r.id) : ui.multi.delete(r.id)); $$('[data-pick]', pg).forEach(c => c.checked = e.target.checked); syncBar(); };
   $$('[data-pick]', pg).forEach(c => c.onchange = () => { c.checked ? ui.multi.add(c.dataset.pick) : ui.multi.delete(c.dataset.pick); syncBar(); });
   $('#bkEdit').onclick = () => bulkEditDialog(picked());
@@ -65,14 +93,24 @@ function renderSwitches(pg) {
   if ($('#bkLogin')) $('#bkLogin').onclick = () => bulkLoginDialog(picked());
   if ($('#bkReset')) $('#bkReset').onclick = () => { const c = picked().filter(resetStatsOk); if (!c.length) { toast('Select one or more Cisco, ArubaOS-Switch or AOS-CX switches with a management IP.', { err: true }); return; } resetStatsReview(c); };
   if ($('#swReset')) $('#swReset').onclick = () => resetStatsDialog(null);
-  if ($('#swFw')) $('#swFw').onclick = () => fwDialog([]);
+  if ($('#swFw')) $('#swFw').onclick = () => fwDialog(picked());
   if ($('#bkFw')) $('#bkFw').onclick = () => fwDialog(picked());
   $$('[data-fwup]', pg).forEach(a => a.onclick = e => { e.preventDefault(); fwDialog([swById(a.dataset.fwup)]); });
   $('#bkDel').onclick = () => deleteDevices(picked().map(s => s.id));
   $('#bkClear').onclick = () => { ui.multi.clear(); renderSwitches(pg); };
   $('#bkShow').onclick = () => { selectIds(picked().map(s => s.id), false); go('topology'); };
   syncBar();
-  devExpand(pg, () => renderSwitches(pg));
+  $('#dvCards').onclick = () => { ui.devView = 'cards'; rr(); };
+  $('#dvTable').onclick = () => { ui.devView = 'table'; rr(); };
+  if ($('#dvSort')) $('#dvSort').onchange = e => { if (e.target.value) ui.sort.sw = { k: e.target.value, dir: ui.sort.sw?.dir || 1 }; else delete ui.sort.sw; rr(); };
+  if ($('#dvDir')) $('#dvDir').onclick = () => { if (ui.sort.sw) ui.sort.sw.dir = -ui.sort.sw.dir; rr(); };
+  if ($('#dvOpenAll')) $('#dvOpenAll').onclick = () => { rows.forEach(r => open.add(r.id)); rr(); };
+  if ($('#dvCloseAll')) $('#dvCloseAll').onclick = () => { open.clear(); rr(); };
+  $$('details[data-dc]', pg).forEach(d => d.ontoggle = () => { const id = d.dataset.dc; if (d.open === open.has(id)) return; d.open ? open.add(id) : open.delete(id); rr(); });
+  $$('[data-dopen]', pg).forEach(a => a.onclick = e => { e.preventDefault(); ui.devView = 'cards'; open.add(a.dataset.dopen); rr(); requestAnimationFrame(() => $(`details[data-dc="${a.dataset.dopen}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })); });
+  $$('[data-col1]', pg).forEach(b => b.onclick = () => startCollect([swById(b.dataset.col1)]));
+  $$('[data-hist1]', pg).forEach(b => b.onclick = () => cfgHistDialog(swById(b.dataset.hist1)));
+  devIfaceBind(pg, rr);
   $('#swFilter').oninput = e => { ui.filter = e.target.value; renderSwitches(pg); const f = $('#swFilter'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); };
   $$('[data-f]', pg).forEach(inp => inp.onchange = () => { const s = swById(inp.dataset.id); if (fieldLocked(s, inp.dataset.f)) { toast(esc(devLocked(s)), { err: true }); return renderSwitches(pg); } if (inp.dataset.f === 'hostname' || (inp.dataset.f === 'ip' && chgIpOk(s))) { editHostOrIp(s, inp.dataset.f, inp.value, () => { renderSwitches(pg); renderSites(); }); return; } if (inp.dataset.f === 'ip') { if (!setIpByHand(s, inp.value)) { inp.value = s.ip || ''; return; } } else s[inp.dataset.f] = inp.value.trim(); if (inp.dataset.f === 'ip' || inp.dataset.f === 'vendor') { if (s.stub && s.ip) { /* keep stub until collected */ } } save(); renderSites(); });
   $$('[data-cfgv]', pg).forEach(a => a.onclick = e => { e.preventDefault(); showConfig(swById(a.dataset.cfgv)); });
@@ -115,7 +153,9 @@ function renderStp(pg) {
   ];
   const trailStart = R.sw?.data ? R.sw : top;
   const trail = trailStart ? traceTc(trailStart, id) : [];
-  pg.innerHTML = `<div id="stpView"></div>
+  const insts = siteInstances();
+  const instPick = insts.length > 1 ? `<div class="inst-pick"><label for="instSel">STP instance</label><select id="instSel">${insts.map(i => { const n = instInfo(i); return `<option value="${i}" ${i === id ? 'selected' : ''}>${i}${n.vlans ? ' · VLAN ' + esc(n.vlans.length > 30 ? n.vlans.slice(0, 30) + '…' : n.vlans) : i === 'MST0' ? ' · CIST' : ''}${!n.withData ? ' · no data yet' : ''}</option>`; }).join('')}</select><span class="muted">the tree, table and topology colours follow this instance</span></div>` : '';
+  pg.innerHTML = `${instPick}<div id="stpView"></div>
     <h2 style="margin-top:22px">All switches · ${esc(id)}</h2>
     <p class="lead">Topology changes (TCs) flush MAC address tables across the tree. The counters are since boot; “TCs come from” is the port that received the most topology-change notifications (or the last TC on Cisco) – follow it hop by hop to the source.</p>
     <div class="kpis">

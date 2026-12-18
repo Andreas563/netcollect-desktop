@@ -37,8 +37,15 @@ function showFile(name, content, note) {
 const safeName = s => String(s || 'site').replace(/[^\w\- .]+/g, '_').trim().replace(/\s+/g, '-');
 
 /* ---------- shell ---------- */
-const HIDDEN_TABS = ['ifaces', 'push'];   // still reachable: Interfaces from Devices, Push changes from the header button
-const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['l3', 'Layer 3'], ['lldp', 'LLDP'], ...(APP ? [['ping', 'Ping']] : []), ['insights', 'Suggestions'], ...(APP ? [['history', 'Config history']] : []), ['export', 'Export']];
+const HIDDEN_TABS = ['ifaces', 'push', 'lldp', 'insights', 'history'];   // Interfaces from Devices, Push changes from the header button; LLDP, Suggestions and Config history are sub-pages of Devices
+const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['l3', 'Layer 3'], ...(APP ? [['ping', 'Ping']] : []), ['export', 'Export']];
+/** the pages under Devices, shown as a second row of tabs */
+const DEV_SUBS = () => [['switches', 'Inventory', 'switches'], ['lldp', 'LLDP neighbours', 'lldp'], ['insights', 'Suggestions', 'insights'], ...(APP ? [['history', 'Config history', 'history']] : [])];
+const isDevSub = t => DEV_SUBS().some(x => x[0] === t);
+function devSubnav() {
+  const sc = sugCounts(), c = sc.urgent, w = sc.rec;
+  return `<div class="subnav" role="tablist">${DEV_SUBS().map(([k, l, ic]) => `<button role="tab" data-tab="${k}" aria-selected="${ui.tab === k}" class="${ui.tab === k ? 'on' : ''}">${icon(ic)}<span>${l}</span>${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>` : ''}${k === 'insights' && (c || w) ? ` <span class="badge ${c ? 'crit' : 'warn'}" title="${c} urgent, ${w} recommended">${c || w}</span>` : ''}</button>`).join('')}</div>`;
+}
 function render() { renderSites(); renderNav(); renderMain(); $('#projName').textContent = P.name; }
 function renderSites() {
   $('#sites').innerHTML = P.sites.map(s => `<button class="site-tab ${s.id === P.activeSiteId ? 'on' : ''}" data-site="${s.id}" title="Double-click for site settings">${esc(s.name)} <span class="cnt">${siteSw(s.id).filter(x => !x.stub).length}</span></button>`).join('') +
@@ -46,11 +53,11 @@ function renderSites() {
 }
 function renderNav() {
   const sc = sugCounts(); const c = sc.urgent, w = sc.rec;
-  const insts = siteInstances();
-  $('#nav').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${ui.tab === k ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>` : ''}${k === 'insights' && (c || w) ? ` <span class="badge ${c ? 'crit' : 'warn'}" title="${c} urgent, ${w} recommended">${c || w}</span>` : ''}</button>`).join('') +
+  const on = k => ui.tab === k || (k === 'switches' && isDevSub(ui.tab));
+  $('#nav').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${on(k) ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>${c || w ? ` <span class="badge ${c ? 'crit' : 'warn'}" title="Suggestions: ${c} urgent, ${w} recommended">${c || w}</span>` : ''}` : ''}</button>`).join('') +
     `<span class="spacer"></span>` + (APP ? jobPill() : '') +
-    (insts.length ? `<label class="nav-lbl" for="instSel">STP instance</label><select id="instSel" class="nav-sel">${insts.map(i => { const n = instInfo(i); return `<option value="${i}" ${i === curInst() ? 'selected' : ''}>${i}${n.vlans ? ' · VLAN ' + esc(n.vlans.length > 30 ? n.vlans.slice(0, 30) + '…' : n.vlans) : i === 'MST0' ? ' · CIST' : ''}${!n.withData ? ' · no data yet' : ''}</option>`; }).join('')}</select>` : '') +
     `<button class="btn ghost sm" id="siteSettings" title="Rename the site or project, notes, delete the site">${icon('site')}<span>Site settings</span></button>`;
+  const sn = $('#main .subnav'); if (sn) sn.outerHTML = devSubnav();
 }
 function renderMain() {
   TICK = null;
@@ -65,7 +72,7 @@ function renderMain() {
   const oldView = $('.view', m), same = oldView && ui._viewTab === ui.tab, keepY = same ? oldView.scrollTop : 0; ui._viewTab = ui.tab;
   // inner scroll boxes (the switch list, the job log, tables) keep their position too
   const inner = same ? $$('.tbl-wrap, #cLog', m).map(e => e.scrollTop) : [];
-  m.innerHTML = `<div class="view"><div class="page" id="page"></div></div>`;
+  m.innerHTML = `<div class="view">${isDevSub(ui.tab) ? devSubnav() : ''}<div class="page" id="page"></div></div>`;
   const pg = $('#page');
   if (keepY || inner.some(Boolean)) {
     // parts of a page arrive later (previous collections, schedule…): keep restoring while the page grows,

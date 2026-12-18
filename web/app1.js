@@ -265,7 +265,7 @@ function relinkInner(sid) {
           // One the scan did find is collected anyway, so it is not asked about.
           if (!accepted && n.mgmt && typeof JOB !== 'undefined' && JOB.scan?.siteId === sid && JOB.scan.items.some(x => x.ip === n.mgmt)) continue;
           if (!accepted) {
-            if (!PENDING.some(x => x.sid === sid && x.key === key) && !ROGUE_LATER.has(sid + '|' + key)) PENDING.push({ sid, key, name: n.sysName || n.chassis, ip: n.mgmt || '', from: sw.hostname, port: n.local, platform: n.platform || '' });
+            if (!PENDING.some(x => x.sid === sid && x.key === key) && !ROGUE_LATER.has(sid + '|' + key)) PENDING.push({ sid, key, name: n.sysName || n.chassis, ip: n.mgmt || '', from: sw.hostname, port: n.local, platform: n.platform || '', chassis: n.chassis || '' });
             continue;
           }
           t = createStub(sid, n, sw); if (accepted) t.rogue = true;

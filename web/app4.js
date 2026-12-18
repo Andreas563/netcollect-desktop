@@ -95,6 +95,110 @@ function decideRogue(list, picks, ignoreRest, collect) {
   }
 }
 
+/* ---------- Discovered switches: LLDP neighbours that are not in the site yet, listed live beside the collect list.
+   Each one can be collected right away (queued while a job runs), with another IP or its own login, added to the
+   drawing without collecting, or ignored. Replaces the pop-up at the end of a collection on the Collect page. ---------- */
+JOB.queue = [];   // switches waiting for the running job to finish: { id, sid }
+const discId = x => x.sid + '|' + x.key;
+const discList = (sid = site().id) => PENDING.filter(x => x.sid === sid);
+function discIp(x) { ui.discIp ||= {}; return ui.discIp[discId(x)] ?? x.ip ?? ''; }
+const discFind = id => PENDING.find(x => discId(x) === id);
+function discLoginBtn(ip) { const c = credFor(ip); return `<button class="btn sm ${c ? 'on' : ''}" data-dlogin title="${ip ? 'Own login for this switch – when it differs from the default login' : 'Set the IP first'}" ${ip ? '' : 'disabled'}>${icon('creds')}<span>${c ? 'own: ' + esc(c.user) : 'default login'}</span></button>`; }
+function paintDiscovered(force) {
+  const box = $('#discCard'); if (!box) return;
+  const s = site(), list = discList(), busy = JOB.snap?.state === 'running';
+  const queued = JOB.queue.filter(q => q.sid === s.id).map(q => swById(q.id)).filter(Boolean);
+  const sig = list.map(discId).join(',') + '#' + queued.map(x => x.id).join(',') + '#' + (busy ? 1 : 0) + '#' + (JOB.creds || []).map(c => c.key + c.user).join(',');
+  if (!force && box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  // keep the field being typed in (the list can grow while you type)
+  const fa = document.activeElement, focusId = box.contains(fa) && fa.matches('[data-dip]') ? fa.closest('[data-dk]').dataset.dk : null, caret = focusId ? fa.selectionStart : 0;
+  ui.discSeen ||= new Set();
+  const withIp = list.filter(x => discIp(x).trim()).length;
+  box.innerHTML = `<div class="disc-top"><h3 style="margin:0">Discovered switches ${list.length ? `<span class="badge info">${list.length}</span>` : ''}</h3>${busy ? '<span class="disc-live" title="Updated while the job runs"><span class="spin"></span>live</span>' : ''}</div>
+    <p class="muted disc-lead">Neighbours your switches see via LLDP that are not in this site yet. Collect them now – change the IP or set their own login first if it differs.</p>
+    ${list.length > 1 ? `<div class="row" style="gap:6px;margin-bottom:4px"><button class="btn sm primary" id="dAll" ${withIp ? '' : 'disabled'} title="Collect every discovered switch that has an IP">${busy ? 'Queue all' : 'Collect all'}${withIp && withIp < list.length ? ` (${withIp})` : ''}</button><button class="btn sm" id="dAddAll">Add all to drawing</button><button class="btn sm ghost" id="dIgnAll" style="margin-left:auto">Ignore all</button></div>` : ''}
+    <div class="disc-list">${list.map(x => {
+      const id = discId(x), ip = discIp(x).trim(), fresh = !ui.discSeen.has(id); ui.discSeen.add(id);
+      return `<div class="disc-item${ip ? '' : ' noip'}${fresh ? ' fresh' : ''}" data-dk="${esc(id)}">
+        <div class="disc-head"><span class="disc-name" title="${esc(x.name)}">${esc(x.name)}</span><button class="btn sm ghost icon-only" data-dign title="Ignore – not asked about again" aria-label="Ignore">✕</button></div>
+        <div class="disc-meta">${x.platform ? esc(x.platform) + '<br>' : ''}Seen from <b>${esc(x.from)}</b> port <span class="mono">${esc(x.port)}</span></div>
+        <div class="disc-row"><input type="text" class="mono" data-dip value="${esc(discIp(x))}" placeholder="management IP" spellcheck="false" title="The IP to collect it on – change it if LLDP reports another address">${discLoginBtn(ip)}</div>
+        ${ip ? '' : '<div class="disc-warn">LLDP sent no management IP – type it to collect this switch.</div>'}
+        <div class="disc-actions"><button class="btn sm primary" data-dcol ${ip ? '' : 'disabled'} title="${busy ? 'Collected as soon as the running job finishes' : 'Collect this switch now'}">${busy ? 'Queue collect' : 'Collect'}</button><button class="btn sm" data-dadd title="Add it to the drawing without collecting">Add to drawing</button><button class="btn sm ghost" data-dssh ${ip ? '' : 'disabled'} title="Open an SSH session">SSH</button></div></div>`;
+    }).join('') || `<div class="disc-empty">${icon('search')}<div>No new switches yet.</div><div class="muted">While a collection runs, LLDP neighbours that are not in this site appear here as soon as they are seen.</div></div>`}
+    ${queued.length ? `<div class="disc-q"><div class="muted" style="font-size:12px;font-weight:600;margin-bottom:4px">Queued – collected when the running job finishes</div>${queued.map(w => `<div class="disc-qrow"><span class="spin"></span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${esc(w.hostname)}</span><span class="mono muted">${esc(w.ip)}</span><button class="btn sm ghost icon-only" data-dunq="${w.id}" title="Take it out of the queue" aria-label="Remove from queue">✕</button></div>`).join('')}</div>` : ''}
+    </div>`;
+  const item = el => discFind(el.closest('[data-dk]')?.dataset.dk);
+  $$('[data-dip]', box).forEach(inp => {
+    inp.oninput = () => { const x = item(inp); if (!x) return; ui.discIp[discId(x)] = inp.value; const card = inp.closest('[data-dk]'), ok = !!inp.value.trim();
+      $('[data-dcol]', card).disabled = !ok; $('[data-dssh]', card).disabled = !ok; card.classList.toggle('noip', !ok); $('.disc-warn', card)?.remove(); };
+    inp.onchange = () => { const x = item(inp); if (x) { const card = inp.closest('[data-dk]'); $('[data-dlogin]', card).outerHTML = discLoginBtn(inp.value.trim()); bindLogin(card); } };
+    inp.onkeydown = e => { if (e.key === 'Enter') { const b = $('[data-dcol]', inp.closest('[data-dk]')); if (!b.disabled) b.click(); } };
+  });
+  const bindLogin = root => $$('[data-dlogin]', root).forEach(b => b.onclick = () => { const x = item(b); if (x) loginDialog({ hostname: x.name, ip: discIp(x).trim() }, () => paintDiscovered(true)); });
+  bindLogin(box);
+  $$('[data-dcol]', box).forEach(b => b.onclick = () => { const x = item(b); if (x) acceptDiscovered([x], true); });
+  $$('[data-dadd]', box).forEach(b => b.onclick = () => { const x = item(b); if (x) acceptDiscovered([x], false); });
+  $$('[data-dign]', box).forEach(b => b.onclick = () => { const x = item(b); if (x) ignoreDiscovered([x]); });
+  $$('[data-dssh]', box).forEach(b => b.onclick = () => { const x = item(b); if (x) openSsh({ hostname: x.name, ip: discIp(x).trim(), siteId: x.sid }); });
+  $$('[data-dunq]', box).forEach(b => b.onclick = () => { const w = swById(b.dataset.dunq); JOB.queue = JOB.queue.filter(q => q.id !== b.dataset.dunq); if (w) delete site().collectStatus?.[w.ip]; paintDiscovered(true); paintCollectStatus(); });
+  if ($('#dAll', box)) $('#dAll', box).onclick = () => acceptDiscovered(list.filter(x => discIp(x).trim()), true);
+  if ($('#dAddAll', box)) $('#dAddAll', box).onclick = () => acceptDiscovered(list, false);
+  if ($('#dIgnAll', box)) $('#dIgnAll', box).onclick = async () => { if (await confirmBox('Ignore all', `Ignore ${list.length} discovered switches? They are not asked about again (the LLDP tab can review them).`, 'Ignore all', true)) ignoreDiscovered(list); };
+  if (focusId) { const inp = $(`[data-dk="${CSS.escape(focusId)}"] [data-dip]`, box); if (inp) { inp.focus(); try { inp.setSelectionRange(caret, caret); } catch (e) { } } }
+}
+function ignoreDiscovered(items) {
+  for (const x of items) { const st = P.sites.find(s => s.id === x.sid); if (st && !(st.rogueIgnored ||= []).includes(x.key)) st.rogueIgnored.push(x.key); const i = PENDING.indexOf(x); if (i >= 0) PENDING.splice(i, 1); }
+  save(); paintDiscovered(true);
+  toast(`${items.length} switch${items.length > 1 ? 'es' : ''} ignored.`);
+}
+/** accept discovered switches into the site (as LLDP-discovered devices), with the IP typed in the list, and collect them */
+function acceptDiscovered(items, collect) {
+  if (!items.length) return;
+  for (const x of items) { const ip = discIp(x).trim(); if (ip && !isIp(ip) && !/^[A-Za-z0-9][A-Za-z0-9.\-]*$/.test(ip)) return toast(`${esc(x.name)}: “${esc(ip)}” is not a valid IP address or host name.`, { err: true }); }
+  const sid = items[0].sid, st = P.sites.find(s => s.id === sid); if (!st) return;
+  const before = new Set(siteSw(sid).map(s => s.id));
+  for (const x of items) { if (!(st.rogueAccepted ||= []).includes(x.key)) st.rogueAccepted.push(x.key); const i = PENDING.indexOf(x); if (i >= 0) PENDING.splice(i, 1); }
+  relink(sid);
+  const added = [], fresh = siteSw(sid).filter(s => !before.has(s.id));
+  for (const x of items) {
+    const ch = String(x.chassis || '').trim().toLowerCase();
+    const hit = s => rogueKey({ sysName: s.hostname, chassisMac: s.mac }) === x.key || (s.mac && s.mac === x.key) || (ch && s.lldpChassis === ch);
+    const sw = fresh.find(hit) || siteSw(sid).find(hit) || (x.ip && siteSw(sid).find(s => s.ip === x.ip));
+    if (!sw) continue;
+    const ip = discIp(x).trim();
+    if (ip && ip !== sw.ip) setIpByHand(sw, ip);
+    delete ui.discIp?.[discId(x)];
+    added.push(sw);
+  }
+  save();
+  if (collect) collectOrQueue(added.filter(s => s.ip));
+  else toast(`${added.length} switch${added.length === 1 ? '' : 'es'} added to the drawing.`);
+  if (ui.tab === 'collect') renderMain(); else render();
+}
+/** collect now, or queue them when a scan / collection is running (one job at a time) */
+function collectOrQueue(list) {
+  if (!list.length) return toast('Set a management IP first.', { err: true });
+  if (JOB.snap?.state !== 'running') return startCollect(list);
+  const st = P.sites.find(s => s.id === list[0].siteId) || site(); st.collectStatus ||= {};
+  let n = 0;
+  for (const w of list) if (!JOB.queue.some(q => q.id === w.id)) { JOB.queue.push({ id: w.id, sid: w.siteId }); st.collectStatus[w.ip] = { status: 'queued', msg: 'collected when the running job finishes', at: new Date().toISOString() }; n++; }
+  if (n) toast(`${n} switch${n > 1 ? 'es' : ''} queued – collected as soon as the running job finishes.`);
+}
+/** start the queued switches (of one site) once the running job has finished; true when a collection was started */
+function runQueue() {
+  while (JOB.queue.length) {
+    const sid = JOB.queue[0].sid;
+    const list = JOB.queue.filter(q => q.sid === sid).map(q => swById(q.id)).filter(w => w && w.ip);
+    JOB.queue = JOB.queue.filter(q => q.sid !== sid);
+    if (!list.length) continue;
+    setTimeout(() => { const keep = P.activeSiteId; P.activeSiteId = sid; startCollect(list); P.activeSiteId = keep; }, 300);
+    return true;
+  }
+  return false;
+}
+
 function appChrome() {
   $('#appBtns').innerHTML = `<span class="hdr-sep"></span><button class="btn sm ghost ${ui.tab === 'settings' ? 'on' : ''}" id="btnSettings" title="Appearance, themes, double-click, collecting and ping defaults">${icon('settings')}<span>Settings</span></button><button class="btn sm ghost ${ui.tab === 'creds' ? 'on' : ''}" id="btnCreds" title="Saved logins: see, change or delete them, and which devices use them">${icon('creds')}<span>Credentials</span></button><button class="btn sm ghost icon-only" id="btnData" title="Open the data folder (projects, collected output, scans and logs)" aria-label="Data folder">${icon('folder')}</button><button class="btn sm ghost icon-only" id="btnQuit" title="Quit NETCOLLECT (also in the tray icon)" aria-label="Quit">${icon('power')}</button>`;
   $('#btnCreds').onclick = () => go('creds');
@@ -174,7 +278,7 @@ function renderCollect(pg) {
         <p class="muted" style="font-size:12px;margin-bottom:0">TCP/22 sweep, SSH banner, reverse DNS, ARP MAC vendor and optional SNMP sysName/sysDescr. Results are also saved as CSV in <i>scans</i>.</p>
       </div>
     </div>
-    <div class="card" style="margin-top:16px"><div class="row" style="justify-content:space-between"><h3 style="margin:0">3 · Collect from switches in this site <button class="btn sm" id="cAdd" title="Add a switch by hand – e.g. one with another IP or its own login" style="margin-left:6px;font-size:15px;line-height:1;padding:2px 9px">+</button></h3>
+    <div class="collect-split"><div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">3 · Collect from switches in this site <button class="btn sm" id="cAdd" title="Add a switch by hand – e.g. one with another IP or its own login" style="margin-left:6px;font-size:15px;line-height:1;padding:2px 9px">+</button></h3>
       <div class="row"><span class="muted" id="cSum">${sws.length} with IP</span>
       <button class="btn" id="cGo" ${running || !sws.length ? 'disabled' : ''}>Collect selected</button>
       <button class="btn primary" id="cAllBtn" ${running || !sws.length ? 'disabled' : ''} title="All switches with an IP in this site">⟳ Collect all</button>
@@ -187,7 +291,7 @@ function renderCollect(pg) {
         <td>${esc((x.data?.collected || '').replace('T', ' ').slice(0, 16))}</td><td data-cst="${esc(x.ip)}"></td><td><button class="btn sm" data-cone="${x.id}" ${running ? 'disabled' : ''} title="Collect only this switch">Collect</button></td></tr>`).join('') || `<tr><td colspan="8" class="muted" style="padding:16px">No switches with an IP yet – scan a subnet above, add them on the Switches tab, or use the LLDP tab to add neighbours.</td></tr>`}
       </tbody></table></div>
       <details style="margin-top:12px" ${ui.logClosed ?? true ? '' : 'open'} id="cLogBox"><summary style="cursor:pointer;font-weight:600">Job log <span class="muted" style="font-weight:400">– every switch and command, kept for this site</span> <button class="btn sm ghost" id="cLogClear" style="margin-left:8px">Clear log</button></summary><div id="cLog" class="joblog"></div></details>
-    </div>
+    </div><aside class="card disc-card" id="discCard"></aside></div>
     ${scheduleCardHtml()}
     <div class="grid2" style="margin-top:16px">
       <div class="card"><h3>Read-only by design</h3>
@@ -207,7 +311,7 @@ function renderCollect(pg) {
   loadRuns($('#runsList'));
   $('#cLogBox').ontoggle = e => { ui.logClosed = !e.target.open; };
   $('#cLogClear').onclick = e => { e.preventDefault(); s.collectLog = []; save(); paintLog(); };
-  paintCollectStatus(); paintLog();
+  paintCollectStatus(); paintLog(); paintDiscovered(true);
   const keep = () => { s.loginUser = $('#cUser').value.trim(); st.username = s.loginUser; CRED.pw = $('#cPw').value; CRED.enable = $('#cEn').value; CRED.community = $('#cComm').value;
     st.parallel = Math.max(1, Math.min(16, +$('#cPar').value || 6)); st.legacy = $('#cLegacy').checked; st.tryUnknown = $('#cTryUnknown').checked; s.subnets = $('#cNets').value;
     st.saveLogin = $('#cSave').checked; st.sshClient = $('#cSshClient').value; s.telnetFallback = $('#cTelnet').checked; save(); };
@@ -367,6 +471,7 @@ function finishJob(r) {
       const other = JOB.scan.items.filter(x => !x.checked);
       if (other.length) JOB.log.push(`SSH hosts that were not identified as a switch (add one with + if it is): ${other.map(x => x.ip + (x.banner ? ' ' + x.banner : '')).join(', ')}`);
       toast(`Scan finished: ${n} switch(es) added to the list${other.length ? `, ${other.length} other SSH host(s) – see the job log` : ''}.`);
+      runQueue();
       if (ui.tab === 'collect') renderMain();
     }
   } else {
@@ -381,8 +486,11 @@ function finishJob(r) {
     for (const s of P.sites) relink(s.id);
     const dup = dedupeDevices(cur.siteId); if (dup) { relink(cur.siteId); setTimeout(() => toast(`${dup} duplicate device(s) merged (same serial number, MAC or bridge MAC).`), 1200); }
     save();
-    toast(`Collection finished: ${ok} ok${bad ? `, ${bad} not ok – see the status column` : ''}.`, { action: 'Show topology', onAction: () => go('topology'), ms: 8000 });
-    setTimeout(showPendingRogue, 600);
+    // switches seen via LLDP that are not in the site: listed under “Discovered switches” on the Collect page (no pop-up)
+    const nd = PENDING.filter(x => x.sid === cur.siteId).length, here = ui.tab === 'collect' && site().id === cur.siteId;
+    const more = runQueue();
+    toast(`Collection finished: ${ok} ok${bad ? `, ${bad} not ok – see the status column` : ''}.${more ? ' Starting the queued switches…' : ''}${nd ? ` ${nd} new switch${nd > 1 ? 'es' : ''} discovered via LLDP${here ? ' – see the list on the right' : ''}.` : ''}`,
+      nd && !here ? { action: 'Show discovered', onAction: () => { if (P.activeSiteId !== cur.siteId) { P.activeSiteId = cur.siteId; siteChanged(); } go('collect'); }, ms: 10000 } : { action: 'Show topology', onAction: () => go('topology'), ms: 8000 });
   }
 }
 function refreshLive(imported, done) {
@@ -406,6 +514,7 @@ function updateCollectView() {
   }
   paintCollectStatus();
   paintLog();
+  paintDiscovered();
 }
 
 /* status column + job log are kept per site (P.sites[].collectStatus / collectLog) until the device is removed */
@@ -414,7 +523,7 @@ function paintCollectStatus() {
   const colour = { done: 'var(--green)', failed: 'var(--red)', partial: 'var(--amber)', cancelled: 'var(--dim)', queued: 'var(--dim)' };
   $$('[data-cst]').forEach(cell => {
     const it = map[cell.dataset.cst]; if (!it) { cell.innerHTML = '<span class="dim">not collected yet</span>'; return; }
-    cell.innerHTML = `<span style="color:${colour[it.status] || 'var(--blue)'};font-weight:600">${esc(it.status)}</span> <span class="muted">${esc(it.msg || '')}</span>${it.at && !['collecting', 'connecting', 'authenticating', 'detecting', 'enable', 'logged in'].includes(it.status) ? `<div class="dim" style="font-size:11px">${esc(new Date(it.at).toLocaleString())}</div>` : ''}`;
+    cell.innerHTML = `<span style="color:${colour[it.status] || 'var(--blue)'};font-weight:600">${esc(it.status)}</span> <span class="muted">${esc(it.msg || '')}</span>${it.at && !['collecting', 'connecting', 'authenticating', 'detecting', 'enable', 'logged in', 'queued'].includes(it.status) ? `<div class="dim" style="font-size:11px">${esc(new Date(it.at).toLocaleString())}</div>` : ''}`;
   });
 }
 function logLineHtml(l) {
@@ -541,6 +650,19 @@ function pingTargets() {
   const list = o.scope === 'sel' && multiList().length ? multiList() : siteSw();
   return list.filter(s => s.ip && isIp(s.ip));
 }
+/** the rows shown on the Ping tab: the devices of the run, plus every target device that is not in it yet –
+    so the list and the graph are there before Start, and one device can be pinged on its own */
+function pingRows(st) {
+  const run = st?.rows || [], seen = new Set(run.map(r => r.ip)), out = [...run];
+  for (const d of pingTargets()) if (!seen.has(d.ip)) { seen.add(d.ip); out.push({ ip: d.ip, idle: true, sent: 0, ok: 0, fail: 0, lastMs: -1, minMs: -1, maxMs: -1, avgMs: -1, ttl: -1, consecFail: 0, maxConsecFail: 0, status: '', hist: [] }); }
+  return out;
+}
+async function pingOne(ip) {
+  const o = pingOpts(), st = PINGRUN.st;
+  if (st?.running && (st.rows || []).length === 1 && st.rows[0].ip === ip) { PINGRUN.st = await api('/api/ping/stop'); paintPing(); renderNav(); return; }
+  try { PINGRUN.st = await api('/api/ping/start', { ips: [ip], interval: o.interval, count: o.count, timeout: o.timeout, size: o.size }); pingPoll(); toast(`Pinging ${esc(devByIp(ip)?.hostname || ip)} only – press Start to ping all devices again.`); }
+  catch (e) { toast('Ping failed: ' + esc(e.message), { err: true }); }
+}
 function devByIp(ip) { return siteSw().find(s => s.ip === ip) || P.switches.find(s => s.ip === ip) || null; }
 async function pingPoll(once) {
   clearTimeout(PINGRUN.timer);
@@ -572,7 +694,7 @@ function renderPing(pg) {
     </div><div id="pgState" class="muted" style="margin-top:10px;font-size:12.5px"></div></div>
     <div id="pgGraph" style="margin-top:12px"></div>
     <div id="pgTbl" style="margin-top:12px"></div>`;
-  const keep = () => { o.scope = $('#pgScope').value; o.interval = +$('#pgInt').value; o.count = +$('#pgCnt').value; o.timeout = +$('#pgTo').value; o.size = +$('#pgSz').value; save(); };
+  const keep = () => { const sc = o.scope !== $('#pgScope').value; o.scope = $('#pgScope').value; o.interval = +$('#pgInt').value; o.count = +$('#pgCnt').value; o.timeout = +$('#pgTo').value; o.size = +$('#pgSz').value; save(); if (sc) paintPing(); };
   ['#pgScope', '#pgInt', '#pgCnt', '#pgTo', '#pgSz'].forEach(i => $(i).onchange = keep);
   $('#pgStart').onclick = async () => {
     keep(); let ips = [...new Set(pingTargets().map(s => s.ip))];
@@ -605,17 +727,18 @@ function renderPing(pg) {
 }
 function paintPing() {
   const st = PINGRUN.st; const box = $('#pgTbl'), stt = $('#pgState'); if (!box) return;
-  const rows = st?.rows || [];
+  const runRows = st?.rows || [], rows = pingRows(st);
   if (stt) {
-    const maxSent = Math.max(0, ...rows.map(r => r.sent));
-    stt.innerHTML = !st || !st.started ? 'Not started. Limits per run: 1 024 devices, 64 pings in flight at a time, 400 pings per second in total – with many devices the interval is stretched automatically.' : `${st.running ? '<span class="flag ok">● running</span>' : '<span class="flag">finished / stopped</span>'} &nbsp;Started ${esc(new Date(st.started).toLocaleTimeString())}${st.stopped ? ' · stopped ' + esc(new Date(st.stopped).toLocaleTimeString()) : ''} · every ${st.intervalMs / 1000} s${st.intervalMs > pingOpts().interval * 1000 + 1 ? ` (stretched from ${pingOpts().interval} s for ${rows.length} devices)` : ''} · ${fmtN(maxSent)} of ${st.count ? fmtN(st.count) : '∞'} pings per device · timeout ${st.timeoutMs} ms · ${st.size} bytes`;
+    const maxSent = Math.max(0, ...runRows.map(r => r.sent));
+    stt.innerHTML = !st || !st.started ? 'Not started – press Start to ping all devices below, or ▶ on one device to ping only that one. Limits per run: 1 024 devices, 64 pings in flight at a time, 400 pings per second in total – with many devices the interval is stretched automatically.' : `${st.running ? '<span class="flag ok">● running</span>' : '<span class="flag">finished / stopped</span>'} &nbsp;Started ${esc(new Date(st.started).toLocaleTimeString())}${st.stopped ? ' · stopped ' + esc(new Date(st.stopped).toLocaleTimeString()) : ''} · every ${st.intervalMs / 1000} s${st.intervalMs > pingOpts().interval * 1000 + 1 ? ` (stretched from ${pingOpts().interval} s for ${runRows.length} devices)` : ''} · ${fmtN(maxSent)} of ${st.count ? fmtN(st.count) : '∞'} pings per device · ${runRows.length === 1 ? `only <b>${esc(devByIp(runRows[0].ip)?.hostname || runRows[0].ip)}</b>` : `${runRows.length} devices`} · timeout ${st.timeoutMs} ms · ${st.size} bytes`;
     const b1 = $('#pgStart'), b2 = $('#pgStop'); if (b1) b1.disabled = !!st?.running; if (b2) b2.disabled = !st?.running;
   }
   const ms = v => v == null || v < 0 ? '<span class="dim">–</span>' : v + ' ms';
   const cols = [
     { k: 'd', h: 'Device', v: r => devByIp(r.ip)?.hostname || '', html: r => { const d = devByIp(r.ip); return d ? swLink(d) : '<span class="dim">–</span>'; } },
     { k: 'ip', h: 'IP', v: r => r.ip, sv: r => r.ip.split('.').map(x => x.padStart(3, '0')).join('.'), html: r => `<span class="mono">${esc(r.ip)}</span>` },
-    { k: 's', h: 'State', v: r => r.status === 'Success' ? 0 : r.sent ? 1 : 2, html: r => !r.sent ? '<span class="dim">waiting</span>' : r.status === 'Success' ? '<span class="flag ok">● up</span>' : `<span class="flag crit">● down</span> <span class="muted" style="font-size:11px">${esc(r.status)}</span>` },
+    { k: 'go', h: '', v: r => r.idle ? 1 : 0, html: r => { const solo = st?.running && runRows.length === 1 && runRows[0].ip === r.ip; return `<button class="btn sm pg-one ${solo ? 'on' : ''}" data-pgone="${esc(r.ip)}" title="${solo ? 'Stop pinging this device' : 'Ping only this device'}">${solo ? '■ Stop' : '▶ Ping'}</button>`; } },
+    { k: 's', h: 'State', v: r => r.status === 'Success' ? 0 : r.sent ? 1 : r.idle ? 3 : 2, html: r => r.idle ? `<span class="dim">${st?.started ? 'not in this run' : 'not pinged yet'}</span>` : !r.sent ? '<span class="dim">waiting</span>' : r.status === 'Success' ? '<span class="flag ok">● up</span>' : `<span class="flag crit">● down</span> <span class="muted" style="font-size:11px">${esc(r.status)}</span>` },
     { k: 'lm', h: 'Last reply', v: r => r.lastMs, html: r => ms(r.status === 'Success' ? r.lastMs : -1) },
     { k: 'mn', h: 'Min', v: r => r.minMs, html: r => ms(r.minMs) },
     { k: 'av', h: 'Avg', v: r => r.avgMs, html: r => ms(r.avgMs) },
@@ -634,16 +757,17 @@ function paintPing() {
   paintPingGraph(st);
   // keep the scroll position while the table is refreshed
   const w0 = $('.tbl-wrap', box), sl = w0?.scrollLeft || 0, stp = w0?.scrollTop || 0;
-  box.innerHTML = rows.length ? tableHtml('ping', cols, rows) : '<p class="muted">Choose the options and press Start.</p>';
+  box.innerHTML = rows.length ? tableHtml('ping', cols, rows) : '<p class="muted">No devices with an IP address in this site yet.</p>';
   const w1 = $('.tbl-wrap', box); if (w1) { w1.scrollLeft = sl; w1.scrollTop = stp; }
   bindSort(box, paintPing); bindGoto(box);
+  $$('[data-pgone]', box).forEach(b => b.onclick = e => { e.stopPropagation(); pingOne(b.dataset.pgone); });
 }
 
 /* ---------- Ping graph: one strip per device, newest result on the right; a device that fails stands out in red ---------- */
 const PG_SLOW = 100;   // ms: slower replies are drawn in amber
 function pingGraphRows(st) {
-  const rows = (st?.rows || []).filter(r => r.sent);
-  const rank = r => r.sent && r.status !== 'Success' ? 0 : (r.hist || []).some(v => v < 0) ? 1 : 2;
+  const rows = pingRows(st);
+  const rank = r => !r.sent ? 3 : r.status !== 'Success' ? 0 : (r.hist || []).some(v => v < 0) ? 1 : 2;
   return rows.map(r => ({ r, k: rank(r), name: devByIp(r.ip)?.hostname || r.ip }))
     .sort((a, b) => a.k - b.k || a.name.localeCompare(b.name, undefined, { numeric: true }));
 }
@@ -651,15 +775,17 @@ function paintPingGraph(st) {
   const box = $('#pgGraph'); if (!box) return;
   const list = pingGraphRows(st);
   if (!list.length) { box.innerHTML = ''; ui.pgGraphSig = ''; return; }
-  const n = st.histLen || 180, iv = (st.intervalMs || 1000) / 1000;
-  const down = list.filter(x => x.k === 0), flaky = list.filter(x => x.k === 1);
+  const n = st?.histLen || 180, iv = (st?.intervalMs || pingOpts().interval * 1000) / 1000;
+  const act = list.filter(x => x.r.sent), down = list.filter(x => x.k === 0), flaky = list.filter(x => x.k === 1);
   const span = n * iv, spanTxt = span >= 120 ? `${Math.round(span / 60)} min` : `${Math.round(span)} s`;
-  const head = down.length
-    ? `<b style="color:var(--red)">● ${down.length} of ${list.length} device${list.length === 1 ? '' : 's'} not answering now:</b> ${down.slice(0, 12).map(x => esc(x.name)).join(', ')}${down.length > 12 ? ` and ${down.length - 12} more` : ''}`
-    : `<b style="color:var(--green)">● All ${list.length} device${list.length === 1 ? '' : 's'} answer</b>`;
+  const head = !act.length
+    ? `<b>${list.length} device${list.length === 1 ? '' : 's'} ready</b> <span class="muted">– press Start to ping all, or click a device name to ping only that one</span>`
+    : down.length
+    ? `<b style="color:var(--red)">● ${down.length} of ${act.length} device${act.length === 1 ? '' : 's'} not answering now:</b> ${down.slice(0, 12).map(x => esc(x.name)).join(', ')}${down.length > 12 ? ` and ${down.length - 12} more` : ''}`
+    : `<b style="color:var(--green)">● ${act.length === 1 ? esc(act[0].name) + ' answers' : `All ${act.length} pinged devices answer`}</b>`;
   const sub = flaky.length ? ` · <span style="color:var(--amber)">${flaky.length} device${flaky.length === 1 ? "" : "s"} missed replies in the last ${spanTxt}:</span> ${flaky.slice(0, 8).map(x => esc(x.name)).join(', ')}${flaky.length > 8 ? ' …' : ''}` : '';
   // build the frame once; later polls only redraw the canvas and the headline
-  const sig = list.length + '|' + (ui.pgAll ? 1 : 0);
+  const sig = list.length + '|' + (ui.pgAll ? 1 : 0) + '|' + (act.length ? 1 : 0);
   if (!$('#pgCanvas', box) || ui.pgGraphSig !== sig) {
     ui.pgGraphSig = sig;
     box.innerHTML = `<div class="card" style="padding:10px 12px">
@@ -667,24 +793,24 @@ function paintPingGraph(st) {
         <span class="muted" style="font-size:12px"><span style="display:inline-block;width:10px;height:10px;background:var(--green);border-radius:2px"></span> reply
         <span style="display:inline-block;width:10px;height:10px;background:var(--amber);border-radius:2px;margin-left:8px"></span> slow (≥ ${PG_SLOW} ms)
         <span style="display:inline-block;width:10px;height:10px;background:var(--red);border-radius:2px;margin-left:8px"></span> no reply</span>
-        ${list.length > 30 ? `<button class="btn sm ghost" id="pgAll">${ui.pgAll ? 'Only devices with problems' : 'Show all devices'}</button>` : ''}</div>
+        ${list.length > 30 && act.length ? `<button class="btn sm ghost" id="pgAll">${ui.pgAll ? 'Only devices with problems' : 'Show all devices'}</button>` : ''}</div>
       <div style="max-height:52vh;overflow:auto;margin-top:8px"><canvas id="pgCanvas" style="display:block;width:100%"></canvas></div>
       <div class="muted" style="font-size:11.5px;display:flex;justify-content:space-between;margin-left:170px"><span id="pgAxL"></span><span>now</span></div></div>`;
     const b = $('#pgAll', box); if (b) b.onclick = () => { ui.pgAll = !ui.pgAll; paintPingGraph(PINGRUN.st); };
     const cv = $('#pgCanvas', box);
     cv.onmousemove = e => { const h = cv._hit; if (!h) return; const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
       const row = h.rows[Math.floor((y - h.top) / h.rh)]; if (!row || y < h.top) { cv.title = ''; return; }
-      if (x < h.lw) { cv.title = `${row.name} (${row.r.ip}) – click to open`; cv.style.cursor = devByIp(row.r.ip) ? 'pointer' : ''; return; }
+      if (x < h.lw) { cv.title = `${row.name} (${row.r.ip}) – click to ping only this device`; cv.style.cursor = 'pointer'; return; }
       cv.style.cursor = ''; const hist = row.r.hist || [], c = Math.floor((x - h.lw) / h.cw), i = hist.length - (h.n - c);
       if (i < 0 || i >= hist.length) { cv.title = `${row.name}: no result yet`; return; }
       const ago = Math.round((hist.length - 1 - i) * h.iv), v = hist[i];
       cv.title = `${row.name} (${row.r.ip}) · ${ago ? ago + ' s ago' : 'now'}: ${v < 0 ? 'no reply' : v + ' ms'}`; };
     cv.onclick = e => { const h = cv._hit; if (!h) return; const r = cv.getBoundingClientRect(); if (e.clientX - r.left >= h.lw) return;
-      const row = h.rows[Math.floor((e.clientY - r.top - h.top) / h.rh)], d = row && devByIp(row.r.ip); if (d && !PINGWIN) go('switches', d.id); };
+      const row = h.rows[Math.floor((e.clientY - r.top - h.top) / h.rh)]; if (row && e.clientY - r.top >= h.top) pingOne(row.r.ip); };
   }
   $('#pgHead', box).innerHTML = head + sub;
   $('#pgAxL', box).textContent = `−${spanTxt}`;
-  const show = list.length > 30 && !ui.pgAll ? list.filter(x => x.k < 2) : list;
+  const show = list.length > 30 && !ui.pgAll && act.length ? list.filter(x => x.k < 2) : list;
   const cv = $('#pgCanvas', box), css = getComputedStyle(document.body), col = v => css.getPropertyValue(v).trim();
   const C = { ok: col('--green') || '#3fb950', slow: col('--amber') || '#d29922', bad: col('--red') || '#f85149', none: col('--panel3') || '#2a2f37', txt: col('--text') || '#ddd', mut: col('--muted') || '#888', sum: col('--panel2') || '#1b1f24' };
   const W = Math.max(400, cv.parentElement.clientWidth - 2), lw = 170, rh = 16, top = 34, n2 = n;
@@ -704,7 +830,7 @@ function paintPingGraph(st) {
   // one strip per device
   show.forEach((x, j) => {
     const y = top + j * rh, h = x.r.hist || [];
-    g.fillStyle = x.k === 0 ? C.bad : x.k === 1 ? C.slow : C.txt;
+    g.fillStyle = x.k === 0 ? C.bad : x.k === 1 ? C.slow : x.k === 3 ? C.mut : C.txt;
     g.fillText((x.k === 0 ? '● ' : '') + (x.name.length > 22 ? x.name.slice(0, 21) + '…' : x.name), 4, y + rh / 2);
     g.fillStyle = C.none; g.fillRect(lw, y + 2, W - lw, rh - 4);
     for (let i = 0; i < h.length; i++) {
