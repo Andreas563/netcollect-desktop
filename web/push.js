@@ -4,17 +4,19 @@
    Commands are limited to: create VLAN, name it, add it to ports that already are trunks (never replace a list,
    never turn an access port into a trunk). Port-channels / LAGs are changed on the channel, never on a member. */
 
-const PUSH_VENDORS = ['cisco', 'arubacx', 'aruba', 'fortinet'];
+const PUSH_VENDORS = ['cisco', 'arubacx', 'aruba', 'fortinet', 'comware'];
 const PUSH_PRE = {
   cisco: ['show running-config', 'show startup-config', 'show vlan brief', 'show vtp status', 'show lldp neighbors detail', 'show cdp neighbors detail', 'show spanning-tree'],
   arubacx: ['show running-config', 'show startup-config', 'show vlan', 'show lldp neighbor-info', 'show spanning-tree'],
   aruba: ['show running-config', 'show config', 'show vlans', 'show lldp info remote-device', 'show spanning-tree'],
   fortinet: ['get system status', 'get system global', 'show', 'get switch interface', 'get switch vlan', 'get switch lldp neighbors-detail', 'diagnose stp instance list'],
+  comware: ['display current-configuration', 'display saved-configuration', 'display vlan brief', 'display lldp neighbor-information verbose', 'display lldp neighbor-information', 'display stp brief'],
 };
 const PUSH_STEPS = {   // what the program sends besides the approved commands (shown in the review and under "Commands")
   ios: { save: 'write memory', arm: m => [`reload in ${m}`, "!   (answers [confirm]; checked with 'show reload')"], ok: ['reload cancel', "!   (checked with 'show reload' – the reload must be gone)"], revert: m => `the reload is NOT cancelled – the switch reloads after ${m} min with the config saved before the change` },
   nxos: { save: 'copy running-config startup-config', arm: () => ['checkpoint netcollect-<id>', '!   (NX-OS has no timed rollback)'], ok: ['!   (nothing to cancel on NX-OS)'], revert: () => 'rollback running-config checkpoint netcollect-<id> while still connected; a lost connection needs manual action (console / out-of-band)' },
   arubacx: { save: 'write memory', arm: m => [`checkpoint auto ${m}`], ok: ['checkpoint auto confirm'], revert: m => `the checkpoint is NOT confirmed – the switch restores it after ${m} min` },
+  comware: { save: 'save force', arm: m => [`scheduler reboot delay ${m}`, "!   (answers Y; checked with 'display scheduler reboot')"], ok: ['undo scheduler reboot', "!   (checked with 'display scheduler reboot' – the reboot must be gone)"], revert: m => `the reboot is NOT cancelled – the switch reboots after ${m} min with the config saved before the change` },
   aruba: { save: 'write memory', arm: m => [`reload after ${m}`, '!   (answers y)'], ok: ['no reload'], revert: m => `the reload is NOT cancelled – the switch reloads after ${m} min with the config saved before the change` },
   fortinet: { save: 'execute cfg save', arm: m => ['config system global', `set cfg-revert-timeout ${m * 60}`, 'set cfg-save revert', 'end', "!   (the old cfg-save mode is read first with 'get system global' and put back afterwards)"], ok: ['execute cfg save', 'config system global', 'set cfg-save <the mode it had before>', 'end', 'execute cfg save'], revert: m => `nothing is saved – with cfg-save revert the switch goes back to the saved configuration after ${m} min (FortiSwitchOS may restart for it)` },
 };
@@ -53,6 +55,7 @@ function pushLag(vendor, os, d, lag) {
   if (vendor === 'fortinet') { const k = Parser.normPort(lag); return { key: k, name: d.ports[k]?.name || String(lag) }; }
   if (vendor === 'aruba') { const k = 'trk' + n; return { key: k, name: d.ports[k]?.name || 'Trk' + n }; }
   if (vendor === 'arubacx') { const k = Parser.normPort('lag ' + n); return { key: k, name: d.ports[k]?.name || 'lag ' + n }; }
+  if (vendor === 'comware') { const k = Parser.normPort('Bridge-Aggregation' + n); return { key: k, name: d.ports[k]?.name || 'Bridge-Aggregation' + n }; }
   const k = Parser.normPort('Port-channel' + n); return { key: k, name: d.ports[k]?.name || (os === 'nxos' ? 'port-channel' + n : 'Port-channel' + n) };
 }
 
@@ -160,6 +163,7 @@ function pushPlanFor(S, d, vlans, opts) {
     }
     if (!item.vlans.length) { r.skipped.push({ ...item, reason: 'already carries the VLAN(s)' }); continue; }
     item.after = pushRanges([...pushCarriedTagged(vendor, c), ...item.vlans]);
+    item.mode = c.mode || '';
     r.ports.push(item);
   }
   if (!create.length && !r.ports.length && !r.block.length) r.block.push('nothing to do');
@@ -179,6 +183,12 @@ function pushPlanFor(S, d, vlans, opts) {
       r.cmds.push(`vlan ${v.id}`); if (cr?.name) r.cmds.push(`name ${cr.name}`); if (tag.length) r.cmds.push(`tagged ${tag.join(',')}`); r.cmds.push('exit');
     }
     r.cmds.push('end');
+  } else if (vendor === 'comware') {
+    // Comware: "port trunk permit vlan" ADDS to the permitted VLANs; a hybrid port gets the VLAN tagged
+    r.cmds.push('system-view');
+    for (const cr of create) { r.cmds.push(`vlan ${cr.id}`); if (cr.name) r.cmds.push(`name ${cr.name}`); r.cmds.push('quit'); }
+    for (const p of r.ports) r.cmds.push(`interface ${p.ifName}`, p.mode === 'hybrid' ? `port hybrid vlan ${p.vlans.join(' ')} tagged` : `port trunk permit vlan ${p.vlans.join(' ')}`, 'quit');
+    r.cmds.push('return');
   } else {
     r.cmds.push('configure terminal');
     for (const cr of create) { r.cmds.push(`vlan ${cr.id}`); if (cr.name) r.cmds.push(`name ${cr.name}`); r.cmds.push('exit'); }

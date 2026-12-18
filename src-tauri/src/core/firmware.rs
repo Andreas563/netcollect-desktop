@@ -1,4 +1,5 @@
-//! Switch firmware updates ("Update switch" on the Devices page) - ArubaOS-Switch, AOS-CX and Cisco IOS / IOS-XE.
+//! Switch firmware updates ("Update switch" on the Devices page) - ArubaOS-Switch, AOS-CX, Cisco IOS / IOS-XE and
+//! H3C / HPE Comware 5 / 7 (.bin / .ipe, set as main startup image on every IRF member).
 //! FortiSwitch, NX-OS and anything else are refused.
 //!
 //! Safety model - the same idea as the VLAN / config push (change.rs), plus checks that only firmware needs:
@@ -53,7 +54,8 @@ pub struct Image {
     pub size: u64,
     pub md5: String,
     pub sha256: String,
-    /// "aruba" (ArubaOS-Switch / ProVision), "arubacx", "ios" (Cisco IOS bundle .bin), "iosxe" (Cisco IOS-XE .SPA.bin)
+    /// "aruba" (ArubaOS-Switch / ProVision), "arubacx", "ios" (Cisco IOS bundle .bin), "iosxe" (Cisco IOS-XE .SPA.bin),
+    /// "comware" (H3C / HPE Comware .ipe / .bin: platform = file name prefix, models = [Comware generation "5" / "7"])
     pub kind: String,
     /// ArubaOS-Switch platform code (WC, KB, ...); AOS-CX: platform code found inside the image (FL, ...) or ""; Cisco: image family
     pub platform: String,
@@ -77,6 +79,7 @@ impl Image {
             "arubacx" => format!("AOS-CX {} for {}", self.version, self.models.join(" / ")),
             "ios" => format!("Cisco IOS {} ({})", self.version, self.platform),
             "iosxe" => format!("Cisco IOS-XE {} ({})", self.version, self.platform),
+            "comware" => format!("Comware {} release {} for {}", self.models.first().map(String::as_str).unwrap_or("?"), self.version, self.platform),
             _ => "unknown".into(),
         }
     }
@@ -101,6 +104,16 @@ pub fn classify(name: &str) -> Result<Image, String> {
         if im.models.is_empty() { return Err(format!("'{name}': the AOS-CX model series is not in the file name - use the original file name from HPE (e.g. ArubaOS-CX_6300_6400_10_13_1000.swi)")); }
         return Ok(im);
     }
+    // H3C / HPE Comware: <platform>-CMW<gen><rel>-<R|F|E><release>.ipe|.bin, e.g. 5940-CMW710-R2612P07.ipe,
+    // S5560X_EI-CMW710-R3208P05.ipe, A5800-CMW520-R1810P16.bin (the BOOT / SYSTEM parts of an .ipe are not installed on their own)
+    if let Some(m) = re!(r"(?i)^([A-Za-z0-9_]+)-CMW(\d)(\d{2})-([RFE])(\d{3,4}[A-Za-z0-9]*)\.(ipe|bin)$").captures(name) {
+        im.kind = "comware".into();
+        im.platform = comware_platform(&m[1]);
+        im.models = vec![m[2].to_string()];
+        im.version = m[5].to_uppercase();
+        return Ok(im);
+    }
+    if re!(r"(?i)-CMW\d{3}-(BOOT|SYSTEM|FEATURE)-").is_match(name) { return Err(format!("'{name}': this is one part of a Comware release - use the complete .ipe file (e.g. 5940-CMW710-R2612P07.ipe)")); }
     let lower = name.to_lowercase();
     if lower.ends_with(".tar") { return Err(format!("'{name}': .tar images (archive download-sw) are not supported - use the .bin image")); }
     if let Some(m) = re!(r"^([a-z0-9_]+(?:-[a-z0-9]+)*)\.(\d{2}\.\d{2}\.\d{2}[a-z]?)\.SPA\.bin$").captures(name) {
@@ -163,6 +176,12 @@ pub fn inspect(path: &Path) -> Result<Image, String> {
 }
 
 fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
+
+/// Comware platform from a file name prefix: "A5800" and "5800" are the same switch family (HP renamed the A-series)
+fn comware_platform(p: &str) -> String {
+    let u = p.to_uppercase();
+    if u.len() > 1 && u.starts_with('A') && u.as_bytes()[1].is_ascii_digit() { u[1..].to_string() } else { u }
+}
 
 // ================================================================== versions
 
@@ -240,6 +259,55 @@ pub fn os_of(vendor: &str, ver: &str) -> String {
         "cisco" => "ios".into(),
         x => x.into(),
     }
+}
+
+/// H3C / HPE Comware: "display version", "display boot-loader", "dir", "display irf"
+pub fn parse_comware(f: &mut Facts, out: &HashMap<String, String>) {
+    f.os = "comware".into();
+    let ver = out.get("display version").map(String::as_str).unwrap_or("");
+    if let Some(m) = re!(r"(?i)Comware Software,?\s+Version\s+(\d)[\d.]*,\s*(?:ESS|Feature|Release)\s+(\d{3,4}[A-Za-z0-9]*)").captures(ver) {
+        f.series = m[1].to_string();
+        f.version = m[2].to_uppercase();
+    }
+    f.model = re!(r"(?im)^\s*(?:H3C|HPE?|HP)\s+(.+?)\s+uptime is").captures(ver).map(|m| m[1].trim().to_string()).unwrap_or_default();
+    let bl = out.get("display boot-loader").map(String::as_str).unwrap_or("").to_string();
+    // the running image: Comware 7 "Current software images:" + file lines, Comware 5 "The current boot app is: flash:/x.bin"
+    let mut section = String::new();
+    let (mut cur, mut main): (Vec<String>, Vec<String>) = (vec![], vec![]);
+    for line in bl.lines() {
+        let t = line.trim();
+        if let Some(m) = re!(r"(?i)^The (current|main|backup) boot app is\s*:\s*(\S*)").captures(t) {
+            let v = m[2].to_string();
+            if !v.is_empty() && !v.ends_with('/') && !v.ends_with(':') { if &m[1].to_lowercase() == "current" { cur.push(v) } else if &m[1].to_lowercase() == "main" { main.push(v) } }
+            continue;
+        }
+        if re!(r"(?i)^Current software images").is_match(t) { section = "cur".into(); continue; }
+        if re!(r"(?i)^Main startup software images").is_match(t) { section = "main".into(); continue; }
+        if re!(r"(?i)^(Backup startup software images|Software images on)").is_match(t) { section.clear(); continue; }
+        if re!(r"(?i)^[a-z0-9]+:/\S+$").is_match(t) { if section == "cur" { cur.push(t.to_string()) } else if section == "main" { main.push(t.to_string()) } }
+    }
+    let file_of = |p: &str| p.rsplit(['/', ':']).next().unwrap_or("").to_string();
+    f.running_image = cur.first().cloned().or_else(|| re!(r"(?i)Boot image:\s*(\S+)").captures(ver).map(|m| m[1].to_string())).unwrap_or_default();
+    f.platform = re!(r"(?i)^([A-Za-z0-9_]+)-CMW\d{3}").captures(&file_of(&f.running_image)).map(|m| comware_platform(&m[1])).unwrap_or_default();
+    // the images the switch boots next: the same as the running ones, or something is staged already
+    let lc = |v: &Vec<String>| { let mut x: Vec<String> = v.iter().map(|p| file_of(p).to_lowercase()).collect(); x.sort(); x.dedup(); x };
+    f.booted_bank = lc(&cur).join(" ");
+    f.default_bank = lc(&main).join(" ");
+    f.boot = bl;
+    let dir = out.get("dir").cloned().unwrap_or_default();
+    if let Some(m) = re!(r"(?i)\((\d+) KB free").captures(&dir) { f.free.insert("flash:".into(), m[1].parse::<u64>().unwrap_or(0) * 1024); }
+    f.listing.insert("flash:".into(), dir);
+    let irf = out.get("display irf").map(String::as_str).unwrap_or("");
+    for m in re!(r"(?im)^\s*(\*?)\+?\s*(\d{1,2})\s+(?:\d{1,2}\s+)?(Master|Standby|Slave|Loading)\b").captures_iter(irf) {
+        let n: u32 = m[2].parse().unwrap_or(0);
+        if n == 0 || f.members.contains(&n) { continue; }
+        f.members.push(n);
+        if &m[1] == "*" || m[3].eq_ignore_ascii_case("master") { if f.active_member == 0 { f.active_member = n; } }
+        if m[3].eq_ignore_ascii_case("loading") { f.members_not_ready.push(n); }
+    }
+    if f.members.is_empty() { f.members.push(1); }
+    if f.active_member == 0 { f.active_member = f.members[0]; }
+    f.stacked = f.members.len() > 1;
 }
 
 /// Cisco: the read-only commands and what they say. `out` = command -> output.
@@ -336,9 +404,10 @@ pub fn fact_cmds(vendor: &str, push: bool) -> Vec<&'static str> {
         "cisco" => vec!["show version", "show switch", "show flash:", "show boot"],
         "aruba" => vec!["show version", "show flash", "show system"],
         "arubacx" => vec!["show version", "show images", "show system", "show interface mgmt", "show vsx status", "show vsf"],
+        "comware" => vec!["display version", "display boot-loader", "dir", "display irf"],
         _ => vec![],
     };
-    if push && vendor != "arubacx" { v.push("show running-config"); }
+    if push && vendor != "arubacx" && vendor != "comware" { v.push("show running-config"); }
     v
 }
 
@@ -392,9 +461,9 @@ pub fn plan(im: &Image, f: &Facts, vendor: &str, src: &Source, server_ip: &str, 
     let mut p = SwPlan { server_ip: server_ip.to_string(), ..Default::default() };
     let b = &mut p.blockers;
     let w = &mut p.warnings;
-    if !["cisco", "aruba", "arubacx"].contains(&vendor) { b.push(format!("firmware updates are only done for Cisco, ArubaOS-Switch and AOS-CX - not '{vendor}'")); return p; }
+    if !["cisco", "aruba", "arubacx", "comware"].contains(&vendor) { b.push(format!("firmware updates are only done for Cisco, ArubaOS-Switch, AOS-CX and Comware - not '{vendor}'")); return p; }
     if f.os == "nxos" { b.push("NX-OS (Nexus) is not updated from NETCOLLECT".into()); return p; }
-    let os_ok = match im.kind.as_str() { "aruba" => f.os == "aruba", "arubacx" => f.os == "arubacx", "ios" => f.os == "ios" || f.os == "iosxe", "iosxe" => f.os == "iosxe", _ => false };
+    let os_ok = match im.kind.as_str() { "aruba" => f.os == "aruba", "arubacx" => f.os == "arubacx", "ios" => f.os == "ios" || f.os == "iosxe", "iosxe" => f.os == "iosxe", "comware" => f.os == "comware", _ => false };
     if !os_ok { b.push(format!("this is {} - the switch runs {}", im.label(), os_name(&f.os))); return p; }
     if f.version.is_empty() { b.push("could not read the running version from the switch".into()); return p; }
 
@@ -403,6 +472,12 @@ pub fn plan(im: &Image, f: &Facts, vendor: &str, src: &Source, server_ip: &str, 
         "aruba" => {
             if f.platform.is_empty() { b.push("could not read the platform code (e.g. WC, KB) from 'show version'".into()); }
             else if f.platform != im.platform { b.push(format!("the image is for platform {} - this switch runs {}.{} (platform {}). Pick the {}_xx_xx_xxxx.swi image", im.platform, f.platform, f.version, f.platform, f.platform)); }
+        }
+        "comware" => {
+            let gen = im.models.first().cloned().unwrap_or_default();
+            if !f.series.is_empty() && f.series != gen { b.push(format!("the image is for Comware {gen} - this switch runs Comware {}", f.series)); }
+            if f.platform.is_empty() { b.push(format!("could not tell the platform from the running image '{}' ('display boot-loader') - its file name does not have the form <platform>-CMWxxx-...", f.running_image)); }
+            else if f.platform != im.platform { b.push(format!("the image is for {} - this switch runs {} images ({}). Pick the {}-CMW...ipe / .bin release", im.platform, f.platform, f.running_image, f.platform)); }
         }
         "arubacx" => {
             if f.series.is_empty() { b.push(format!("could not read the model series from 'show system' ('{}')", f.model)); }
@@ -427,6 +502,7 @@ pub fn plan(im: &Image, f: &Facts, vendor: &str, src: &Source, server_ip: &str, 
         std::cmp::Ordering::Equal => b.push(format!("the switch already runs {run_v}")),
         std::cmp::Ordering::Less if !o.allow_downgrade => b.push(format!("{} is older than the running {run_v} - tick 'Allow downgrade' if you really want that", im.version)),
         std::cmp::Ordering::Less => w.push(format!("DOWNGRADE from {run_v} to {}: check the release notes - a downgrade may drop configuration the old release does not know", im.version)),
+        std::cmp::Ordering::Greater if im.kind == "comware" => w.push(format!("release {run_v} -> {}: check the release notes for the upgrade path and whether the Boot ROM is updated on the first boot (do not power off)", im.version)),
         std::cmp::Ordering::Greater => {
             let (a, n) = (nums(&run_v), nums(&im.version));
             if a.first() != n.first() { w.push(format!("major version change {run_v} -> {}: read the release notes for the upgrade path; the boot ROM / ROMMON may be updated on the first boot (do not power off, it can take 10+ minutes)", im.version)); }
@@ -438,6 +514,12 @@ pub fn plan(im: &Image, f: &Facts, vendor: &str, src: &Source, server_ip: &str, 
     let (method, proto) = (src.method.as_str(), src.proto.as_str());
     match (method, vendor) {
         ("push", "arubacx") => b.push("uploading from this PC (SCP) is not offered for AOS-CX - use the NETCOLLECT TFTP server or your own SFTP / TFTP server".into()),
+        ("push", "comware") => b.push("uploading from this PC (SCP) is not offered for Comware - use the NETCOLLECT TFTP server or your own TFTP server".into()),
+        ("ext", "comware") => {
+            if proto != "tftp" { b.push(format!("Comware downloads with TFTP here, not {} - use your TFTP server or NETCOLLECT's", proto.to_uppercase())); }
+            if !util::is_ipv4(&src.host) { b.push("enter the IP address of your server".into()); }
+            if src.path.is_empty() || !re!(r"^[A-Za-z0-9._\-/]{1,200}$").is_match(&src.path) || src.path.contains("..") { b.push("enter the path of the file on your server (letters, digits, . _ - /)".into()); }
+        }
         ("push", _) => match f.scp_server {
             Some(false) if vendor == "cisco" => b.push("SCP upload needs 'ip scp server enable' on the switch (and 'aaa authorization exec' for the user) - enable it, or use the TFTP server".into()),
             Some(false) => b.push("SCP upload needs 'ip ssh filetransfer' on the switch - enable it, or use the TFTP server".into()),
@@ -458,6 +540,35 @@ pub fn plan(im: &Image, f: &Facts, vendor: &str, src: &Source, server_ip: &str, 
     let name = &im.name;
     let rpath = if method == "ext" { src.path.trim_start_matches('/').to_string() } else { name.clone() };
     match vendor {
+        "comware" => {
+            if !f.members_not_ready.is_empty() { b.push(format!("IRF member(s) {:?} are still loading", f.members_not_ready)); return p; }
+            if f.booted_bank.is_empty() { b.push("could not read the running images from 'display boot-loader'".into()); return p; }
+            if !f.default_bank.is_empty() && f.default_bank != f.booted_bank { b.push(format!("the main startup images ({}) are not the running ones ({}) - an update is staged already; sort that out first", f.default_bank, f.booted_bank)); return p; }
+            let lname = name.to_lowercase();
+            if f.running_image.to_lowercase().ends_with(&lname) { b.push(format!("{name} is the image the switch runs now")); return p; }
+            if f.listing.get("flash:").map(|l| l.to_lowercase().lines().any(|x| x.trim_end().ends_with(&format!(" {lname}")))).unwrap_or(false) {
+                b.push(format!("flash: already has a file named {name} - delete it on the switch first ('delete /unreserved flash:/{name}')")); return p;
+            }
+            // an .ipe is unpacked into its .bin files next to it
+            let ipe = lname.ends_with(".ipe");
+            let need = if ipe { im.size * 2 + im.size / 10 } else { im.size + im.size / 20 };
+            match f.free.get("flash:").copied() {
+                None => b.push("could not read the free space of flash: ('dir')".into()),
+                Some(fr) if fr < need => b.push(format!("not enough room in flash: {} MB free, {} MB needed{} - delete an old release on the switch first", fr >> 20, need >> 20, if ipe { " (the .ipe and the files unpacked from it)" } else { "" })),
+                _ => {}
+            }
+            if f.stacked { w.push(format!("IRF ({} members): 'boot-loader ... slot all' copies the release to every member, and all members reboot together - each member needs the same free flash", f.members.len())); }
+            if !b.is_empty() { return p; }
+            match method {
+                "tftp" => p.cmds.push(c("transfer", format!("tftp {server_ip} get {name} flash:/{name}"), "the switch downloads the image from NETCOLLECT's TFTP server")),
+                _ => p.cmds.push(c("transfer", format!("tftp {} get {rpath} flash:/{name}", src.host), "the switch downloads the image from your TFTP server")),
+            }
+            p.cmds.push(c("verify", format!("dir flash:/{name}"), &format!("the file must have {} bytes", im.size)));
+            if f.series == "7" { p.cmds.push(c("verify", format!("md5sum flash:/{name}"), &format!("the MD5 must be {}", im.md5))); }
+            p.cmds.push(c("boot", format!("boot-loader file flash:/{name} slot all main"), if ipe { "unpacks the release and sets it as main startup image on every member (asks [Y/N] - answered Y; no reboot)" } else { "sets the image as main startup image on every member (asks [Y/N] - answered Y; no reboot)" }));
+            p.cmds.push(c("verify", "display boot-loader".into(), &format!("the main startup images must be release {}", im.version)));
+            if o.reboot { p.cmds.push(c("reload", "reboot".into(), "reboot into the new release (asks [Y/N] - answered Y; a 'save current configuration' question stops NETCOLLECT instead)")); }
+        }
         "aruba" | "arubacx" => {
             if f.booted_bank.is_empty() { b.push("could not read which flash bank the switch booted from".into()); return p; }
             if !f.default_bank.is_empty() && f.default_bank != f.booted_bank { b.push(format!("the switch runs from {} but its default boot image is {} - sort that out first (NETCOLLECT always writes the bank the switch is not running from)", f.booted_bank, f.default_bank)); return p; }
@@ -547,9 +658,9 @@ pub fn plan(im: &Image, f: &Facts, vendor: &str, src: &Source, server_ip: &str, 
 }
 
 pub fn os_name(os: &str) -> &'static str {
-    match os { "ios" => "Cisco IOS", "iosxe" => "Cisco IOS-XE", "nxos" => "Cisco NX-OS", "aruba" => "ArubaOS-Switch", "arubacx" => "AOS-CX", "fortinet" => "FortiSwitchOS", _ => "an unknown OS" }
+    match os { "ios" => "Cisco IOS", "iosxe" => "Cisco IOS-XE", "nxos" => "Cisco NX-OS", "aruba" => "ArubaOS-Switch", "arubacx" => "AOS-CX", "fortinet" => "FortiSwitchOS", "comware" => "Comware", _ => "an unknown OS" }
 }
-fn vendor_name(v: &str) -> &'static str { match v { "cisco" => "Cisco", "aruba" => "ArubaOS-Switch", "arubacx" => "AOS-CX", _ => "this switch" } }
+fn vendor_name(v: &str) -> &'static str { match v { "cisco" => "Cisco", "aruba" => "ArubaOS-Switch", "arubacx" => "AOS-CX", "comware" => "Comware", _ => "this switch" } }
 
 // ================================================================== check (read-only) and run
 
@@ -651,13 +762,13 @@ fn tftp_ip(src: &Source, switch_ip: &str) -> String {
 
 /// log in (ssh) and read the facts with read-only commands. `expect_host`: the hostname the prompt must show.
 fn read_switch(job: &Arc<jobs::Job>, item: &Arc<Mutex<Obj>>, s: &Sw, login: &Login, push: bool, run_dir: Option<&Path>) -> Result<(Facts, Collector), String> {
-    if !["cisco", "aruba", "arubacx"].contains(&s.vendor.as_str()) { return Err(format!("firmware updates are not done for '{}' switches", if s.vendor.is_empty() { "unknown" } else { &s.vendor })); }
+    if !["cisco", "aruba", "arubacx", "comware"].contains(&s.vendor.as_str()) { return Err(format!("firmware updates are not done for '{}' switches", if s.vendor.is_empty() { "unknown" } else { &s.vendor })); }
     let (u, p, e) = collector::resolve_login(&s.ip, login);
     if u.is_empty() || p.is_empty() { return Err("no login for this switch - enter one on the Collect page or set a login for the switch".into()); }
     let mut c = Collector {
         job: job.clone(), item: item.clone(), ip: s.ip.clone(), user: u, pw: p, enable_pw: e, run_dir: run_dir.map(Path::to_path_buf).unwrap_or_else(|| app().data_dir.join("changes")),
         known_hosts: collector::known_hosts_path(), vendor: s.vendor.clone(), prompt: String::new(), legacy: login.legacy, telnet: false,
-        telnet_fallback: false, user_prompts: 0, gated: None, s: None,
+        telnet_fallback: false, user_prompts: 0, gated: None, s: None, host: String::new(),
     };
     c.open_ssh()?;
     let ph = base_host(&c.prompt).to_lowercase();
@@ -687,6 +798,7 @@ fn read_switch(job: &Arc<jobs::Job>, item: &Arc<Mutex<Obj>>, s: &Sw, login: &Log
             }
         }
         "aruba" => parse_aruba(&mut f, &out),
+        "comware" => parse_comware(&mut f, &out),
         _ => parse_arubacx(&mut f, &out, &s.ip),
     }
     Ok((f, c))
@@ -809,7 +921,8 @@ fn run_one(job: &Arc<jobs::Job>, it: &Arc<Mutex<Obj>>, s: &Sw, im: &Image, src: 
     let confirm = rx(r"(?i)\[confirm\]\s*$");
     let dest = rx(r"(?i)destination filename \[[^\]]*\]\?\s*$");
     let pwq = rx(r"(?i)password\s*:\s*$");
-    let save_q = rx(r"(?i)(save|modified).{0,80}(\[(yes/no|y/n)[^\]]*\]|\(y/n\))\??:?\s*$");
+    // (Comware 5: "Current configuration will be lost in next startup if you continue. Continue? [Y/N]")
+    let save_q = rx(r"(?i)(save|modified|configuration (will|may) be lost).{0,80}(\[(yes/no|y/n)[^\]]*\]|\(y/n\))\??:?\s*$");
     let mut i = 0;
     let mut boot_cleared = false;
     let cmds = s.plan.cmds.clone();
@@ -827,7 +940,7 @@ fn run_one(job: &Arc<jobs::Job>, it: &Arc<Mutex<Obj>>, s: &Sw, im: &Image, src: 
             "transfer" | "clean" | "member" | "boot" | "commit" => {
                 guard::check_firmware(&os, &cmd)?;
                 let at = c.prompt.clone();
-                let (status, timeout): (&str, u128) = match x.phase.as_str() { "transfer" => ("transferring", 90 * 60_000), "member" => ("copying to stack member", 30 * 60_000), "clean" => ("cleaning flash", 20 * 60_000), "commit" => ("committing", 10 * 60_000), _ if cmd.starts_with("install add") => ("install add", 45 * 60_000), _ => ("setting boot", 3 * 60_000) };
+                let (status, timeout): (&str, u128) = match x.phase.as_str() { "transfer" => ("transferring", 90 * 60_000), "member" => ("copying to stack member", 30 * 60_000), "clean" => ("cleaning flash", 20 * 60_000), "commit" => ("committing", 10 * 60_000), _ if cmd.starts_with("install add") => ("install add", 45 * 60_000), _ if cmd.starts_with("boot-loader file") => ("setting boot (unpacking, copying to members)", 45 * 60_000), _ => ("setting boot", 3 * 60_000) };
                 job.set(it, status, "");
                 let started = Instant::now();
                 let tick = |_c: &Collector| {
@@ -873,7 +986,7 @@ fn run_one(job: &Arc<jobs::Job>, it: &Arc<Mutex<Obj>>, s: &Sw, im: &Image, src: 
             }
             "verify" => {
                 job.set(it, "verifying", "");
-                let o = if cmd.starts_with("verify ") {
+                let o = if cmd.starts_with("verify ") || cmd.starts_with("md5sum ") {
                     guard::check_firmware(&os, &cmd)?;
                     let started = Instant::now();
                     run_fw(&mut c, &cmd, &[], 30 * 60_000, password, &|_: &Collector| job.set(it, "verifying", &format!("MD5 {} s", started.elapsed().as_secs())))?
@@ -927,7 +1040,7 @@ fn restore_boot(c: &mut Collector, f: &Facts, cleared: bool, password: &str, aud
         let in_root = re!(r"^flash:/?[A-Za-z0-9._\-]+$").is_match(&f.running_image);
         let line = if f.stacked { format!("boot system switch all flash:{base}") } else { format!("boot system flash:{base}") };
         if in_root && guard::check_firmware(&f.os, &line).is_ok() {
-            if !c.prompt.contains('(') { let _ = run_fw(c, "configure terminal", &[], 20000, password, &none); }
+            if !collector::in_config(&c.prompt) { let _ = run_fw(c, "configure terminal", &[], 20000, password, &none); }
             match run_fw(c, &line, &[], 30000, password, &none) {
                 Ok(o) if fw_error(&o).is_none() => { aud(&format!("{line}   (restored the boot image after the error)")); note = format!(" - the boot setting was put back to {base}"); }
                 _ => { note = format!(" - WARNING: the boot variable is empty now; set it on the switch with '{line}' and 'write memory' before any reboot"); }
@@ -936,7 +1049,7 @@ fn restore_boot(c: &mut Collector, f: &Facts, cleared: bool, password: &str, aud
             note = format!(" - WARNING: the boot variable is empty now; set it back to {} on the switch before any reboot", f.running_image);
         }
     }
-    if c.prompt.contains('(') { let _ = run_fw(c, "end", &[], 20000, password, &none); }
+    if collector::in_config(&c.prompt) { let _ = run_fw(c, collector::end_cmd(&f.os), &[], 20000, password, &none); }
     if cleared && note.contains("put back") { let _ = run_fw(c, "write memory", &[], 120000, password, &none); }
     note
 }
@@ -955,12 +1068,13 @@ static FW_ERR: Lazy<Regex> = Lazy::new(|| rx(r"(?im)^\s*(%\s*\S.*|.*%error.*|.*i
 pub fn fw_error(out: &str) -> Option<String> {
     FW_ERR.find_iter(out).map(|m| m.as_str().trim().to_string())
         // IOS-XE install prints "... FAILED" for real failures; some harmless lines contain words we look for
-        .find(|l| !re!(r"(?i)^%?\s*(warning|info)\b|0 failed|failed: 0|SUCCESS").is_match(l))
+        // (Comware 7's TFTP client prints a curl progress table: "% Total    % Received % Xferd ...")
+        .find(|l| !re!(r"(?i)^%?\s*(warning|info)\b|0 failed|failed: 0|SUCCESS|^%\s*Total\s+%\s*Received").is_match(l))
 }
 
 /// checks the output of a verification command
 pub fn verify(os: &str, cmd: &str, out: &str, im: &Image, bank: &str, after_boot: bool) -> Result<(), String> {
-    if cmd.starts_with("verify /md5") {
+    if cmd.starts_with("verify /md5") || cmd.starts_with("md5sum ") {
         if !out.to_lowercase().contains(&im.md5) { return Err(format!("MD5 check failed on the switch ('{cmd}'): expected {} - stopped before the boot setting", im.md5)); }
         return Ok(());
     }
@@ -989,6 +1103,24 @@ pub fn verify(os: &str, cmd: &str, out: &str, im: &Image, bank: &str, after_boot
             }
             Ok(())
         }
+        "comware" if cmd.starts_with("dir flash:/") => {
+            let lname = im.name.to_lowercase();
+            let size = out.lines().find(|l| l.to_lowercase().trim_end().ends_with(&lname)).and_then(|l| re!(r"(?i)\s-?[r-][w-]\S*\s+(\d+)\s").captures(&format!(" {l}")).and_then(|m| m[1].parse::<u64>().ok()));
+            match size {
+                Some(n) if n == im.size => Ok(()),
+                Some(n) => Err(format!("{} has {n} bytes on the switch, the file {} - the download did not complete; the boot setting was not changed", im.name, im.size)),
+                None => Err(format!("{} is not in flash: after the download - the boot setting was not changed", im.name)),
+            }
+        }
+        "comware" if cmd == "display boot-loader" => {
+            let mut f = Facts::default();
+            parse_comware(&mut f, &HashMap::from([("display boot-loader".to_string(), out.to_string())]));
+            let rel = im.version.to_lowercase();
+            let lname = im.name.to_lowercase();
+            let ok = !f.default_bank.is_empty() && f.default_bank.split(' ').all(|x| x.contains(&rel) || x == lname);
+            if !ok { return Err(format!("the main startup images are '{}', not release {} - the boot setting did not take; check 'display boot-loader' on the switch", f.default_bank, im.version)); }
+            Ok(())
+        }
         "ios" | "iosxe" if cmd == "show boot" => {
             if !out.contains(&im.name) { return Err(format!("'show boot' does not point to {} - the boot setting did not take; check it on the switch", im.name)); }
             Ok(())
@@ -997,14 +1129,14 @@ pub fn verify(os: &str, cmd: &str, out: &str, im: &Image, bank: &str, after_boot
     }
 }
 
-/// the host part of a prompt (without mode and # / >)
-fn base_host(prompt: &str) -> String { re!(r"\s*(\([^)]*\))?\s*[#>]\s*$").replace(prompt.trim(), "").trim().to_string() }
+/// the host part of a prompt (without mode and # / >, or Comware's < > / [ ])
+fn base_host(prompt: &str) -> String { collector::prompt_host(prompt) }
 
 /// Send one generated line and wait for this switch's prompt, answering the questions in `answers`
 /// (an empty answer = the password). `tick` runs about once a second (progress).
 fn run_fw(c: &mut Collector, cmd: &str, answers: &[(&Regex, &str)], timeout_ms: u128, password: &str, tick: &dyn Fn(&Collector)) -> Result<String, String> {
-    let host = base_host(&c.prompt);
-    let prx = rx(&format!(r"(?i)^{}(\([^)]*\))?\s*[#>]$", regex::escape(&host)));
+    let host = c.host_name();
+    let prx = collector::prompt_rx(&regex::escape(&host), true);
     let start = c.s().len();
     let nl = c.s().newline();
     c.s().write_raw(&format!("{cmd}{nl}"))?;
@@ -1257,6 +1389,62 @@ mod tests {
         }
     }
 
+    const CW7_VER: &str = "HPE Comware Software, Version 7.1.070, Release 2612P05\nCopyright (c) 2010-2021 Hewlett Packard Enterprise Development LP\nHPE FF 5940 48XGT 6QSFP+ Switch uptime is 0 weeks, 3 days, 4 hours, 5 minutes\nLast reboot reason : User reboot\n\nBoot image: flash:/5940-cmw710-boot-r2612p05.bin\n";
+    const CW7_BL: &str = "Software images on slot 1:\nCurrent software images:\n  flash:/5940-cmw710-boot-r2612p05.bin\n  flash:/5940-cmw710-system-r2612p05.bin\nMain startup software images:\n  flash:/5940-cmw710-boot-r2612p05.bin\n  flash:/5940-cmw710-system-r2612p05.bin\nBackup startup software images:\n  None\n";
+    const CW7_DIR: &str = "Directory of flash:\n   0 -rw-   20127744 Dec 01 2026 10:00:00   5940-cmw710-boot-r2612p05.bin\n   1 -rw-  110127744 Dec 01 2026 10:00:00   5940-cmw710-system-r2612p05.bin\n   2 -rw-       6013 Dec 18 2026 09:00:00   startup.cfg\n\n1046512 KB total (782340 KB free)\n";
+    const CW7_IRF: &str = "MemberID    Role    Priority  CPU-Mac         Description\n *+1        Master  10        70ba-ef6a-1234  ---\n   2        Standby 1         70ba-ef6a-5678  ---\n--------------------------------------------------\n * indicates the device is the master.\n";
+    fn cw_facts() -> Facts {
+        let mut f = Facts::default();
+        parse_comware(&mut f, &HashMap::from([("display version".to_string(), CW7_VER.to_string()), ("display boot-loader".into(), CW7_BL.into()), ("dir".into(), CW7_DIR.into()), ("display irf".into(), CW7_IRF.into())]));
+        f
+    }
+    #[test]
+    fn comware_plan() {
+        let a = classify("5940-CMW710-R2612P07.ipe").unwrap();
+        assert_eq!((a.kind.as_str(), a.platform.as_str(), a.version.as_str(), a.models.clone()), ("comware", "5940", "2612P07", vec!["7".to_string()]));
+        assert_eq!(classify("A5800-CMW520-R1810P16.bin").unwrap().platform, "5800");
+        assert_eq!(classify("S5560X_EI-CMW710-R3208P05.ipe").unwrap().platform, "S5560X_EI");
+        assert!(classify("5940-CMW710-SYSTEM-R2612P07.bin").is_err());
+        let f = cw_facts();
+        assert_eq!((f.os.as_str(), f.series.as_str(), f.version.as_str(), f.platform.as_str()), ("comware", "7", "2612P05", "5940"));
+        assert_eq!(f.model, "FF 5940 48XGT 6QSFP+ Switch");
+        assert_eq!(f.members, vec![1, 2]);
+        assert!(f.stacked);
+        assert_eq!(f.free["flash:"], 782340 * 1024);
+        assert_eq!(f.booted_bank, f.default_bank);
+        let im = img("5940-CMW710-R2612P07.ipe", 130_000_000);
+        let p = plan(&im, &f, "comware", &tftp_src(), "10.0.0.5", &Opts { reboot: true, ..Default::default() });
+        assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+        let cmds: Vec<&str> = p.cmds.iter().map(|c| c.cmd.as_str()).collect();
+        assert_eq!(cmds, vec!["tftp 10.0.0.5 get 5940-CMW710-R2612P07.ipe flash:/5940-CMW710-R2612P07.ipe", "dir flash:/5940-CMW710-R2612P07.ipe", "md5sum flash:/5940-CMW710-R2612P07.ipe",
+            "boot-loader file flash:/5940-CMW710-R2612P07.ipe slot all main", "display boot-loader", "reboot"]);
+        for c in &p.cmds { if c.phase != "verify" || c.cmd.starts_with("md5sum") { guard::check_firmware("comware", &c.cmd).unwrap(); } else { guard::check(&c.cmd).unwrap(); } }
+        assert!(p.warnings.iter().any(|w| w.contains("IRF")));
+        // wrong platform, Comware 5 image, same release, no room, staged already
+        assert!(!plan(&img("5130EI-CMW710-R3507P02.ipe", 130_000_000), &f, "comware", &tftp_src(), "10.0.0.5", &Opts::default()).blockers.is_empty());
+        assert!(!plan(&img("5940-CMW520-R2612P07.bin", 30_000_000), &f, "comware", &tftp_src(), "10.0.0.5", &Opts::default()).blockers.is_empty());
+        assert!(!plan(&img("5940-CMW710-R2612P05.ipe", 130_000_000), &f, "comware", &tftp_src(), "10.0.0.5", &Opts::default()).blockers.is_empty());
+        assert!(!plan(&img("5940-CMW710-R2612P07.ipe", 500_000_000), &f, "comware", &tftp_src(), "10.0.0.5", &Opts::default()).blockers.is_empty());
+        assert!(!plan(&im, &f, "comware", &Source { method: "push".into(), ..Default::default() }, "", &Opts::default()).blockers.is_empty());
+        let mut g = f.clone(); g.default_bank = "5940-cmw710-boot-r2612p07.bin 5940-cmw710-system-r2612p07.bin".into();
+        assert!(!plan(&im, &g, "comware", &tftp_src(), "10.0.0.5", &Opts::default()).blockers.is_empty());
+        // checks after the download and after boot-loader
+        assert!(verify("comware", "dir flash:/5940-CMW710-R2612P07.ipe", "   3 -rw-  130000000 Dec 18 2026 10:00:00   5940-cmw710-r2612p07.ipe\n", &im, "", false).is_ok());
+        assert!(verify("comware", "dir flash:/5940-CMW710-R2612P07.ipe", "   3 -rw-  129000000 Dec 18 2026 10:00:00   5940-cmw710-r2612p07.ipe\n", &im, "", false).is_err());
+        assert!(verify("comware", "md5sum flash:/5940-CMW710-R2612P07.ipe", "MD5 digest:\n 0123456789abcdef0123456789abcdef\n", &im, "", false).is_ok());
+        assert!(verify("comware", "display boot-loader", &CW7_BL.replace("Main startup software images:\n  flash:/5940-cmw710-boot-r2612p05.bin\n  flash:/5940-cmw710-system-r2612p05.bin", "Main startup software images:\n  flash:/5940-cmw710-boot-r2612p07.bin\n  flash:/5940-cmw710-system-r2612p07.bin"), &im, "", true).is_ok());
+        assert!(verify("comware", "display boot-loader", CW7_BL, &im, "", true).is_err());
+        assert!(fw_error("  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current\n100  124M  100  124M    0     0  3245k      0  0:00:39  0:00:39 --:--:-- 3600k").is_none());
+        // Comware 5 (HP 5800)
+        let mut f5 = Facts::default();
+        parse_comware(&mut f5, &HashMap::from([("display version".to_string(), "HP Comware Platform Software\nComware Software, Version 5.20.99, Release 1810P16\nHP A5800-24G Switch with 1 Interface Slot uptime is 0 week, 1 day, 2 hours, 3 minutes\n".to_string()),
+            ("display boot-loader".into(), " Slot 1\nThe current boot app is:  flash:/A5800-CMW520-R1810P16.bin\nThe main boot app is:     flash:/A5800-CMW520-R1810P16.bin\nThe backup boot app is:   flash:/\n".into()),
+            ("dir".into(), "Directory of flash:/\n   0     -rw-  28451234  Apr 26 2025 12:00:00   a5800-cmw520-r1810p16.bin\n\n126464 KB total (69276 KB free)\n".into())]));
+        assert_eq!((f5.series.as_str(), f5.version.as_str(), f5.platform.as_str(), f5.stacked), ("5", "1810P16", "5800", false));
+        let p5 = plan(&img("5800-CMW520-R1810P18.bin", 28_500_000), &f5, "comware", &tftp_src(), "10.0.0.5", &Opts::default());
+        assert!(p5.blockers.is_empty(), "{:?}", p5.blockers);
+        assert!(!p5.cmds.iter().any(|c| c.cmd.starts_with("md5sum")), "no md5sum on Comware 5");
+    }
     #[test]
     fn versions() {
         use std::cmp::Ordering::*;

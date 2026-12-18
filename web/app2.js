@@ -1158,7 +1158,7 @@ function cfgBadge(sw) {
   return st === 'diff' ? '<span class="badge crit" title="The running-config differs from the startup-config – changes are lost at the next reboot">NOT SAVED</span>'
     : st === 'same' ? '<span class="badge ok" title="running-config = startup-config">saved</span>' : st === 'unknown' ? '<span class="badge" title="The saved configuration could not be compared">not checked</span>' : '';
 }
-const saveCmd = sw => sw.vendor === 'cisco' ? 'copy running-config startup-config' : sw.vendor === 'fortinet' ? '(FortiSwitch saves automatically)' : 'write memory';
+const saveCmd = sw => sw.vendor === 'cisco' ? 'copy running-config startup-config' : sw.vendor === 'fortinet' ? '(FortiSwitch saves automatically)' : sw.vendor === 'comware' ? 'save force' : 'write memory';
 function cfgPanelHtml(sw) {
   const d = sw.data, i = d.cfgInfo || {}, c = d.cfgDiff, st = cfgState(sw);
   const row = (k, v) => v ? `<div>${k}</div><div>${v}</div>` : '';

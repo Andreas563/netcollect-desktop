@@ -10,7 +10,7 @@
 //!   connect -> (page checks the fresh output) precheck-ok -> save -> arm rollback -> apply -> reconnect ->
 //!   (page compares before/after) verified -> confirm (cancel the rollback, save).
 //!   A switch that is not confirmed rolls itself back when the timer runs out (IOS / ProVision reload to the
-//!   startup-config saved before the change, AOS-CX restores its checkpoint).
+//!   startup-config saved before the change, Comware "scheduler reboot delay" likewise, AOS-CX restores its checkpoint).
 //! * The hostname in the CLI prompt must be the one in the plan - an IP that now belongs to another switch is refused.
 //! * Every configuration line and the switch's answer are written to an audit log in <data>/changes/.
 
@@ -125,7 +125,7 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
             continue;
         }
         if kind == "config" {
-            if !["cisco", "arubacx", "aruba", "fortinet"].contains(&vendor.as_str()) { return Err(format!("{hostname}: pushing changes is not supported for '{vendor}'")); }
+            if !["cisco", "arubacx", "aruba", "fortinet", "comware"].contains(&vendor.as_str()) { return Err(format!("{hostname}: pushing changes is not supported for '{vendor}'")); }
             let commands: Vec<String> = s.get("commands").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|y| y.trim().to_string())).filter(|y| !y.is_empty()).collect()).unwrap_or_default();
             if commands.is_empty() && !util::b(s, "setClock") { return Err(format!("{hostname}: no commands")); }
             if commands.len() > 2000 { return Err(format!("{hostname}: too many commands")); }
@@ -138,14 +138,14 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
             if !ip_after.is_empty() && !util::is_ipv4(&ip_after) { return Err(format!("{hostname}: invalid new IP '{ip_after}'")); }
             if !ip_after.is_empty() && vendor == "fortinet" { return Err(format!("{hostname}: changing the management IP of a FortiSwitch is not offered from here")); }
             let set_clock = util::b(s, "setClock");
-            if set_clock && !["cisco", "arubacx"].contains(&vendor.as_str()) { return Err(format!("{hostname}: setting the clock from here is offered for Cisco IOS and AOS-CX")); }
+            if set_clock && !["cisco", "arubacx", "comware"].contains(&vendor.as_str()) { return Err(format!("{hostname}: setting the clock from here is offered for Cisco IOS, AOS-CX and Comware")); }
             let tail = util::i(s, "tail", 0).max(0) as usize;
             if tail > 0 && ip_after.is_empty() { return Err(format!("{hostname}: a final block is only used when the management IP changes")); }
             if tail > 16 || tail > commands.len() { return Err(format!("{hostname}: invalid final block")); }
             sws.insert(id.clone(), Sw { id, ip, hostname, vendor, commands, hostname_after, ip_after, set_clock, allow_access, tail, ..Default::default() });
             continue;
         }
-        if !["cisco", "arubacx", "aruba", "fortinet"].contains(&vendor.as_str()) { return Err(format!("{hostname}: VLAN push is not supported for '{vendor}'")); }
+        if !["cisco", "arubacx", "aruba", "fortinet", "comware"].contains(&vendor.as_str()) { return Err(format!("{hostname}: VLAN push is not supported for '{vendor}'")); }
         let commands: Vec<String> = s.get("commands").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|y| y.trim().to_string())).collect()).unwrap_or_default();
         if commands.is_empty() { return Err(format!("{hostname}: no commands")); }
         if commands.len() > 400 { return Err(format!("{hostname}: too many commands")); }
@@ -169,9 +169,7 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
     Ok(json!({ "id": id, "dir": dir.display().to_string() }))
 }
 
-fn base_host(prompt: &str) -> String {
-    rx(r"\s*(\([^)]*\))?\s*[#>]\s*$").replace(prompt.trim(), "").trim().to_string()
-}
+fn base_host(prompt: &str) -> String { collector::prompt_host(prompt) }
 
 /// Send one configuration line and wait for any prompt of this switch (exec or config mode).
 /// `answers`: questions the switch may ask for this command and what to answer.
@@ -180,9 +178,9 @@ fn run_cfg(c: &mut Collector, cmd: &str, answers: &[(&Regex, &str)], timeout_ms:
 }
 /// as run_cfg, but also accepts the prompt of `alt` (the new hostname, after a "hostname" line)
 fn run_cfg_alt(c: &mut Collector, cmd: &str, answers: &[(&Regex, &str)], timeout_ms: u128, alt: Option<&str>) -> Result<String, String> {
-    let host = base_host(&c.prompt);
+    let host = c.host_name();
     let hosts = match alt { Some(a) if !a.is_empty() => format!("(?:{}|{})", regex::escape(&host), regex::escape(a)), _ => regex::escape(&host) };
-    let prx = rx(&format!(r"(?i)^{hosts}\s*(\([^)]*\))?\s*[#>]$"));
+    let prx = collector::prompt_rx(&hosts, true);
     let start = c.s().len();
     let nl = c.s().newline();
     c.s().write_raw(&format!("{cmd}{nl}"))?;
@@ -216,9 +214,9 @@ fn run_cfg_alt(c: &mut Collector, cmd: &str, answers: &[(&Regex, &str)], timeout
 /// the connection ended (expected when the lines move the management IP / gateway) or the time is up.
 /// Returns the output and whether the session went away.
 fn paste_block(c: &mut Collector, lines: &[String], timeout_ms: u128, alt: Option<&str>) -> Result<(String, bool), String> {
-    let host = base_host(&c.prompt);
+    let host = c.host_name();
     let hosts = match alt { Some(a) if !a.is_empty() => format!("(?:{}|{})", regex::escape(&host), regex::escape(a)), _ => regex::escape(&host) };
-    let prx = rx(&format!(r"(?i)^{hosts}\s*(\([^)]*\))?\s*[#>]"));
+    let prx = collector::prompt_rx(&hosts, false);
     let start = c.s().len();
     let nl = c.s().newline();
     let text: String = lines.iter().map(|l| format!("{l}{nl}")).collect();
@@ -230,7 +228,7 @@ fn paste_block(c: &mut Collector, lines: &[String], timeout_ms: u128, alt: Optio
         let ls: Vec<&str> = all.split('\n').map(str::trim_end).collect();
         let prompts = ls.iter().filter(|l| prx.is_match(l.trim())).count();
         let last = ls.iter().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim()).unwrap_or("");
-        if prompts >= lines.len() && prx.is_match(last) && last.ends_with(['#', '>']) {
+        if prompts >= lines.len() && prx.is_match(last) && last.ends_with(['#', '>', ']']) {
             c.prompt = last.to_string();
             return Ok((all, false));
         }
@@ -252,7 +250,10 @@ fn os_of(vendor: &str, show_version: &str) -> String {
     }
 }
 
-fn save_cmd(os: &str) -> &'static str { match os { "nxos" => "copy running-config startup-config", "fortinet" => "execute cfg save", _ => "write memory" } }
+fn save_cmd(os: &str) -> &'static str { match os { "nxos" => "copy running-config startup-config", "fortinet" => "execute cfg save", "comware" => "save force", _ => "write memory" } }
+
+/// Comware: is a reboot scheduled? ("display scheduler reboot": "System will reboot at 14:30:00 12/18/2026 ...")
+fn comware_reboot_scheduled(out: &str) -> bool { rx(r"(?i)will reboot at|reboot (is )?scheduled|reboot at \d").is_match(out) && !rx(r"(?i)no (reboot|schedul)").is_match(out) }
 
 /// FortiSwitch: "cfg-save" and "cfg-revert-timeout" from "get system global"
 fn forti_cfg_save(global: &str) -> (String, String) {
@@ -271,7 +272,7 @@ fn forti_set_mode(c: &mut Collector, mode: &str, timeout_s: Option<&str>) -> Res
         let o = run_cfg(c, l, &[(&yn, "y\r")], 30000)?;
         out.push_str(&format!("{l}\n{}", if o.trim().is_empty() { String::new() } else { format!("{o}\n") }));
         if let Some(e) = cli_error(&o) {
-            if c.prompt.contains('(') { let _ = run_cfg(c, "end", &[], 20000); }
+            if collector::in_config(&c.prompt) { let _ = run_cfg(c, "end", &[], 20000); }
             return Err(format!("'{l}': {e}"));
         }
     }
@@ -306,7 +307,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
             let mut c = Collector {
                 job: job.clone(), item, ip: target.clone(), user: u, pw: p, enable_pw: e, run_dir: plan.lock().unwrap().dir.clone(),
                 known_hosts: collector::known_hosts_path(), vendor: sw.vendor.clone(), prompt: String::new(), legacy: login.legacy, telnet: false,
-                telnet_fallback: false, user_prompts: 0, gated: None, s: None,
+                telnet_fallback: false, user_prompts: 0, gated: None, s: None, host: String::new(),
             };
             let t = Instant::now();
             c.open_ssh()?;
@@ -322,7 +323,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
             if sw.vendor == "fortinet" {
                 if let Err(e) = collector::forti_change_allowed(&mut c) { aud(&format!("REFUSED: {e}")); return Err(e); }
             }
-            let ver = c.run_cmd(if sw.vendor == "aruba" { "show system" } else if sw.vendor == "fortinet" { "get system status" } else { "show version" }, 60000).map_err(cerr)?;
+            let ver = c.run_cmd(match sw.vendor.as_str() { "aruba" => "show system", "fortinet" => "get system status", "comware" => "display version", _ => "show version" }, 60000).map_err(cerr)?;
             sw.os = os_of(&sw.vendor, &ver);
             if sw.applied { sw.reconnected = true; }
             sw.connected = true;
@@ -364,6 +365,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
             if sw.os == "ios" && !o.contains("[OK]") { return Err(format!("saving was not confirmed by the switch ([OK] missing): {}", util::trunc(o.trim(), 160))); }
             if sw.os == "nxos" && !o.to_lowercase().contains("copy complete") { return Err(format!("saving was not confirmed by the switch: {}", util::trunc(o.trim(), 160))); }
             if sw.os == "fortinet" && !rx(r"(?i)config saved|no config to be saved").is_match(&o) && !o.trim().is_empty() { return Err(format!("saving was not confirmed by the switch: {}", util::trunc(o.trim(), 160))); }
+            if sw.os == "comware" && !rx(r"(?i)success").is_match(&o) { return Err(format!("saving was not confirmed by the switch ('successfully' missing): {}", util::trunc(o.trim(), 160))); }
             sw.saved = true;
             json!({ "ok": true, "output": o })
         }
@@ -399,6 +401,26 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                         return Err(format!("could not schedule the rollback reload: {e} - stopped before changing anything"));
                     }
                     note = format!("reload scheduled at {until} (back to the saved config unless confirmed)");
+                }
+                "comware" => {
+                    // like IOS "reload in": the switch reboots into the configuration saved just before, unless cancelled
+                    let (save_q, yn) = (rx(r"(?i)save.{0,80}\[y/n\]:?\s*$"), rx(r"(?i)\[y/n\]:?\s*$"));
+                    let cmd = format!("scheduler reboot delay {rollback_min}");
+                    let o = run_cfg(&mut c, &cmd, &[(&save_q, "n\r"), (&yn, "y\r")], 30000)?;
+                    aud(&format!("{cmd}\n{o}"));
+                    if let Some(e) = cli_error(&o) {
+                        let x = run_cfg(&mut c, "undo scheduler reboot", &[], 30000).unwrap_or_else(|e| e);
+                        aud(&format!("undo scheduler reboot\n{x}"));
+                        return Err(format!("could not schedule the rollback reboot: {e} - stopped before changing anything"));
+                    }
+                    let chk = run_cfg(&mut c, "display scheduler reboot", &[], 20000).unwrap_or_else(|e| e);
+                    aud(&format!("display scheduler reboot\n{chk}"));
+                    if !comware_reboot_scheduled(&chk) {
+                        let x = run_cfg(&mut c, "undo scheduler reboot", &[], 30000).unwrap_or_else(|e| e);
+                        aud(&format!("undo scheduler reboot\n{x}"));
+                        return Err(format!("the rollback reboot is not scheduled ('display scheduler reboot': {}) - cancelled it and stopped before changing anything", util::trunc(chk.trim(), 120)));
+                    }
+                    note = format!("reboot scheduled at {until} (back to the saved config unless confirmed)");
                 }
                 "arubacx" => {
                     let o = run_cfg(&mut c, &format!("checkpoint auto {rollback_min}"), &[], 30000)?;
@@ -461,13 +483,17 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                 sw.armed = false;
                 return Ok({ plan.lock().unwrap().sws.insert(sw_id, sw); json!({ "ok": true }) });
             }
-            let cmd = match sw.os.as_str() { "ios" => "reload cancel", "aruba" => "no reload", "arubacx" => "checkpoint auto confirm", _ => return Err("nothing to disarm".into()) };
+            let cmd = match sw.os.as_str() { "ios" => "reload cancel", "aruba" => "no reload", "arubacx" => "checkpoint auto confirm", "comware" => "undo scheduler reboot", _ => return Err("nothing to disarm".into()) };
             let o = run_cfg(&mut c, cmd, &[], 60000)?;
             aud(&format!("{cmd}   (nothing was changed - the rollback is no longer needed)\n{o}"));
             if let Some(e) = cli_error(&o) { return Err(format!("could not cancel the rollback ({e}) - run '{cmd}' on the switch before {}", sw.arm_until)); }
             if sw.os == "ios" {
                 let chk = run_cfg(&mut c, "show reload", &[], 20000)?;
                 if rx(r"(?i)reload scheduled").is_match(&chk) { return Err(format!("the reload is still scheduled - run 'reload cancel' on the switch before {}", sw.arm_until)); }
+            }
+            if sw.os == "comware" {
+                let chk = run_cfg(&mut c, "display scheduler reboot", &[], 20000)?;
+                if comware_reboot_scheduled(&chk) { return Err(format!("the reboot is still scheduled - run 'undo scheduler reboot' on the switch before {}", sw.arm_until)); }
             }
             sw.armed = false;
             json!({ "ok": true })
@@ -487,7 +513,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                 // (FortiSwitchOS has no configuration mode: its lines open "config ..." blocks and close them with "end")
                 let forti = sw.vendor == "fortinet";
                 if !forti {
-                    let enter = if sw.vendor == "aruba" { "configure" } else { "configure terminal" };
+                    let enter = match sw.vendor.as_str() { "aruba" => "configure", "comware" => "system-view", _ => "configure terminal" };
                     match run_cfg(&mut c, enter, &[], 30000) {
                         Ok(o) => { aud(&format!("{} {enter}", exec_prompt.trim_end())); if let Some(e) = cli_error(&o) { failed = Some(format!("'{enter}': {e}")); } }
                         Err(e) => failed = Some(e),
@@ -502,7 +528,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                     if failed.is_some() { break; }
                     guard::check_config(&sw.vendor, cmd, sw.allow_access)?;
                     if i == tail_at && sw.tail > 1 {
-                        if !c.prompt.contains('(') { failed = Some(format!("the switch left configuration mode before '{cmd}' - stopped")); break; }
+                        if !collector::in_config(&c.prompt) { failed = Some(format!("the switch left configuration mode before '{cmd}' - stopped")); break; }
                         let block = &cmds[i..];
                         for l in block { guard::check_config(&sw.vendor, l, sw.allow_access)?; }
                         let at = c.prompt.clone();
@@ -517,7 +543,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                         }
                         break;
                     }
-                    if !forti && !c.prompt.contains('(') { failed = Some(format!("the switch left configuration mode before '{cmd}' - stopped (a line like 'exit' at the top level ends configuration mode)")); break; }
+                    if !forti && !collector::in_config(&c.prompt) { failed = Some(format!("the switch left configuration mode before '{cmd}' - stopped (a line like 'exit' / 'quit' at the top level ends configuration mode)")); break; }
                     let at = c.prompt.clone();
                     let ipline = !sw.ip_after.is_empty() && i + 1 == cmds.len(); // the management-IP line is always the last one
                     let o = match run_cfg_alt(&mut c, cmd, &[], if ipline { 15000 } else { 60000 }, if alt.is_empty() { None } else { Some(alt.as_str()) }) {
@@ -552,11 +578,11 @@ pub fn step(b: &Obj) -> Result<Value, String> {
             if sw.vendor == "fortinet" {
                 // close every "config" block that is still open (after a refused line)
                 for _ in 0..6 { if dropped || !c.prompt.contains('(') { break; } if run_cfg_alt(&mut c, "end", &[], 20000, if sw.hostname_after.is_empty() { None } else { Some(sw.hostname_after.as_str()) }).is_err() { break; } }
-            } else if !dropped && (c.prompt.trim() != exec_prompt.trim() && (kind != "config" || c.prompt.contains('('))) { let _ = run_cfg_alt(&mut c, "end", &[], 20000, if sw.hostname_after.is_empty() { None } else { Some(sw.hostname_after.as_str()) }); }
+            } else if !dropped && (c.prompt.trim() != exec_prompt.trim() && (kind != "config" || collector::in_config(&c.prompt))) { let _ = run_cfg_alt(&mut c, collector::end_cmd(&sw.vendor), &[], 20000, if sw.hostname_after.is_empty() { None } else { Some(sw.hostname_after.as_str()) }); }
             // the clock is not part of the configuration: if it fails, the change itself still counts
             let mut clock_err: Option<String> = None;
             // a one-time clock set (exec mode), built here from this PC's clock at the moment it runs - never text from the page
-            if kind == "config" && sw.set_clock && failed.is_none() && !dropped && !c.prompt.contains('(') {
+            if kind == "config" && sw.set_clock && failed.is_none() && !dropped && !collector::in_config(&c.prompt) {
                 match clock_cmd(&sw.vendor, &sw.os, chrono::Local::now().naive_local()) {
                     None => clock_err = Some(format!("setting the clock is not offered on '{}'", sw.os)),
                     Some(cmd) => {
@@ -606,13 +632,13 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                 if let (Some(cfg), true) = (guard::reset_stats_cfg_mode(&sw.os), cli_error(&o).map(|e| not_here.is_match(&e)).unwrap_or(false)) {
                     let r = run_cfg(&mut c, cfg, &[], 30000).and_then(|x| { aud(&format!("{cfg}   (this release takes the command in configuration mode - nothing is configured){}", if x.trim().is_empty() { String::new() } else { format!("\n{x}") })); run_cfg(&mut c, cmd, &answers, 60000) });
                     match r { Ok(x) => { aud(&format!("{} {cmd}{}", c.prompt.trim_end(), if x.trim().is_empty() { String::new() } else { format!("\n{x}") })); o = x; } Err(e) => { failed = Some(e); } }
-                    if c.prompt.trim() != exec_prompt.trim() { let _ = run_cfg(&mut c, "end", &[], 20000); }
+                    if c.prompt.trim() != exec_prompt.trim() { let _ = run_cfg(&mut c, collector::end_cmd(&sw.vendor), &[], 20000); }
                     if failed.is_some() { break; }
                 }
                 log_out.push(json!({ "cmd": cmd, "out": o }));
                 if let Some(e) = cli_error(&o) { failed = Some(format!("'{cmd}': {e}")); break; }
             }
-            if c.prompt.trim() != exec_prompt.trim() { let _ = run_cfg(&mut c, "end", &[], 20000); }
+            if c.prompt.trim() != exec_prompt.trim() { let _ = run_cfg(&mut c, collector::end_cmd(&sw.vendor), &[], 20000); }
             if let Some(f) = &failed { aud(&format!("STOPPED: {f}")); } else { sw.done = true; aud("DONE (statistics reset)"); }
             json!({ "ok": failed.is_none(), "error": failed, "lines": log_out })
         }
@@ -646,6 +672,14 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                         let o = run_cfg(&mut c, "no reload", &[], 30000)?;
                         aud(&format!("no reload\n{o}"));
                         if let Some(e) = cli_error(&o) { return Err(format!("cancelling the scheduled reload failed ({e}) - cancel it on the switch NOW with 'no reload' (it reloads at {})", sw.arm_until)); }
+                    }
+                    "comware" => {
+                        let o = run_cfg(&mut c, "undo scheduler reboot", &[], 30000)?;
+                        aud(&format!("undo scheduler reboot\n{o}"));
+                        std::thread::sleep(Duration::from_millis(1000));
+                        let chk = run_cfg(&mut c, "display scheduler reboot", &[], 20000)?;
+                        aud(&format!("display scheduler reboot\n{chk}"));
+                        if cli_error(&o).is_some() || comware_reboot_scheduled(&chk) { return Err(format!("the scheduled reboot is still active - cancel it on the switch NOW with 'undo scheduler reboot' (it reboots at {})", sw.arm_until)); }
                     }
                     "fortinet" => {
                         // saving stops the revert; then the old cfg-save mode comes back and is saved too
@@ -728,6 +762,12 @@ mod tests {
         assert!(cli_error("[########################################] 100%\nCopy complete.").is_none());
         assert_eq!(base_host("SW-CORE-1(config-if)#"), "SW-CORE-1");
         assert_eq!(base_host("HP-2930F(vlan-20)# "), "HP-2930F");
+        assert_eq!(base_host("<HPE-5940-1>"), "HPE-5940-1");
+        assert!(cli_error("                ^\n % Unrecognized command found at '^' position.").is_some());
+        assert!(cli_error(" % Wrong parameter found at '^' position.").is_some());
+        assert!(cli_error("Validating file. Please wait...\nSaved the current configuration to mainboard device successfully.").is_none());
+        assert!(comware_reboot_scheduled("System will reboot at 14:30:00 12/18/2026 (in 0 hours and 10 minutes)."));
+        assert!(!comware_reboot_scheduled(""));
     }
 }
 
@@ -736,6 +776,8 @@ pub(crate) fn clock_cmd(vendor: &str, os: &str, t: chrono::NaiveDateTime) -> Opt
     match (vendor, os) {
         ("cisco", "ios") => Some(format!("clock set {}", t.format("%H:%M:%S %-d %b %Y"))),
         ("arubacx", _) => Some(format!("clock datetime {}", t.format("%Y-%m-%d %H:%M:%S"))),
+        // Comware 5 / 7, user view (Comware 7 only takes it with "clock protocol none")
+        ("comware", _) => Some(format!("clock datetime {}", t.format("%H:%M:%S %m/%d/%Y"))),
         _ => None,
     }
 }
@@ -749,5 +791,6 @@ mod clock_tests {
         assert_eq!(super::clock_cmd("arubacx", "arubacx", t).unwrap(), "clock datetime 2026-12-05 17:35:09");
         assert!(super::clock_cmd("cisco", "nxos", t).is_none());
         assert!(super::clock_cmd("aruba", "aruba", t).is_none());
+        assert_eq!(super::clock_cmd("comware", "comware", t).unwrap(), "clock datetime 17:35:09 12/05/2026");
     }
 }

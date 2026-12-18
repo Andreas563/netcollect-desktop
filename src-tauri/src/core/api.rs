@@ -159,7 +159,7 @@ fn route(method: &str, path: &str, q: &HashMap<String, String>, body: &[u8]) -> 
         // firmware updates (Update switch) - see firmware.rs and tftp.rs
         "/api/fw/pick" => {
             let Some(h) = crate::hooks() else { return Err("no window".into()) };
-            match (h.open_dialog)("Choose the firmware image", &["swi", "bin"]) {
+            match (h.open_dialog)("Choose the firmware image", &["swi", "bin", "ipe"]) {
                 None => ok(json!({ "cancelled": true })),
                 Some(p) => ok(json!({ "image": crate::firmware::inspect(&p)?.json() })),
             }

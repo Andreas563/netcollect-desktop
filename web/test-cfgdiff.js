@@ -46,5 +46,10 @@ ok(D.counts(o).add === 1 && Date.now() - t0 < 2000, `60 000-line config diffed i
 // totally different texts stay bounded
 const t1 = Date.now(); o = D.diff(Array.from({ length: 8000 }, (_, i) => 'a' + i).join('\n'), Array.from({ length: 8000 }, (_, i) => 'b' + i).join('\n'));
 ok(D.counts(o).add === 8000 && Date.now() - t1 < 5000, `completely different texts handled in ${Date.now() - t1} ms`);
+// Comware: "#" separators are not changes, and a global line after "#" is not part of the interface above it
+{ const A = '#\n sysname SW1\n#\ninterface GigabitEthernet1/0/1\n port access vlan 10\n#\n ntp-service unicast-server 10.0.0.5\n#\nreturn';
+  const B = '#\n sysname SW1\n#\ninterface GigabitEthernet1/0/1\n port access vlan 10\n#\n ntp-service unicast-server 10.0.0.6\n#\n#\nreturn';
+  const cs = D.summary(D.diff(A, B));
+  ok(cs.length === 1 && !/interface/.test(cs[0].sec), 'Comware global change not filed under the interface: ' + JSON.stringify(cs.map(x => x.sec))); }
 if (fail) { console.error(fail + ' failed'); process.exit(1); }
 console.log('all cfgdiff tests passed');

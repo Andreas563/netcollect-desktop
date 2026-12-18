@@ -109,14 +109,37 @@ pub(crate) struct Collector {
     pub(crate) user_prompts: u32,
     pub(crate) gated: Option<Arc<Gate>>,
     pub(crate) s: Option<Box<dyn CliSession>>,
+    /// the hostname of the logged-in session (from the first prompt). Comware's configuration prompts carry the view
+    /// after the name ("[SW1-vlan10]"), so the name cannot be taken from every prompt again.
+    pub(crate) host: String,
 }
 
 fn trunc(s: &str, n: usize) -> String { util::trunc(s, n) }
 
 pub(crate) fn is_prompt(line: &str) -> bool {
     let l = line.trim();
-    l.chars().count() > 1 && l.chars().count() < 100 && re!(r"^[A-Za-z0-9_.\-()/:@ ]+[#>]$").is_match(l) && !l.starts_with('#')
+    l.chars().count() > 1 && l.chars().count() < 100 && !l.starts_with('#')
+        && (re!(r"^[A-Za-z0-9_.\-()/:@ ]+[#>]$").is_match(l) || is_comware_prompt(l))
 }
+/// H3C / HPE Comware user view: "<SW1>" (system view is "[SW1]", interface view "[SW1-GigabitEthernet1/0/1]")
+pub(crate) fn is_comware_prompt(line: &str) -> bool { re!(r"^<[A-Za-z0-9][A-Za-z0-9_.\-()/:@ ]{0,95}>$").is_match(line.trim()) }
+/// the hostname in a prompt: "SW1(config-if)#" / "SW1#" / "SW1>" / "<SW1>" -> "SW1"; "[SW1]" -> "SW1"
+/// (a Comware view prompt "[SW1-vlan10]" cannot be split safely: use the session's `host`)
+pub(crate) fn prompt_host(prompt: &str) -> String {
+    let p = prompt.trim();
+    if let Some(m) = re!(r"^<([^<>]+)>$").captures(p) { return m[1].trim().to_string(); }
+    if let Some(m) = re!(r"^\[([^\[\]]+)\]$").captures(p) { return m[1].trim().to_string(); }
+    re!(r"\s*(\([^)]*\))?\s*[#>]\s*$").replace(p, "").trim().to_string()
+}
+/// any prompt of `hosts` (an escaped name, or an alternation of escaped names) in exec or configuration mode:
+/// Cisco / Aruba "SW1#", "SW1(config-if)#", "SW1>"; Comware "<SW1>", "[SW1]", "[SW1-GigabitEthernet1/0/1]"
+pub(crate) fn prompt_rx(hosts: &str, to_end: bool) -> Regex {
+    rx(&format!(r"(?i)^(?:{hosts}\s*(\([^)]*\))?\s*[#>]|<{hosts}>|\[\*?{hosts}(?:-[^\]]*)?\]){}", if to_end { "$" } else { "" }))
+}
+/// true in configuration mode: "(config...)" on Cisco / Aruba / FortiSwitch blocks, "[...]" (system view) on Comware
+pub(crate) fn in_config(prompt: &str) -> bool { let p = prompt.trim(); p.contains('(') || p.starts_with('[') }
+/// the line that leaves configuration mode back to exec / user view
+pub(crate) fn end_cmd(vendor: &str) -> &'static str { if vendor == "comware" { "return" } else { "end" } }
 fn first_line(text: &str, pat: &Regex) -> String {
     for l in text.split('\n') {
         if pat.is_match(l) { return trunc(l.trim(), 160); }
@@ -133,6 +156,8 @@ fn ssh_unreachable(m: &str) -> bool {
 
 impl Collector {
     pub(crate) fn s(&mut self) -> &mut Box<dyn CliSession> { self.s.as_mut().expect("session") }
+    /// the hostname of this session (see `host`)
+    pub(crate) fn host_name(&self) -> String { if self.host.is_empty() { prompt_host(&self.prompt) } else { self.host.clone() } }
     fn status(&self, st: &str, msg: &str) { self.job.set(&self.item, st, msg); }
     fn check_cancel(&self) -> R<()> { if self.job.cancelled() { Err(CErr::Cancelled) } else { Ok(()) } }
 
@@ -247,10 +272,13 @@ impl Collector {
         let lw = Instant::now();
         self.login()?;
         let login_ms = lw.elapsed().as_millis();
-        let mut hostname = re!(r"\s*(\([^)]*\))?\s*[#>]\s*$").replace(&self.prompt, "").trim().to_string();
+        let mut hostname = prompt_host(&self.prompt);
         if hostname.is_empty() { hostname = ip.clone(); }
         self.item.lock().unwrap().insert("hostname".into(), json!(hostname));
-        if self.prompt.trim_end().ends_with('>') && self.vendor != "fortinet" { self.enable()?; }
+        // "<name>" is Comware's user view - there is no "enable" (the user role decides what can be read)
+        let comware = is_comware_prompt(&self.prompt);
+        if comware { self.vendor = "comware".into(); }
+        if self.prompt.trim_end().ends_with('>') && !comware && self.vendor != "fortinet" { self.enable()?; }
         if guard::commands(&self.vendor).is_none() {
             self.status("detecting", "show version");
             self.vendor = self.detect()?;
@@ -280,7 +308,7 @@ impl Collector {
                 Ok(o) => {
                     sb.push_str(&format!("{} {c}\n{o}\n", self.prompt.trim_end()));
                     // clock check: remember this PC's time half-way through the command, to compare with the device clock
-                    if c == "show clock" || c == "show time" || c == "get system status" {
+                    if c == "show clock" || c == "show time" || c == "get system status" || c == "display clock" {
                         let mid = sent + chrono::Duration::milliseconds((cw.elapsed().as_millis() / 2) as i64);
                         sb.push_str(&format!("#STPCOLLECT pctime={}\n", mid.format("%Y-%m-%dT%H:%M:%S%:z")));
                     }
@@ -364,8 +392,14 @@ impl Collector {
                 Err(CErr::Cancelled) => { self.s = None; return Err("cancelled".into()); }
             }
         }
-        if self.prompt.trim_end().ends_with('>') { self.enable().map_err(cerr)?; }
-        if !self.prompt.trim_end().ends_with('#') { return Err(format!("not in privileged mode (prompt '{}') - an enable password is needed", self.prompt.trim())); }
+        if is_comware_prompt(&self.prompt) {
+            // Comware: user view "<name>" - what the session may do depends on the user role (network-admin / level-15)
+            if !self.vendor.is_empty() && self.vendor != "comware" { return Err(format!("the switch answers with a Comware prompt ('{}') but is listed as {} - correct the vendor and collect again", self.prompt.trim(), self.vendor)); }
+        } else {
+            if self.vendor == "comware" { return Err(format!("not a Comware prompt ('{}') - is this the right switch?", self.prompt.trim())); }
+            if self.prompt.trim_end().ends_with('>') { self.enable().map_err(cerr)?; }
+            if !self.prompt.trim_end().ends_with('#') { return Err(format!("not in privileged mode (prompt '{}') - an enable password is needed", self.prompt.trim())); }
+        }
         for c in guard::paging(&self.vendor) { self.run_cmd(c, 20000).map_err(cerr)?; }
         Ok(())
     }
@@ -411,7 +445,8 @@ impl Collector {
             }
 
             // FortiOS / FortiSwitchOS forces a new admin password on first login - never answered here
-            if re!(r"(?i)forced to change your password|new password\s*:\s*$").is_match(&fresh) {
+            // (Comware 7 does the same on the first login with a default password)
+            if re!(r"(?i)forced to change your password|need to change your password|new password\s*:\s*$").is_match(&fresh) {
                 return Err(CErr::Failed("the switch asks for a new admin password (first login) - log in once by hand and set it".into()));
             }
             let tail = vt::last_line(&fresh);
@@ -480,6 +515,7 @@ impl Collector {
                     }
                     if !again.is_empty() && is_prompt(&again) {
                         self.prompt = again.clone();
+                        self.host = prompt_host(&again);
                         self.status("logged in", &again);
                         return Ok(());
                     }
@@ -551,7 +587,13 @@ impl Collector {
     }
 
     fn detect(&mut self) -> R<String> {
+        if is_comware_prompt(&self.prompt) { return Ok("comware".into()); }
         let o = self.run_cmd("show version", 40000)?.to_lowercase();
+        // Comware has no "show": "% Unrecognized command found at '^' position."
+        if re!(r"comware|\bh3c\b|unrecognized command found at").is_match(&o) {
+            let d = self.run_cmd("display version", 40000)?.to_lowercase();
+            if d.contains("comware") { return Ok("comware".into()); }
+        }
         if re!(r"arubaos-cx|aos-cx|\b(pl|fl|ll|gl|xl|tl|dl|ml|rl)\.10\.").is_match(&o) { return Ok("arubacx".into()); }
         if o.contains("cisco") { return Ok("cisco".into()); }
         if re!(r"image stamp|procurve|\b(wc|kb|ya|yb|wb|ra|ka|yc)\.1\d\.").is_match(&o) { return Ok("aruba".into()); }
@@ -680,7 +722,7 @@ fn collect_one(job: &Arc<Job>, h: &Arc<Mutex<Obj>>, l: &Login, run_dir: &Path) {
     let mut c = Collector {
         job: job.clone(), item: h.clone(), ip, user: u, pw: p, enable_pw: e, run_dir: run_dir.to_path_buf(),
         known_hosts: known_hosts_path(), vendor, prompt: String::new(), legacy: l.legacy, telnet: false,
-        telnet_fallback: l.telnet, user_prompts: 0, gated: None, s: None,
+        telnet_fallback: l.telnet, user_prompts: 0, gated: None, s: None, host: String::new(),
     };
     c.run();
     job.inc_done();
@@ -741,6 +783,21 @@ mod tests {
         assert_eq!(forti_mgmt_mode("admintimeout        : 5\nswitch-mgmt-mode    : fortilink\ntimezone : 28").as_deref(), Some("fortilink"));
         assert_eq!(forti_mgmt_mode("config system global\n    set hostname \"FS1\"\n    set switch-mgmt-mode local\nend").as_deref(), Some("local"));
         assert_eq!(forti_mgmt_mode("command parse error before 'global'"), None);
+    }
+    #[test]
+    fn comware_prompts() {
+        assert!(is_prompt("<H3C-S5560X>"));
+        assert!(is_prompt("<HPE-5940-CORE>"));
+        assert!(!is_prompt("[OK]"));
+        assert!(!is_prompt("<-- More -->"));
+        assert_eq!(prompt_host("<SW-5940-1>"), "SW-5940-1");
+        assert_eq!(prompt_host("[SW-5940-1]"), "SW-5940-1");
+        assert_eq!(prompt_host("SW1(config-if)#"), "SW1");
+        let r = prompt_rx(&regex::escape("SW-5940-1"), true);
+        for p in ["<SW-5940-1>", "[SW-5940-1]", "[SW-5940-1-vlan10]", "[SW-5940-1-Ten-GigabitEthernet1/0/49]", "SW-5940-1#", "SW-5940-1(config)#"] { assert!(r.is_match(p), "{p}"); }
+        for p in ["<SW-5940-2>", "[SW-5940-2]", "SW-5940-2#"] { assert!(!r.is_match(p), "{p}"); }
+        assert!(in_config("[SW1-vlan10]") && in_config("SW1(config)#") && !in_config("<SW1>") && !in_config("SW1#"));
+        assert_eq!(end_cmd("comware"), "return");
     }
     #[test]
     fn fortiswitch_prompt() {

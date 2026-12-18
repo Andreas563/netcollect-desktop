@@ -342,6 +342,7 @@ function fixRootGuard(vendor, ports) {
     case 'aruba': return `configure\nspanning-tree ${ps.join(',')} root-guard\nexit`;
     case 'cisco': return 'configure terminal\n' + ps.map(p => `interface ${p}\n spanning-tree guard root\n exit`).join('\n') + '\nend';
     case 'fortinet': return 'config switch interface\n' + ps.map(p => `    edit "${p}"\n        set stp-root-guard enabled\n    next`).join('\n') + '\nend';
+    case 'comware': return 'system-view\n' + ps.map(p => `interface ${p}\n stp root-protection\n quit`).join('\n') + '\nreturn';
     default: return '';
   }
 }
@@ -350,6 +351,7 @@ function fixTcnGuard(vendor, ports) {
   switch (vendor) {
     case 'arubacx': return 'configure terminal\n' + ps.map(p => `interface ${p}\n    spanning-tree tcn-guard\n    exit`).join('\n') + '\nend';
     case 'aruba': return `configure\nspanning-tree ${ps.join(',')} tcn-guard\nexit`;
+    case 'comware': return 'system-view\n' + ps.map(p => `interface ${p}\n stp tc-restriction\n quit`).join('\n') + '\nreturn';
     default: return '';
   }
 }
@@ -454,11 +456,12 @@ function stpModeSummary(sws = siteSw().filter(s => s.kind !== 'ap' && (!s.kind |
   return { by, of, modes, mixed: modes.filter(m => m !== 'off').length > 1, edges, main: modes.find(m => m !== 'off') || '' };
 }
 function fixStpMode(vendor, mode) {
-  const m = { 'MSTP': { arubacx: 'spanning-tree mode mstp', aruba: 'spanning-tree mode mstp\nspanning-tree force-version mstp-operation', cisco: 'spanning-tree mode mst' },
-    'RSTP': { aruba: 'spanning-tree force-version rstp-operation' },
-    'Rapid-PVST+': { arubacx: 'spanning-tree mode rpvst', aruba: 'spanning-tree mode rapid-pvst', cisco: 'spanning-tree mode rapid-pvst' },
-    'PVST+': { cisco: 'spanning-tree mode pvst' } }[mode]?.[vendor];
+  const m = { 'MSTP': { arubacx: 'spanning-tree mode mstp', aruba: 'spanning-tree mode mstp\nspanning-tree force-version mstp-operation', cisco: 'spanning-tree mode mst', comware: 'stp mode mstp' },
+    'RSTP': { aruba: 'spanning-tree force-version rstp-operation', comware: 'stp mode rstp' },
+    'Rapid-PVST+': { arubacx: 'spanning-tree mode rpvst', aruba: 'spanning-tree mode rapid-pvst', cisco: 'spanning-tree mode rapid-pvst', comware: 'stp mode pvst   ! Comware 7 PVST is rapid (RSTP per VLAN)' },
+    'PVST+': { cisco: 'spanning-tree mode pvst', comware: 'stp mode pvst' } }[mode]?.[vendor];
   if (!m) return '';
+  if (vendor === 'comware') return 'system-view\n' + m + '\nreturn';
   return (vendor === 'aruba' ? 'configure\n' : 'configure terminal\n') + m + (vendor === 'aruba' ? '\nexit' : '\nend');
 }
 /** what matters for this switch in its mode (device inspector / panel) */
