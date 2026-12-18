@@ -58,7 +58,7 @@ function wizTouched(lines, vendor) {
 /** everything that would be done on one switch with the current choices */
 function wizPlan(S, st, vlans, vlErrs) {
   const p = { S, vendor: S.vendor, os: pushOs(S), hostname: S.hostname, ip: S.ip, pend: null, vl: null, vlNote: '', custom: [], stats: false, fw: false,
-    gen: [], lines: [], tail: 0, ipAfter: '', hostnameAfter: '', setClock: false, edited: false, stale: false, cfgBlock: [], warn: [], info: [], note: [] };
+    gen: [], lines: [], tail: 0, ipAfter: '', hostnameAfter: '', setClock: false, saveOnly: false, edited: false, stale: false, cfgBlock: [], warn: [], info: [], note: [] };
   p.locked = devLocked(S);
   if (p.locked) return p;
   const cfgOk = chgOk(S);
@@ -70,7 +70,7 @@ function wizPlan(S, st, vlans, vlErrs) {
       p.pend = chgPlan(S, items);
       p.cfgBlock.push(...p.pend.block);
       p.warn.push(...p.pend.warn); p.info.push(...p.pend.info);
-      Object.assign(p, { ipAfter: p.pend.ipAfter, tail: p.pend.ipAfter ? p.pend.tail || 0 : 0, setClock: !!p.pend.setClock, hostnameAfter: p.pend.hostnameAfter, hostname: p.pend.hostname });
+      Object.assign(p, { ipAfter: p.pend.ipAfter, tail: p.pend.ipAfter ? p.pend.tail || 0 : 0, setClock: !!p.pend.setClock, saveOnly: !!p.pend.saveOnly, hostnameAfter: p.pend.hostnameAfter, hostname: p.pend.hostname });
     }
   }
   // VLANs
@@ -106,7 +106,7 @@ function wizPlan(S, st, vlans, vlErrs) {
   if (st.do.stats && !p.stats) p.note.push('clear statistics: Cisco, ArubaOS-Switch and AOS-CX only');
   p.fw = st.do.fw && fwOk(S);
   if (st.do.fw && !p.fw) p.note.push('firmware: ArubaOS-Switch, AOS-CX and Cisco IOS / IOS-XE only');
-  p.cfg = !p.cfgBlock.length && (p.lines.length > 0 || p.setClock);
+  p.cfg = !p.cfgBlock.length && (p.lines.length > 0 || p.setClock || p.saveOnly);
   p.can = p.cfg || p.stats || p.fw;
   return p;
 }
@@ -339,7 +339,7 @@ async function wizRun(plans, login, allowAccess) {
     try {
       r = await api('/api/change/approve', { kind: 'config', siteId: site().id, siteName: site().name, dryRun: false, confirm: String(cfg.length), rollbackMin: rb, saveAfter: st.saveAfter, allowAccess, ...login,
         summary: cfg.map(p => `${p.S.hostname}: ${[p.pend ? p.pend.items.map(PEND_TXT).join('; ') : '', p.vl ? 'VLAN ' + p.vlans.map(v => v.id).join(',') : '', p.custom.length ? `${p.custom.length} custom line(s)` : '', p.edited ? 'edited' : ''].filter(Boolean).join('; ')}`).join(' | ').slice(0, 2000),
-        switches: cfg.map(p => ({ id: p.S.id, ip: p.ip, hostname: p.hostname, vendor: p.vendor, commands: p.lines, hostnameAfter: p.hostnameAfter, ipAfter: p.ipAfter, tail: p.ipAfter ? p.tail : 0, setClock: !!p.setClock })) });
+        switches: cfg.map(p => ({ id: p.S.id, ip: p.ip, hostname: p.hostname, vendor: p.vendor, commands: p.lines, hostnameAfter: p.hostnameAfter, ipAfter: p.ipAfter, tail: p.ipAfter ? p.tail : 0, setClock: !!p.setClock, saveOnly: !!p.saveOnly })) });
     } catch (e) {
       wizLog('NOT STARTED: ' + e.message);
       for (const p of plans) { st.run.sw[p.S.id] = { state: 'skipped', msg: 'not started' }; }
@@ -456,12 +456,14 @@ async function wizOne(id, p, rb) {
       if (after.ifs) for (const k of keys) if (after.ifs[k] && S.data.ifs?.[k]) Object.assign(S.data.ifs[k], { desc: after.ifs[k].desc, untagged: after.ifs[k].untagged, tagged: after.ifs[k].tagged, dot1x: after.ifs[k].dot1x });
       if (p.vl) pushApplyToData(S, after, p.vl, p.vlans);
       S.data.vlanDefs = { ...(S.data.vlanDefs || {}), ...(after.vlanDefs || {}) };
+      // the configuration was saved before the change (and again after it with "save after"): the saved state as read now
+      if (after.cfgDiff?.checked && (p.saveOnly || st.saveAfter)) S.data.cfgDiff = after.cfgDiff;
       if (p.hostnameAfter && (!p.edited || String(after.cfgHostname || after.hostname || '').toLowerCase() === p.hostnameAfter.toLowerCase())) { S.hostname = p.hostnameAfter; S.data.hostname = p.hostnameAfter; }
       if (p.ipAfter) { setIpByHand(S, p.ipAfter); if (typeof loadCreds === 'function') Promise.resolve().then(loadCreds).catch(() => { }); }
       S.importedAt = new Date().toISOString();
       if (p.pend) {
         // edited: only the pending changes that are really on the switch now are done
-        const done = p.edited ? p.pend.items.filter(it => { const c = p.pend.checks.find(x => x.key === it.key && x.field === it.field) || p.pend.checks.find(x => !x.key && x.field === it.type); return it.type === 'script' || it.type === 'clock' || (c ? (c.field === 'ip' ? true : pendSame(chgNow(S, after, c), c.to)) : false); }) : p.pend.items;
+        const done = p.edited ? p.pend.items.filter(it => { const c = p.pend.checks.find(x => x.key === it.key && x.field === it.field) || p.pend.checks.find(x => !x.key && x.field === it.type); return it.type === 'script' || it.type === 'clock' || it.type === 'save' || (c ? (c.field === 'ip' ? true : pendSame(chgNow(S, after, c), c.to)) : false); }) : p.pend.items;
         pendDrop(done.map(x => x.id));
       }
       delete st.edit[S.id];

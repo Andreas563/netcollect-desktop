@@ -444,7 +444,7 @@ mod tests {
         }
         for c in ["interface GigabitEthernet1/0/5", "port access vlan 20", "undo shutdown", "stp edged-port", "description Printer & scanner", "sysname SW-NEW", "quit",
                   "dot1x", "undo port trunk permit vlan 30", "ip address 10.1.2.3 255.255.255.0", "ip route-static 0.0.0.0 0 10.1.2.1", "vlan 20", "name USERS",
-                  "port hybrid vlan 21 to 23 tagged", "undo port hybrid vlan 20", "port hybrid pvid vlan 30", "stp port bpdu-protection enable", "undo stp edged-port",
+                  "port hybrid vlan 21 to 23 tagged", "undo port hybrid vlan 20", "port hybrid pvid vlan 30", "port link-type trunk", "port trunk permit vlan 10 20", "port trunk pvid vlan 10", "undo port trunk permit vlan 1", "stp port bpdu-protection enable", "undo stp edged-port",
                   "undo description", "undo ip address 10.1.2.3 255.255.255.0", "interface Vlan-interface99", "undo ip route-static 0.0.0.0 0 10.1.2.1", "stp root-protection",
                   "stp tc-restriction", "dhcp snooping enable", "dhcp snooping trust", "info-center loghost 10.0.0.9", "ntp-service enable", "ntp-service unicast-server 10.0.0.5",
                   "clock timezone CET add 01:00:00", "stp mode mstp", "lldp global enable", "header motd %Authorised access only. Activity is logged.%", "undo snmp-agent community public"] {
@@ -489,6 +489,8 @@ mod tests {
         for c in ["interface GigabitEthernet1/0/5", "switchport access vlan 20", "no switchport trunk allowed vlan 30", "hostname SW-NEW",
                   "description Printer & scanner - room 2", "name GUEST-WIFI", "ip address 10.1.2.3 255.255.255.0", "spanning-tree portfast",
                   "aaa port-access authenticator 1-10", "untagged 5", "exit", "shutdown", "no shutdown", "vlan 20", "interface 1/1/5",
+                  "switchport mode trunk", "switchport trunk native vlan 10", "switchport trunk allowed vlan 10,20-30", "switchport trunk encapsulation dot1q",
+                  "vlan trunk native 20", "vlan trunk allowed 20,30",
                   "description reset button panel"] {
             assert!(check_config("cisco", c, false).is_ok(), "{c}");
         }

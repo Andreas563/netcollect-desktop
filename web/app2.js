@@ -743,7 +743,7 @@ function panelSwitch(el, sw) {
   ALL_INS = analyze(); const myIns = ALL_INS.filter(x => (x.who || []).includes(sw.id) && x.sev !== 'ok');
   const kindName = { switch: 'Switch', router: 'Router / gateway', firewall: 'Firewall', ap: 'Access point' }[sw.kind || 'switch'];
   const S = {};
-  S.findings = myIns.length ? secHtml('findings', 'findings', 'Findings', `<span class="badge ${myIns.some(x => x.sev === 'crit') ? 'crit' : myIns.some(x => x.sev === 'warn') ? 'warn' : 'info'}">${myIns.length}</span>`,
+  S.findings = myIns.length ? secHtml('findings', 'findings', 'Suggestions', `<span class="badge ${myIns.some(x => x.sev === 'crit') ? 'crit' : myIns.some(x => x.sev === 'warn') ? 'warn' : 'info'}">${myIns.length}</span>`,
     myIns.map(x => `<div class="ins ${x.sev}" style="padding:7px 10px;margin-bottom:6px"><div class="tt" style="font-size:12.5px">${esc(insTitle(x, sw))}</div>${insBody(x, 5)}${fixBtn(x, ALL_INS.indexOf(x))}</div>`).join('') + `<button class="btn sm" onclick="go('insights')">Open suggestions</button>`, true) : '';
   S.details = secHtml('details', 'details', 'Device', '', `<div class="kv">
       ${fortiMgmtState(sw) ? `<div>Management</div><div>${fortiBadge(sw) || '<span class="muted">not collected</span>'}${devLocked(sw) ? `<div class="muted" style="font-size:12px">${esc(devLocked(sw))}</div>` : ''}</div>` : ''}
