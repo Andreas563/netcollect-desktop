@@ -18,6 +18,7 @@ const fwMB = n => n == null ? '?' : n >= 1 << 30 ? (n / (1 << 30)).toFixed(2) + 
 function fwDialog(sws) {
   const all = siteSw().filter(fwOk).sort((a, b) => (a.hostname || '').localeCompare(b.hostname || ''));
   if (!all.length) { toast('No Cisco, ArubaOS-Switch or AOS-CX switches with a management IP in this site. FortiSwitches are not updated from NETCOLLECT.', { err: true }); return; }
+  if (!sws?.length) sws = typeof multiList === 'function' && ui.multi?.size ? multiList() : ui.sel?.type === 'sw' && swById(ui.sel.id) ? [swById(ui.sel.id)] : [];
   const pre = (sws || []).filter(fwOk).map(s => s.id);
   const sel = new Set(pre.length ? pre : FW.sel ? [...FW.sel].filter(id => all.some(s => s.id === id)) : []);
   const skipped = (sws || []).filter(s => !fwOk(s));
@@ -27,9 +28,17 @@ function fwDialog(sws) {
     <h4 style="margin:12px 0 6px">1. Firmware image</h4>
     <div class="row" style="gap:6px"><button class="btn" id="fwPick">Choose file…</button><input type="text" id="fwPath" placeholder="or paste the full path of the .swi / .bin file" style="flex:1" value="${esc(FW.image?.path || '')}"><button class="btn ghost" id="fwInspect">Check file</button></div>
     <div id="fwImg" style="margin-top:6px"></div>
-    <h4 style="margin:14px 0 6px">2. Switches <span class="muted" style="font-weight:normal">(<span id="fwN">${sel.size}</span> of ${all.length})</span>
-      <button class="btn sm ghost" id="fwAll">Select all</button> <button class="btn sm ghost" id="fwNone">Clear</button></h4>
-    <div style="max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:6px" id="fwList">${all.map(s => `<label class="chk" style="white-space:normal;display:block"><input type="checkbox" data-fws="${s.id}" ${sel.has(s.id) ? 'checked' : ''}> ${esc(s.hostname || s.ip)} <span class="mono muted">${esc(s.ip)}</span> <span class="muted">· ${esc(VENDORS[s.vendor] || s.vendor)}${s.model ? ' ' + esc(s.model) : ''}${s.data?.version ? ' · runs ' + esc(s.data.version) : ''}</span></label>`).join('')}</div>
+    <h4 style="margin:14px 0 6px">2. Switches <span class="muted" style="font-weight:normal">– drag between the lists, double-click, or mark and use the arrows (Ctrl / Shift-click marks more)</span></h4>
+    <div class="dl" id="fwDl">
+      <div class="dl-col sel"><div class="dl-h">Update these switches <span class="n" id="fwN">${sel.size}</span></div><div class="dl-f"><input type="search" data-dlf="sel" placeholder="Filter…"></div><div class="dl-list" data-dl="sel" tabindex="0"></div></div>
+      <div class="dl-mid">
+        <button class="btn" id="fwAdd" title="Add the marked switches">◀</button>
+        <button class="btn" id="fwRem" title="Remove the marked switches">▶</button>
+        <button class="btn ghost" id="fwAll" title="Add all switches">⏴⏴</button>
+        <button class="btn ghost" id="fwNone" title="Remove all switches">⏵⏵</button>
+      </div>
+      <div class="dl-col"><div class="dl-h">Available switches <span class="n" id="fwAv">${all.length - sel.size}</span></div><div class="dl-f"><input type="search" data-dlf="av" placeholder="Filter…"></div><div class="dl-list" data-dl="av" tabindex="0"></div></div>
+    </div>
     <h4 style="margin:14px 0 6px">3. How the image gets onto the switch</h4>
     <label class="chk" style="white-space:normal;display:block"><input type="radio" name="fwM" value="tftp" ${FW.method === 'tftp' ? 'checked' : ''}> <b>NETCOLLECT TFTP server</b> (recommended) – the switch downloads the image from this PC, like tftpd64. The server only serves this one file, only to the selected switches, only while the update runs.</label>
     <div id="fwFw" style="margin:4px 0 8px 24px"></div>
@@ -82,10 +91,12 @@ function fwDialog(sws) {
   };
   $('#fwInspect', bg).onclick = () => { const p = $('#fwPath', bg).value.trim(); if (p) inspect(p); };
   $('#fwPath', bg).onchange = () => { const p = $('#fwPath', bg).value.trim(); if (p && p !== FW.image?.path) inspect(p); };
-  const upd = () => { $('#fwN', bg).textContent = sel.size; };
-  $$('[data-fws]', bg).forEach(c => c.onchange = () => { c.checked ? sel.add(c.dataset.fws) : sel.delete(c.dataset.fws); upd(); });
-  $('#fwAll', bg).onclick = () => { all.forEach(s => sel.add(s.id)); $$('[data-fws]', bg).forEach(c => c.checked = true); upd(); };
-  $('#fwNone', bg).onclick = () => { sel.clear(); $$('[data-fws]', bg).forEach(c => c.checked = false); upd(); };
+  dualList($('#fwDl', bg), all, sel, {
+    row: s => `<span class="t"><b>${esc(s.hostname || s.ip)}</b><small><span class="mono">${esc(s.ip)}</span> · ${esc(VENDORS[s.vendor] || s.vendor)}${s.model ? ' ' + esc(s.model) : ''}${s.data?.version ? ' · runs ' + esc(s.data.version) : ''}</small></span>`,
+    text: s => [s.hostname, s.ip, s.model, VENDORS[s.vendor], s.data?.version].join(' '),
+    empty: { sel: 'No switches yet – drag them here from the right', av: 'Every switch is selected' },
+    change: () => { $('#fwN', bg).textContent = sel.size; $('#fwAv', bg).textContent = all.length - sel.size; },
+  });
   $$('input[name=fwM]', bg).forEach(r => r.onchange = () => { read(bg); $('#fwExt', bg).style.display = FW.method === 'ext' ? '' : 'none'; fwFirewall($('#fwFw', bg)); });
   showImg();
   fwFirewall($('#fwFw', bg));
@@ -227,4 +238,52 @@ async function fwRun(p, ready, password) {
     }
     await new Promise(res => setTimeout(res, 1000));
   }
+}
+
+/** Two lists side by side (FortiGate style): `sel` on the left, the rest of `items` on the right.
+   Click marks (Ctrl / Shift add to the marking), double-click moves one, drag moves the dragged item (and every
+   marked item with it), the arrow buttons move the marked items or all. `sel` (a Set of ids) is changed in place. */
+function dualList(root, items, sel, o) {
+  const mark = { sel: new Set(), av: new Set() }, filt = { sel: '', av: '' }, last = { sel: null, av: null };
+  const side = id => sel.has(id) ? 'sel' : 'av';
+  const shown = w => items.filter(s => (w === 'sel') === sel.has(s.id) && (!filt[w] || o.text(s).toLowerCase().includes(filt[w])));
+  const move = (ids, to) => { for (const id of ids) { to === 'sel' ? sel.add(id) : sel.delete(id); mark.sel.delete(id); mark.av.delete(id); mark[to].add(id); } paint(); o.change?.(); };
+  const paint = () => {
+    for (const w of ['sel', 'av']) {
+      const box = $(`[data-dl="${w}"]`, root), list = shown(w);
+      for (const id of [...mark[w]]) if (side(id) !== w) mark[w].delete(id);
+      box.innerHTML = list.map(s => `<div class="dl-it ${mark[w].has(s.id) ? 'on' : ''}" draggable="true" data-dli="${s.id}"><span class="grip">⋮⋮</span>${o.row(s)}</div>`).join('') || `<div class="dl-empty">${filt[w] ? 'Nothing matches the filter' : esc(o.empty?.[w] || '')}</div>`;
+    }
+    $('#fwAdd', root) && ($('#fwAdd', root).disabled = !mark.av.size);
+    $('#fwRem', root) && ($('#fwRem', root).disabled = !mark.sel.size);
+  };
+  root.addEventListener('click', e => {
+    const it = e.target.closest('[data-dli]'); if (!it) return;
+    const id = it.dataset.dli, w = side(id), m = mark[w];
+    if (e.shiftKey && last[w]) { const ids = shown(w).map(s => s.id), i = ids.indexOf(last[w]), j = ids.indexOf(id); if (i >= 0 && j >= 0) { if (!e.ctrlKey && !e.metaKey) m.clear(); ids.slice(Math.min(i, j), Math.max(i, j) + 1).forEach(x => m.add(x)); } }
+    else if (e.ctrlKey || e.metaKey) { m.has(id) ? m.delete(id) : m.add(id); last[w] = id; }
+    else { m.clear(); m.add(id); last[w] = id; }
+    marks();
+  });
+  // marking only changes classes (no repaint), so a double-click still lands on the same element
+  const marks = () => { $$('[data-dli]', root).forEach(el => el.classList.toggle('on', mark[side(el.dataset.dli)].has(el.dataset.dli))); $('#fwAdd', root).disabled = !mark.av.size; $('#fwRem', root).disabled = !mark.sel.size; };
+  root.addEventListener('dblclick', e => { const it = e.target.closest('[data-dli]'); if (it) move([it.dataset.dli], side(it.dataset.dli) === 'sel' ? 'av' : 'sel'); });
+  root.addEventListener('dragstart', e => {
+    const it = e.target.closest('[data-dli]'); if (!it) return;
+    const id = it.dataset.dli, w = side(id), ids = mark[w].has(id) ? [...mark[w]] : [id];
+    e.dataTransfer.setData('text/plain', JSON.stringify({ from: w, ids })); e.dataTransfer.effectAllowed = 'move';
+  });
+  for (const w of ['sel', 'av']) {
+    const box = $(`[data-dl="${w}"]`, root);
+    box.addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; box.classList.add('over'); });
+    box.addEventListener('dragleave', e => { if (!box.contains(e.relatedTarget)) box.classList.remove('over'); });
+    box.addEventListener('drop', e => { e.preventDefault(); box.classList.remove('over'); try { const d = JSON.parse(e.dataTransfer.getData('text/plain')); if (d.from !== w) move(d.ids.filter(id => items.some(s => s.id === id)), w); } catch (x) { } });
+    box.addEventListener('keydown', e => { if (e.key === 'Enter' && mark[w].size) { e.preventDefault(); move([...mark[w]], w === 'sel' ? 'av' : 'sel'); } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); e.stopPropagation(); shown(w).forEach(s => mark[w].add(s.id)); paint(); } });
+    const f = $(`[data-dlf="${w}"]`, root); if (f) f.oninput = () => { filt[w] = f.value.trim().toLowerCase(); paint(); };
+  }
+  $('#fwAdd', root).onclick = () => move([...mark.av], 'sel');
+  $('#fwRem', root).onclick = () => move([...mark.sel], 'av');
+  $('#fwAll', root).onclick = () => move(shown('av').map(s => s.id), 'sel');
+  $('#fwNone', root).onclick = () => move(shown('sel').map(s => s.id), 'av');
+  paint();
 }
