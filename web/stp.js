@@ -5,7 +5,7 @@
    click a switch for its STP facts and links. Built only from the collected data of this site. */
 const STPV_PAL = ['#6C9BE0', '#E3A63B', '#A880E6', '#E06B9A', '#4CC39C', '#58BFE0', '#C98400', '#21906F'];
 const STPV_GREY = '#6C7782', STPV_SINGLE = '#56616C';
-const STPV = { COLW: 158, NW: 128, NH: 32, ROWH: 40, PADX: 18, PADY: 46 };
+const STPV = { COLW: 158, NW: 128, NH: 32, ROWH: 40, PADX: 18, PADY: 46, BLKH: 16 };
 
 function stpShort(S) {
   const h = S?.hostname || '';
@@ -58,7 +58,7 @@ function stpModel() {
   // cores without their own branch (e.g. the second core of a pair) next to the first core
   for (const c of cores) if (!(kids[c.id] || []).length && pos[c.id]) { const o = cores.find(x => x !== c && (kids[x.id] || []).length); if (o) pos[c.id].y = pos[o.id].y + STPV.NH + 14; }
   const maxD = Math.max(0, ...Object.values(pos).map(p => p.d));
-  const W = PADX * 2 + maxD * COLW + STPV.NW + 30, H = PADY + Math.max(row, 1) * ROWH + 30;
+  const W = PADX * 2 + maxD * COLW + STPV.NW + 30; let H = PADY + Math.max(row, 1) * ROWH + 30;
   // links between drawn switches
   const blockedOf = (S, port) => { const p = stpPort(S, port, id); return p && (['Alternate', 'Backup'].includes(p.role) || ['Blocking', 'Broken', 'Discarding'].includes(p.state) && p.role !== 'Disabled') ? p : null; };
   const treeLink = new Set(Object.values(ports).map(p => p?.link).filter(Boolean));
@@ -68,6 +68,11 @@ function stpModel() {
     const sp = stpSpeedMb(A, l.a.port) ?? stpSpeedMb(B, l.b.port);
     return { l, A, B, tree: treeLink.has(l.id), blocked: !!(ba || bb), blkSw: ba ? A : bb ? B : null, blkPort: ba ? l.a.port : bb ? l.b.port : '', speed: sp };
   });
+  // room between the rows for the "blocked" marks, so they never cover a switch
+  const gaps = new Set();
+  for (const k of links) { const B = k.blkSw && pos[k.blkSw.id], O = B && pos[(k.blkSw === k.A ? k.B : k.A).id]; if (O) gaps.add(O.y > B.y ? B.y + 0.01 : B.y - 0.01); }
+  for (const p of Object.values(pos)) p.y += [...gaps].filter(g => g < p.y).length * STPV.BLKH;
+  H += gaps.size * STPV.BLKH;
   // MST identity, effective regions (connected switches with the same MST settings) and TC heat
   const ident = {}; for (const S of sws) ident[S.id] = stpIdent(S);
   const cnt = {}; for (const S of sws) if (ident[S.id].key !== 'unknown') cnt[ident[S.id].key] = (cnt[ident[S.id].key] || 0) + 1;
@@ -137,8 +142,8 @@ function stpSvg(M) {
     if (k.blocked && k.blkSw && M.pos[k.blkSw.id]) {
       const B = M.pos[k.blkSw.id], O = M.pos[(k.blkSw === k.A ? k.B : k.A).id];
       const mx = B.x + NW / 2, my = O.y > B.y ? B.y + NH + 9 : B.y - 9;
-      const lx = B.x + NW + 6, ly = B.y + NH / 2 + 3.5, txt = `blocked · ${k.blkPort}`;
-      T += `<g data-pair="${pk[0]}" data-pair2="${pk[1]}" class="bx"><path d="M${mx - 5},${my - 5} L${mx + 5},${my + 5} M${mx + 5},${my - 5} L${mx - 5},${my + 5}" class="xmark"/><rect x="${lx - 3}" y="${ly - 10}" width="${txt.length * 6.2 + 6}" height="14" rx="3" class="lbg"/><text x="${lx}" y="${ly}" class="elabel">${esc(txt)}</text></g>`;
+      const lx = mx + 12, ly = my + 3.5, txt = String(k.blkPort).length > 8 ? normPort(k.blkPort) : k.blkPort;   // short, so it stays under its own switch
+      T += `<g data-pair="${pk[0]}" data-pair2="${pk[1]}" class="bx"><title>${esc(stpShort(k.blkSw))} port ${esc(k.blkPort)} is blocked by STP</title><path d="M${mx - 5},${my - 5} L${mx + 5},${my + 5} M${mx + 5},${my - 5} L${mx - 5},${my + 5}" class="xmark"/><rect x="${lx - 3}" y="${ly - 10}" width="${txt.length * 6.2 + 6}" height="14" rx="3" class="lbg"/><text x="${lx}" y="${ly}" class="elabel">${esc(txt)}</text></g>`;
     }
     if (M.coreIds.has(P.id) && cp.d === 1 && k.tree) G += `<text x="${cp.x - 6}" y="${cp.y + NH / 2 - 5}" class="clabel" text-anchor="end" data-pair="${pk[0]}" data-pair2="${pk[1]}">${esc(pc || '')} ↔ ${esc(pa || '')}</text>`;
   }

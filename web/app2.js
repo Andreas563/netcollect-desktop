@@ -58,6 +58,7 @@ function renderNav() {
     `<span class="spacer"></span>` + (APP ? jobPill() : '') +
     `<button class="btn ghost sm" id="siteSettings" title="Rename the site or project, notes, delete the site">${icon('site')}<span>Site settings</span></button>`;
   const sn = $('#main .subnav'); if (sn) sn.outerHTML = devSubnav();
+  sugEnsureCfgs();
 }
 function renderMain() {
   TICK = null;
@@ -1148,6 +1149,7 @@ function cfgKeep(sw, d) {
     const old = sw.data?.cfgId;
     d.cfgId = newUuid(); d.cfgAt = new Date().toISOString(); d.cfgLines = d.cfgText.split('\n').length;
     cfgStore.put(d.cfgId, d.cfgText);
+    SUG_CFG.set(d.cfgId, d.cfgText); SUG_CFG.delete(old);   // the store is written in the background: Suggestions must not read it too early
     if (d.startText != null) cfgStore.put(d.cfgId + '-s', d.startText);
     cfgRevAdd(sw, d);   // and as a revision in the config history (only stored when it changed)
     if (old && old !== d.cfgId) { cfgStore.drop(old); cfgStore.drop(old + '-s'); }
