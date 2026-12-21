@@ -155,7 +155,9 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
     }
     let id = util::random_hex(6);
     let site = util::s(b, "siteName");
-    let dir = app().data_dir.join("changes").join(format!("{}_{}{}", chrono::Local::now().format("%Y-%m-%d_%H%M%S"), util::safe_name(&site), if dry_run { "_dry-run" } else { "" }));
+    let mut dir = app().data_dir.join("changes").join(format!("{}_{}{}", chrono::Local::now().format("%Y-%m-%d_%H%M%S"), util::safe_name(&site), if dry_run { "_dry-run" } else { "" }));
+    // two approvals in the same second for the same site must not share (and overwrite) one audit folder
+    if dir.exists() { dir = dir.with_file_name(format!("{}_{id}", dir.file_name().unwrap().to_string_lossy())); }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let plan_json = json!({
         "id": id, "kind": kind, "site": site, "approved": util::now_s(), "dryRun": dry_run, "rollbackMin": rollback_min, "saveAfter": util::b(b, "saveAfter"),
@@ -280,6 +282,17 @@ fn forti_set_mode(c: &mut Collector, mode: &str, timeout_s: Option<&str>) -> Res
     Ok(out)
 }
 
+/// The switch did not answer after the command that starts the rollback timer: the timer may be running. Cancel it, and
+/// say so when that cannot be confirmed - a switch must never restart later without the user knowing.
+fn arm_failed(c: &mut Collector, cancel: &str, aud: &dyn Fn(&str), e: &str) -> String {
+    let r = run_cfg(c, cancel, &[], 20000);
+    aud(&format!("arming the rollback failed: {e}\n{cancel}\n{}", match &r { Ok(o) => o.clone(), Err(x) => x.clone() }));
+    match r {
+        Ok(o) if cli_error(&o).is_none() => format!("could not start the rollback timer ({e}) - sent '{cancel}' and stopped before changing anything"),
+        _ => format!("could not start the rollback timer ({e}) and could not confirm that it is off - nothing was changed, but the switch may still restart or roll back: run '{cancel}' on the switch NOW"),
+    }
+}
+
 /// one step for one switch, in the enforced order
 pub fn step(b: &Obj) -> Result<Value, String> {
     let plan = get_plan(&util::s(b, "id"))?;
@@ -380,7 +393,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
             match sw.os.as_str() {
                 "ios" => {
                     let (save_q, confirm_q) = (rx(r"(?i)save\?\s*\[yes/no\]:?\s*$"), rx(r"(?i)\[confirm\]\s*$"));
-                    let o = run_cfg(&mut c, &format!("reload in {rollback_min}"), &[(&save_q, "no\r"), (&confirm_q, "\r")], 30000)?;
+                    let o = run_cfg(&mut c, &format!("reload in {rollback_min}"), &[(&save_q, "no\r"), (&confirm_q, "\r")], 30000).map_err(|e| arm_failed(&mut c, "reload cancel", &aud, &e))?;
                     aud(&format!("reload in {rollback_min}\n{o}"));
                     if let Some(e) = cli_error(&o) { return Err(format!("could not schedule the rollback reload: {e}")); }
                     let chk = run_cfg(&mut c, "show reload", &[], 20000).unwrap_or_else(|e| e);
@@ -394,7 +407,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                 }
                 "aruba" => {
                     let (yn, save_q) = (rx(r"(?i)continue.*\[y/n\]\??\s*$|\(y/n\)\??\s*$|\[y/n\]\??\s*$"), rx(r"(?i)save.*\[y/n(/\^c)?\]\??\s*$"));
-                    let o = run_cfg(&mut c, &format!("reload after {rollback_min}"), &[(&save_q, "n\r"), (&yn, "y\r")], 30000)?;
+                    let o = run_cfg(&mut c, &format!("reload after {rollback_min}"), &[(&save_q, "n\r"), (&yn, "y\r")], 30000).map_err(|e| arm_failed(&mut c, "no reload", &aud, &e))?;
                     aud(&format!("reload after {rollback_min}\n{o}"));
                     if let Some(e) = cli_error(&o) {
                         let x = run_cfg(&mut c, "no reload", &[], 30000).unwrap_or_else(|e| e);
@@ -407,7 +420,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                     // like IOS "reload in": the switch reboots into the configuration saved just before, unless cancelled
                     let (save_q, yn) = (rx(r"(?i)save.{0,80}\[y/n\]:?\s*$"), rx(r"(?i)\[y/n\]:?\s*$"));
                     let cmd = format!("scheduler reboot delay {rollback_min}");
-                    let o = run_cfg(&mut c, &cmd, &[(&save_q, "n\r"), (&yn, "y\r")], 30000)?;
+                    let o = run_cfg(&mut c, &cmd, &[(&save_q, "n\r"), (&yn, "y\r")], 30000).map_err(|e| arm_failed(&mut c, "undo scheduler reboot", &aud, &e))?;
                     aud(&format!("{cmd}\n{o}"));
                     if let Some(e) = cli_error(&o) {
                         let x = run_cfg(&mut c, "undo scheduler reboot", &[], 30000).unwrap_or_else(|e| e);
@@ -424,7 +437,7 @@ pub fn step(b: &Obj) -> Result<Value, String> {
                     note = format!("reboot scheduled at {until} (back to the saved config unless confirmed)");
                 }
                 "arubacx" => {
-                    let o = run_cfg(&mut c, &format!("checkpoint auto {rollback_min}"), &[], 30000)?;
+                    let o = run_cfg(&mut c, &format!("checkpoint auto {rollback_min}"), &[], 30000).map_err(|e| arm_failed(&mut c, "checkpoint auto confirm", &aud, &e))?;
                     aud(&format!("checkpoint auto {rollback_min}\n{o}"));
                     if let Some(e) = cli_error(&o) { return Err(format!("could not start the automatic rollback: {e}")); }
                     note = format!("auto-checkpoint: the switch restores the current config at {until} unless confirmed");

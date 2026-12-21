@@ -11,6 +11,22 @@ permissions:
   contents: write
 
 jobs:
+  # the real program (nc-devserver + the built page) against simulated Cisco, AOS-CX, Comware and ArubaOS-Switch switches:
+  # the change engine with faults (refused lines, lost connection, hang after the rollback timer, ...), collecting and the install wizard
+  e2e:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: End-to-end tests against simulated switches
+        run: tests/e2e/run.sh
+
   windows:
     runs-on: windows-latest
     steps:

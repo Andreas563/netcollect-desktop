@@ -15,3 +15,4 @@ known_hosts
 /src-tauri/gen/
 *.pfx
 *.pfx.base64.txt
+/tests/e2e/node_modules/

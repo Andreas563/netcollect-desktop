@@ -31,7 +31,8 @@ function wizLog(m) {
 /** the lines of a text box that are sent: empty lines and notes ('!' and, on FortiSwitch, '#') are left out */
 const wizLines = (txt, vendor) => String(txt || '').split(/\r?\n/).map(l => l.replace(/\s+$/, '')).filter(l => l.trim() && !/^\s*!/.test(l) && !(vendor === 'fortinet' && /^\s*#/.test(l)));
 /** VLAN commands as configuration-mode lines (the engine enters and leaves configuration mode itself) */
-const wizVlanLines = p => p.vendor === 'fortinet' ? p.cmds.slice() : p.cmds.filter((l, i, a) => !((i === 0 && /^configure( terminal)?$/.test(l)) || (i === a.length - 1 && l === 'end')));
+// the change engine enters and leaves config mode itself, so the plan's own wrapper lines are dropped (Comware: system-view ... return)
+const wizVlanLines = p => p.vendor === 'fortinet' ? p.cmds.slice() : p.cmds.filter((l, i, a) => !((i === 0 && /^(configure( terminal)?|system-view)$/.test(l)) || (i === a.length - 1 && /^(end|return)$/.test(l))));
 /** the custom commands that go to this switch: the block for all switches, then the block for its vendor */
 const wizCustom = (st, S) => st.do.custom ? [...wizLines(st.custom.all, S.vendor), ...wizLines(st.custom[S.vendor], S.vendor)] : [];
 

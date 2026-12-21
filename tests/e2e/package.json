@@ -1,0 +1,6 @@
+{
+  "name": "netcollect-e2e",
+  "private": true,
+  "description": "End-to-end tests: the real program against simulated switches",
+  "dependencies": { "playwright-core": "1.55.0", "ssh2": "1.17.0" }
+}
