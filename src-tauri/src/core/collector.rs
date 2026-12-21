@@ -359,6 +359,10 @@ impl Collector {
         let fname = file.file_name().unwrap().to_string_lossy().to_string();
         self.item.lock().unwrap().insert("file".into(), json!(file.display().to_string()));
         self.job.d.lock().unwrap().outputs.push(json!({ "ip": ip, "hostname": hostname, "file": fname, "text": text }));
+        // still at '>' after enable: the switch refused the privileged commands (running-config and others) - not a complete collect
+        if failed.is_none() && self.prompt.trim_end().ends_with('>') && !is_comware_prompt(&self.prompt) && vendor != "fortinet" {
+            failed = Some("not in privileged mode - the enable password is wrong or missing, so the running-config and other output are missing".into());
+        }
         match failed {
             Some(f) => {
                 self.status("partial", &f);

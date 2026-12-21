@@ -1,0 +1,69 @@
+// The page in a real browser: the whole install wizard, and the same numbers whatever way you take through the program.
+const { chromium } = require('playwright-core'); const fs = require('fs'), path = require('path');
+const { app, sleep, test, runAll, assert, OUT } = require('./lib'); const { campus, clone } = require('./sim');
+const SAMPLES = process.env.NC_SAMPLES || path.join(__dirname, '../../web/samples');
+const chrome = process.env.NC_CHROME || fs.readdirSync('/ms-playwright').filter(x => /^chromium-/.test(x)).map(x => `/ms-playwright/${x}/chrome-linux/chrome`)[0];
+let B, port = 47920, net = 60;
+async function open() {
+  const A = await app(port++), p = await (await B.newContext({ viewport: { width: 1440, height: 900 } })).newPage(), errs = []; p.setDefaultTimeout(8000);
+  p.on('pageerror', e => errs.push(String(e.stack || e).slice(0, 400))); await p.goto(A.url); await p.waitForFunction(() => typeof P !== 'undefined' && APP?.ready !== false); await sleep(500);
+  const shut = async () => { for (let i = 0; i < 5 && await p.$('.modal-bg'); i++) { const l = p.locator('.modal-bg button', { hasText: 'Decide later' }); if (await l.count()) await l.first().click(); else await p.keyboard.press('Escape'); await sleep(200); } };
+  return { A, p, errs, shut, end: async () => { await p.context().close(); A.stop(); assert.deepStrictEqual(errs, [], 'JavaScript errors'); } };
+}
+const files = ['cisco', 'provision', 'cx-if', 'comware', 'comware5', 'forti', 'cisco-if', 'l3-ios', 'l3-nxos'].map(x => path.join(SAMPLES, x + '.txt'));
+/** what the user sees on every page, without times that count by themselves */
+const snapshot = async (p, shut) => { const r = {}; for (const t of ['topology', 'switches', 'lldp', 'insights', 'history', 'stp', 'l3', 'export']) { await p.evaluate(t => go(t), t); await sleep(350); await shut(); r[t] = await p.evaluate(() => (document.querySelector('#nav').innerText + '\n' + document.querySelector('#main').innerText).replace(/\d+ (s|sec|min|h) ago|just now/g, 'T').replace(/\b\d\d?:\d\d(:\d\d)?\b/g, 'T')); } r.counts = JSON.stringify(await p.evaluate(() => sugCounts())); r.report = await p.evaluate(() => suggestionsMarkdown().replace(/Generated:.*/, '')); return r; };
+const same = (a, b, what) => { for (const k of Object.keys(a)) if (a[k] !== b[k]) { const x = a[k].split('\n'), y = b[k].split('\n'), i = x.findIndex((l, i) => l !== y[i]); assert.fail(`${what}: "${k}" differs at line ${i + 1}: "${x[i]}" / "${y[i]}"`); } };
+
+test('same numbers and reports after other pages, another site and a restart', async () => {
+  const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
+  const badge = () => p.evaluate(() => document.querySelector('#nav [data-tab=switches]').innerText.replace(/\s+/g, ' ')); const first = await badge();
+  const a = await snapshot(p, shut); assert.strictEqual(await badge(), first, 'the badge changed by looking around'); same(a, await snapshot(p, shut), 'second look');
+  await p.evaluate(() => { const s = newSite('Other'); P.sites.push(s); P.activeSiteId = s.id; render(); }); await sleep(300); await shut(); await p.evaluate(() => { P.activeSiteId = P.sites[0].id; render(); }); same(a, await snapshot(p, shut), 'after another site');
+  await p.evaluate(() => { P.sites = P.sites.filter(s => s.name !== 'Other'); save(true); }); await sleep(1500); await p.reload(); await sleep(1200); await shut(); assert.strictEqual(await badge(), first, 'the badge after a restart'); same(a, await snapshot(p, shut), 'after a restart'); await end();
+});
+test('no page shows undefined, NaN or [object Object]', async () => {
+  const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
+  for (const [t, x] of Object.entries(await snapshot(p, shut))) { const m = x.match(/.{0,40}(\bundefined\b|\bNaN\b|\[object Object\]).{0,20}/); assert(!m, `${t}: ${m?.[0]}`); } await end();
+});
+test('importing the same files again changes nothing', async () => {
+  const { p, shut, end } = await open(); const imp = async () => { await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); return p.evaluate(() => [P.switches.length, P.links.length, JSON.stringify(sugCounts())].join(' / ')); }; const a = await imp(); assert.strictEqual(await imp(), a); await end();
+});
+
+/** the four simulated switches collected by the program and drawn in the page */
+async function site(opt) {
+  const o = await open(), { A, p, shut } = o, C = campus(`127.0.${++net}`, opt), l = Object.values(C); for (const s of l) await s.listen();
+  const j = await A.job((await A.api('/api/collect', { siteId: 's', siteName: 'E2E', username: 'admin', password: 'Sim-pw-1', hosts: l.map(s => ({ ip: s.ip, hostname: '', vendor: '' })) })).id); assert(j.items.every(x => x.status === 'done'), JSON.stringify(j.items));
+  await p.setInputFiles('#fileLogs', j.outputs.map(x => ({ name: x.file, mimeType: 'text/plain', buffer: Buffer.from(x.text) }))); await sleep(1500); await shut();
+  await p.evaluate(ips => { for (const s of P.switches) s.ip ||= ips[s.hostname]; site().loginUser = 'admin'; CRED.pw = 'Sim-pw-1'; save(true); }, Object.fromEntries(l.map(s => [s.hostname, s.ip])));
+  const seen = await p.evaluate(() => P.switches.map(s => [s.hostname, s.vendor, s.ip, (s.data?.lldp || []).length]).sort()); assert.deepStrictEqual(seen, l.map(s => [s.hostname, s.vendor, s.ip, s.trunks.length]).sort());
+  /** VLAN 77 on every switch through the wizard's own pages */
+  o.push = async (st = {}) => {
+    await p.evaluate(st => { ui.pingWin = false; const w = wizSt(); Object.assign(w, { do: { pending: false, vlans: true, custom: false, stats: false, fw: false }, vlans: [{ id: '77', name: 'TEST77' }], batch: 4, rollback: 10 }, st); for (const s of P.switches) w.sel[s.id] = true; go('push'); }, st); await sleep(400);
+    await p.locator('button', { hasText: 'Review and push 4' }).click(); await p.check('#wzRead'); await p.fill('#wzN', '4'); await p.locator('.modal-bg button', { hasText: 'Push to 4' }).click();
+    await p.waitForFunction(() => wizSt().run && wizSt().run.state !== 'running', null, { timeout: 80000 }); if (OUT) await p.screenshot({ path: `${OUT}/wizard-${net}.png` });
+    return p.evaluate(() => ({ state: wizSt().run.state, sw: Object.fromEntries(P.switches.map(s => [s.hostname, wizSt().run.sw[s.id]])), log: wizSt().log.join('\n') }));
+  };
+  o.C = C; o.l = l; o.done = async () => { l.forEach(s => s.close()); await o.end(); }; return o;
+}
+const all77 = c => c.vlans.get(77) === 'TEST77' && [...c.ports.values()].every(x => x.vlans.has(77) && x.vlans.has(10) && x.vlans.has(20));
+test('install wizard: a VLAN on Cisco, AOS-CX, Comware and ArubaOS-Switch', async () => {
+  const o = await site({ minute: 6000 }), r = await o.push(); assert.strictEqual(r.state, 'finished', r.log);
+  for (const s of o.l) { assert(all77(s.running) && all77(s.saved), s.hostname + '\n' + s.text()); assert(!s.timer && !s.rollbacks, s.hostname + ': rollback'); }
+  const n = o.l.map(s => s.log.length), q = await o.p.evaluate(() => { const w = wizSt(); return P.switches.map(s => wizPlan(s, w, [{ id: 77, name: 'TEST77' }], [])).filter(x => x.vl?.cmds?.length && !x.vl.block.length).map(x => x.S.hostname); });
+  assert.deepStrictEqual(q, [], 'the page knows that the VLAN is there now'); assert.deepStrictEqual(o.l.map(s => s.log.length), n); await o.done();
+});
+test('install wizard: one switch refuses the trunk line - it rolls back, the others are done', async () => {
+  const o = await site({ minute: 3000 }); o.C.cx.fault.refuse = /^vlan trunk allowed/; const before = o.C.cx.text(), r = await o.push({ continueOnFail: true });
+  assert.strictEqual(r.state, 'finished with errors', r.log); assert.strictEqual(r.sw['SIM-CX'].state, 'failed'); assert.match(r.sw['SIM-CX'].msg, /rolls back by itself/);
+  for (const s of o.l) if (s !== o.C.cx) assert(all77(s.saved), s.hostname); for (let i = 0; i < 150 && o.C.cx.timer; i++) await sleep(200); assert.strictEqual(o.C.cx.text(), before); await o.done();
+});
+test('install wizard: the switch was changed since it was collected - nothing is sent', async () => {
+  const o = await site({ minute: 3000 }); for (const s of o.l) { s.running.vlans.set(77, 'BY-HAND'); s.running.ports.get(s.trunks[0].port).vlans.add(77); s.saved = clone(s.running); } const before = o.l.map(s => s.text()), r = await o.push({ continueOnFail: true });
+  for (const s of o.l) { assert.strictEqual(r.sw[s.hostname].state, 'failed', s.hostname + ' ' + JSON.stringify(r.sw) + '\n' + r.log); assert(!s.log.some(c => /^(write|save|configure|system-view|reload|scheduler|checkpoint)/.test(c)), s.hostname + ': ' + s.log); } assert.deepStrictEqual(o.l.map(s => s.text()), before); await o.done();
+});
+test('install wizard: an LLDP neighbour disappears after the change - not confirmed, rolls back', async () => {
+  const o = await site({ minute: 5000 }); o.C.cw.fault.lldpGone = true; const before = o.C.cw.text(), r = await o.push({ continueOnFail: true });
+  assert.strictEqual(r.sw['SIM-CW'].state, 'failed', r.log); assert.match(r.sw['SIM-CW'].msg, /LLDP/); for (let i = 0; i < 200 && (o.C.cw.timer || o.C.cw.down); i++) await sleep(200); assert.strictEqual(o.C.cw.text(), before); assert(!all77(o.C.cw.saved)); await o.done();
+});
+(async () => { B = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox'] }); const rc = await runAll(4); await B.close(); process.exit(rc); })().catch(e => { console.error(e); process.exit(2); });

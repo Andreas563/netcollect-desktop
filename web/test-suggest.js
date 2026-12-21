@@ -28,3 +28,17 @@ assert.strictEqual(r('sugCleanCli("display stp brief")'), null);
 assert.deepStrictEqual(r('sugNtpLines("comware", ["10.0.0.5"])'), ['ntp-service enable', 'ntp-service unicast-server 10.0.0.5']);
 assert.deepStrictEqual(r('sugNtpLines("comware", ["10.0.0.5"], 5)'), ['ntp-service unicast-server 10.0.0.5']);
 console.log('ok - suggestions CLI helpers');
+// the report from the Export page waits for the running-configs, also when the Suggestions page was never opened
+(async () => {
+  const st = { id: 's1', name: 'HQ' }, out = [];
+  const sws = [{ id: 'a', siteId: 's1', hostname: 'SW1', vendor: 'cisco', data: { cfgId: 'cfg-a' } }, { id: 'b', siteId: 's1', hostname: 'SW2', vendor: 'cisco', data: { cfgId: 'cfg-b' } }];
+  Object.assign(ctx, { P: { name: 'P' }, site: () => st, siteSw: () => sws, safeName: x => x, download: (n, t) => out.push([n, t]),
+    cfgStore: { get: async id => { await new Promise(res => setTimeout(res, 5)); return id === 'cfg-a' ? 'hostname SW1' : null; } } });
+  // only the config decides here: one suggestion per switch whose running-config is known
+  vm.runInContext('sugAll = () => ({ siteWide: [], per: new Map(siteSw().map(s => [s.id, sugCfg(s) ? [{ id: s.id, lvl: "rec", cat: "x", title: "from config of " + s.hostname, lines: [] }] : []])) })', ctx);
+  await vm.runInContext('sugReport()', ctx);
+  assert.strictEqual(out.length, 1); assert.strictEqual(out[0][0], 'HQ-suggestions.md');
+  assert(out[0][1].includes('from config of SW1'), 'the report has the suggestions that need the running-config');
+  assert(/running-config of SW2 could not be read/.test(out[0][1]), 'the report says when a running-config is missing');
+  console.log('ok - suggestions report reads the running-configs first');
+})().catch(e => { console.error(e); process.exit(1); });

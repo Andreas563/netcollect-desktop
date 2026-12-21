@@ -385,7 +385,7 @@ function renderExport(pg) {
         <p class="muted" style="font-size:12px;margin-bottom:0">Creates SSH2 sessions as <code>${esc(ui.sessRoot || 'Customers/' + s.name)}/&lt;hostname&gt;</code> based on your Default session. Passwords are never stored by this page.</p>
       </div>
       <div class="card"><h3>Project</h3>
-        <p class="muted" style="margin-top:0">The project autosaves in this browser. Save a file to back it up, move it to another PC or share it with a colleague.</p>
+        <p class="muted" style="margin-top:0">The project autosaves in ${APP ? 'the data folder on this PC' : 'this browser'}. Save a file to back it up, move it to another PC or share it with a colleague.</p>
         <div class="row"><button class="btn primary" id="projSave">Save project (.json)</button><button class="btn" id="projOpen">Open project…</button><button class="btn" id="siteSave">Export this site only</button></div>
         <h3>Diagram & reports</h3>
         <div class="row"><button class="btn" onclick="ui.tab='topology';render();setTimeout(()=>exportImage('png'),60)">Topology PNG</button><button class="btn" onclick="ui.tab='topology';render();setTimeout(()=>exportImage('svg'),60)">Topology SVG</button><button class="btn" onclick="drawioDialog()" title="Editable diagram with vendor icons for draw.io / diagrams.net">Topology draw.io</button>
@@ -406,13 +406,13 @@ function renderExport(pg) {
   $('#projSave').onclick = saveProjectFile;
   $('#projOpen').onclick = () => $('#fileProject').click();
   $('#siteSave').onclick = () => { const sub = { version: 1, name: P.name, activeSiteId: s.id, sites: [s], switches: siteSw(), links: siteLinks() }; download(`${safeName(s.name)}-site.json`, JSON.stringify(sub, null, 1), 'application/json'); };
-  $('#mdBtn').onclick = () => download(`${safeName(s.name)}-suggestions.md`, suggestionsMarkdown(), 'text/markdown');
+  $('#mdBtn').onclick = sugReport;
   $('#swCsv').onclick = () => { const id = curInst(); download(`${safeName(s.name)}-switches.csv`, 'hostname,ip,vendor,model,role,stp,bridge_prio,bridge_mac,root_port,root_cost,tc_count,last_tc_sec\r\n' + sws.map(x => { const I = inst(x, id) || {}; return [x.hostname, x.ip, x.vendor, x.model, x.role, x.data?.stp?.protocol, I.bridgePrio, I.bridgeMac, I.rootPort, I.rootCost, I.tcCount, I.tcLastSec].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','); }).join('\r\n'), 'text/csv'); };
   $('#lkCsv').onclick = () => { const id = curInst(); download(`${safeName(s.name)}-cables.csv`, 'switch_a,port_a,role_a,switch_b,port_b,role_b,media,label,source\r\n' + siteLinks().map(l => { const A = swById(l.a.sw), B = swById(l.b.sw); return [A?.hostname, l.a.port, stpPort(A, l.a.port, id)?.role, B?.hostname, l.b.port, stpPort(B, l.b.port, id)?.role, l.media, l.label, l.src].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','); }).join('\r\n'), 'text/csv'); };
   $('#clrData').onclick = async () => { if (!await confirmBox('Clear collected data', `Remove imported STP/LLDP data, LLDP-discovered switches and LLDP cables in <b>${esc(s.name)}</b>? Manually added switches, positions, hand-drawn cables and the map stay.`, 'Clear', true)) return;
     const stubIds = new Set(sws.filter(x => x.stub).map(x => x.id)); P.switches = P.switches.filter(x => !stubIds.has(x.id)); for (const x of siteSw()) { delete x.data; delete x.importedAt; }
     P.links = P.links.filter(l => l.siteId !== s.id || l.src === 'manual'); save(); render(); };
-  $('#resetAll').onclick = async () => { if (!await confirmBox('Reset everything', 'Delete all sites, switches, cables and maps from this browser? Save a project file first if you may need it.', 'Reset', true)) return; P = newProject(); ui.sel = null; save(true); render(); };
+  $('#resetAll').onclick = async () => { if (!await confirmBox('Reset everything', `Delete all sites, switches, cables and maps from this ${APP ? 'PC' : 'browser'}? Save a project file first if you may need it.`, 'Reset', true)) return; P = newProject(); ui.sel = null; save(true); render(); };
 }
 function saveProjectFile() { download(`${safeName(P.name)}-${new Date().toISOString().slice(0, 10)}.stp-topology.json`, JSON.stringify(P, null, 1), 'application/json'); }
 async function openProjectFile(file) {

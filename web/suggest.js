@@ -6,7 +6,7 @@
    FortiGate, so the fix is shown as FortiGate CLI and cannot be added to the wizard. */
 
 const SUG_LVL = { urgent: { n: 'Urgent', o: 0, sev: 'crit' }, rec: { n: 'Recommended', o: 1, sev: 'warn' }, nice: { n: 'Nice to have', o: 2, sev: 'info' } };
-const SUG_CFG = new Map();   // cfgId -> running-config text (read from the config store when the page opens)
+const SUG_CFG = new Map();   // cfgId -> running-config text (set on import, otherwise read from the config store)
 
 /** a FortiSwitch that a FortiGate manages over FortiLink: its config is pushed from the FortiGate */
 function sugFortiManaged(sw) {
@@ -26,6 +26,18 @@ async function sugLoadCfgs(sid = site().id) {
   let n = 0;
   for (const s of siteSw(sid)) { const id = s.data?.cfgId; if (!id || SUG_CFG.has(id)) continue; const t = await cfgStore.get(id); SUG_CFG.set(id, t || ''); n++; }
   return n > 0;
+}
+/** read the configs that are not read yet in the background, so the counts are right before the Suggestions page is opened */
+function sugEnsureCfgs() {
+  const sid = site().id;
+  if (ui._sugLoading || !siteSw(sid).some(x => x.data?.cfgId && !SUG_CFG.has(x.data.cfgId))) return;
+  ui._sugLoading = true;
+  sugLoadCfgs(sid).then(() => { ui._sugLoading = false; if (ui.tab === 'insights') renderSuggestions($('#main .page')); renderNav(); }, e => { ui._sugLoading = false; console.error(e); });
+}
+/** the report needs every running-config: wait for them before writing it */
+async function sugReport() {
+  const s = site(); await sugLoadCfgs(s.id);
+  download(`${safeName(s.name)}-suggestions.md`, suggestionsMarkdown(s), 'text/markdown');
 }
 const sugCfg = sw => (sw.data?.cfgId && SUG_CFG.get(sw.data.cfgId)) || '';
 
@@ -381,9 +393,8 @@ function sugAddDialog(sw, items, title) {
 /* ---------- the page ---------- */
 function renderSuggestions(pg) {
   const s = site(); ui.sugOpen ||= {}; ui.sugAdded ||= {}; ui.sugFix ||= {}; ui.sugFilter ||= 'all';
-  // read the running-configs (kept outside the project file) that are not read yet, then draw again
   const missing = siteSw(s.id).some(x => x.data?.cfgId && !SUG_CFG.has(x.data.cfgId));
-  if (missing && !ui._sugLoading) { ui._sugLoading = true; sugLoadCfgs(s.id).finally(() => { ui._sugLoading = false; if (ui.tab === 'insights') renderSuggestions(pg); renderNav(); }); }
+  sugEnsureCfgs();   // draws again when running-configs were read
   const { per, siteWide } = sugAll(s.id);
   const f = ui.sugFilter; const keep = it => f === 'all' || it.lvl === f;
   const sws = siteSw(s.id).filter(x => !x.kind || x.kind === 'switch');
@@ -445,7 +456,7 @@ function renderSuggestions(pg) {
   $$('[data-sgall]', pg).forEach(b => b.onclick = e => { e.preventDefault(); const sw = swById(b.dataset.sgall); const l = (per.get(sw.id) || []).filter(it => it.lvl !== 'nice' && sugCanQueue(sw, it)); sugAddDialog(sw, l, `${l.length} best-practice fixes`); });
   $('#sgExpand').onclick = () => $$('details.igrp', pg).forEach(d => { d.open = true; ui.sugOpen[d.dataset.sg] = true; });
   $('#sgCollapse').onclick = () => $$('details.igrp', pg).forEach(d => { d.open = false; ui.sugOpen[d.dataset.sg] = false; });
-  $('#sgMd').onclick = () => download(`${safeName(s.name)}-suggestions.md`, suggestionsMarkdown(), 'text/markdown');
+  $('#sgMd').onclick = sugReport;
   bindGoto(pg);
 }
 /** counts for the tab badge */
@@ -453,9 +464,11 @@ function sugCounts(sid = site().id) {
   const { per, siteWide } = sugAll(sid); const l = [...[...per.values()].flat(), ...siteWide];
   return { urgent: l.filter(x => x.lvl === 'urgent').length, rec: l.filter(x => x.lvl === 'rec').length };
 }
-function suggestionsMarkdown() {
-  const s = site(); const { per, siteWide } = sugAll(s.id);
-  let md = `# Suggestions – ${s.name}\n\nProject: ${P.name}  \nGenerated: ${new Date().toLocaleString()} by NETCOLLECT  \nDevices: ${siteSw().length} (${siteSw().filter(x => x.data).length} collected)\n\n`;
+function suggestionsMarkdown(s = site()) {
+  const { per, siteWide } = sugAll(s.id);
+  let md = `# Suggestions – ${s.name}\n\nProject: ${P.name}  \nGenerated: ${new Date().toLocaleString()} by NETCOLLECT  \nDevices: ${siteSw(s.id).length} (${siteSw(s.id).filter(x => x.data).length} collected)\n\n`;
+  const noCfg = siteSw(s.id).filter(x => x.data?.cfgId && !sugCfg(x)).map(x => x.hostname);
+  if (noCfg.length) md += `> The running-config of ${noCfg.join(', ')} could not be read on this PC, so suggestions may be missing for ${noCfg.length === 1 ? 'it' : 'them'}. Collect again for a complete report.\n\n`;
   const one = (sw, it) => { const c = sw ? sugCommands(sw, it) : { lines: it.lines || [], exec: [] };
     let o = `### ${SUG_LVL[it.lvl].n} – ${it.title}\n\n_${it.cat}_ – ${it.why || ''}\n\n`; if (it.list) o += '```\n' + it.list + '\n```\n\n';
     const t = sw && sugFortiManaged(sw) ? (Array.isArray(it.fg) && it.fg.some(r => r.fg?.length) ? sugFortiGateCli(sw, it.fg.filter(r => r.fg?.length)) : '') : [sw ? sugWrap(sw.vendor, c.lines) : c.lines.join('\n'), c.exec.join('\n')].filter(Boolean).join('\n\n');
