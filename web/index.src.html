@@ -417,9 +417,9 @@ a{text-decoration:none}a:hover{text-decoration:underline}
 .tb-group select{min-height:26px;padding:2px 6px;font-size:12.5px}
 .tb-ic{display:inline-flex;color:var(--muted);padding:0 1px 0 2px}
 .tb-find{position:relative;border:1px solid var(--border2);border-radius:var(--radius-sm);background:var(--bg);padding:0 0 0 8px!important;color:var(--muted)}
-.tb-group.tb-find{border-left:1px solid var(--border2)}
+.tb-group.tb-find{border-left:1px solid var(--border2);flex:1000 1 150px;max-width:280px}
 .tb-find:focus-within{border-color:var(--accent);box-shadow:var(--ring)}
-.tb-find input{border:none!important;background:transparent!important;box-shadow:none!important;width:250px;min-height:26px;padding:2px 8px 2px 6px;font-size:12.5px}
+.tb-find input{border:none!important;background:transparent!important;box-shadow:none!important;width:100%;min-width:0;min-height:26px;padding:2px 8px 2px 6px;font-size:12.5px}
 .tb-menu{position:relative}
 .tb-pop{position:absolute;top:calc(100% + 6px);left:0;z-index:30;min-width:220px;display:flex;flex-direction:column;gap:6px;padding:10px 12px;background:var(--panel2);border:1px solid var(--border2);border-radius:10px;box-shadow:var(--shadow-2);animation:pop .12s ease-out}
 .tb-pop[hidden]{display:none}
@@ -445,8 +445,11 @@ a{text-decoration:none}a:hover{text-decoration:underline}
 .legend[hidden]{display:none}
 aside.panel{box-shadow:-8px 0 24px rgba(0,0,0,.18)}
 .canvas-wrap{container-type:inline-size}
-@container (max-width:1240px){.toolbar .btn>span{display:none}.toolbar .btn{gap:3px}.tb-find input{width:150px}.tb-group select{max-width:150px}}
-@container (max-width:860px){.tb-find input{width:120px}.tb-group select{max-width:130px}}
+/* one line as long as possible: the search field gives way first, then the button texts, then the two lists. With the layout buttons there is less room */
+@container (max-width:1300px){.toolbar .btn>span{display:none}.toolbar .btn{gap:3px}.tb-group select{max-width:150px}}
+@container (max-width:1500px){.toolbar:has(#layoutBar:not(:empty)) .btn>span{display:none}.toolbar:has(#layoutBar:not(:empty)) .btn{gap:3px}}
+@container (max-width:1110px){.toolbar:has(#layoutBar:not(:empty)) select{max-width:110px}.toolbar:has(#layoutBar:not(:empty)) .tb-find{flex-basis:110px}}
+@container (max-width:960px){.tb-group.tb-find{flex-basis:110px}.tb-group select{max-width:110px}.toolbar{gap:6px}.tb-group+.tb-group{padding-left:6px}}
 /* tables: editable cells never cut their value off, row actions as icon buttons */
 table.t td select[data-f="role"]{min-width:112px}table.t td select[data-f="kind"]{min-width:124px}table.t td select[data-f="vendor"]{min-width:150px}
 .nowrap{white-space:nowrap}

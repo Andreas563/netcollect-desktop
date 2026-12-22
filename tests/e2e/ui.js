@@ -30,6 +30,19 @@ test('importing the same files again changes nothing', async () => {
   const { p, shut, end } = await open(); const imp = async () => { await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); return p.evaluate(() => [P.switches.length, P.links.length, JSON.stringify(sugCounts())].join(' / ')); }; const a = await imp(); assert.strictEqual(await imp(), a); await end();
 });
 
+test('topology: the toolbar stays on one line when a device panel opens', async () => {
+  const { p, end } = await open(); await p.evaluate(() => { loadDemo(); render(); go('topology'); });
+  for (const width of [1920, 1860, 1680, 1440]) for (const dirty of [false, true]) {
+    await p.setViewportSize({ width, height: 900 });
+    const r = await p.evaluate(dirty => {
+      ui.sel = { type: 'sw', id: siteSw()[0].id }; renderTopology($('#main')); updateLayoutBar(new Set(dirty ? [site().id] : []));
+      const ys = [...document.querySelectorAll('.toolbar>.tb-group')].filter(e => e.offsetWidth).map(e => { const b = e.getBoundingClientRect(); return (b.top + b.bottom) / 2; });
+      return { panel: $('#panel').offsetWidth, bar: !!$('#tbSaveLayout'), collect: !!$('#tbCollectAll'), off: Math.max(...ys) - Math.min(...ys), find: $('#tbFind').offsetWidth };
+    }, dirty);
+    assert(r.panel > 500 && r.bar === dirty && r.collect, JSON.stringify(r)); if (dirty && width === 1440) continue; // 880 px with the layout buttons too: two lines are fine
+    assert(r.off < 6, `${width} px${dirty ? ' with layout buttons' : ''}: the toolbar wraps ${JSON.stringify(r)}`); assert(r.find >= 80, 'the search field is too narrow');
+  } await end();
+});
 test('topology: cables are thicker the faster they are, in both layouts', async () => {
   const { p, end } = await open();
   const r = await p.evaluate(() => {
