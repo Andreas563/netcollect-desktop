@@ -30,6 +30,26 @@ test('importing the same files again changes nothing', async () => {
   const { p, shut, end } = await open(); const imp = async () => { await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); return p.evaluate(() => [P.switches.length, P.links.length, JSON.stringify(sugCounts())].join(' / ')); }; const a = await imp(); assert.strictEqual(await imp(), a); await end();
 });
 
+test('topology: cables are thicker the faster they are, in both layouts', async () => {
+  const { p, end } = await open();
+  const r = await p.evaluate(() => {
+    loadDemo(); render(); const by = h => siteSw().find(s => s.hostname === h), sp = (h, port, speed) => { const d = by(h).data; (d.ifs ||= {})[normPort(port)] = { port, speed, link: 'up' }; };
+    sp('ACC-A1', '49', '100'); sp('ACC-A2', '49', '1000FDx'); sp('CORE-01', '1/1/49', '10G'); drawTopo();
+    const find = (h, port) => siteLinks().find(l => [l.a, l.b].some(e => e.sw === by(h).id && normPort(e.port) === normPort(port)));
+    const line = (h, port) => { const e = document.querySelector(`#glinks [data-link="${find(h, port).id}"] .ln`); return [+e.getAttribute('stroke-width'), e.getAttribute('stroke')]; };
+    return { a: line('ACC-A1', '49'), b: line('ACC-A2', '49'), c: line('CORE-01', '1/1/49'), none: line('CORE-01', '1/1/51'), schem: [['ACC-A1', '49'], ['ACC-A2', '49'], ['CORE-01', '1/1/49']].map(x => schemCableW(find(...x).id)), legend: document.querySelector('#legend').innerText };
+  });
+  assert(r.a[0] < r.b[0] && r.b[0] < r.c[0] && r.schem[0] < r.schem[1] && r.schem[1] < r.schem[2], JSON.stringify(r)); assert.strictEqual(new Set([r.a[1], r.b[1], r.c[1]]).size, 3, 'colours'); assert.strictEqual(r.none[0], 2.2); assert.match(r.legend, /100M\s+1G\s+10G/); await end();
+});
+test('topology: a touchpad pinch zooms the drawing around the fingers, never the page', async () => {
+  const { p, end } = await open(); await p.evaluate(() => { loadDemo(); render(); }); await sleep(400);
+  const cdp = await p.context().newCDPSession(p), r = await p.evaluate(() => { const r = document.querySelector('#svg').getBoundingClientRect(); return { x: Math.round(r.x + r.width / 3), y: Math.round(r.y + r.height / 3) }; });
+  const look = () => p.evaluate(({ x, y }) => ({ k: site().view.k, w: toWorld({ clientX: x, clientY: y }), page: visualViewport.scale, dpr: devicePixelRatio }), r);
+  const pinch = async f => { await cdp.send('Input.synthesizePinchGesture', { x: r.x, y: r.y, scaleFactor: f, relativeSpeed: 400, gestureSourceType: 'mouse' }); await sleep(300); };
+  const a = await look(); await pinch(1.5); const b = await look(); await pinch(0.5); const c = await look();
+  assert(b.k > a.k * 1.2, `spread: ${a.k} -> ${b.k}`); assert(c.k < b.k * 0.8, `pinch: ${b.k} -> ${c.k}`); assert(Math.hypot(b.w.x - a.w.x, b.w.y - a.w.y) < 2, 'the point under the fingers stays'); for (const x of [b, c]) assert(x.page === 1 && x.dpr === a.dpr, 'the page itself was zoomed');
+  await p.evaluate(() => go('switches')); await sleep(300); await pinch(2); assert.strictEqual(await p.evaluate(() => visualViewport.scale), 1, 'another page was zoomed'); await end();
+});
 test('topology: a right click opens only the menu, a left click opens the panel', async () => {
   const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
   await p.evaluate(() => { ui.pingWin = false; ui.sel = null; ui.multi.clear(); go('topology'); }); await sleep(500); await shut();

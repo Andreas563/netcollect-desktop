@@ -744,6 +744,8 @@ function computeSchematic(sws) {
   for (const s of sws) if (s.kind === 'ap') { const n = neighborsOf(s.id)[0]; const p = n && pos[n.other.sw]; pos[s.id] = p ? { x: p.x + 60, y: p.y + 20 } : { x: 0, y: row * rowH }; }
   return pos;
 }
+/** cable width by speed, thinner than in the free layout because the rows are close */
+const schemCableW = id => { const l = P.links.find(x => x.id === id); return l ? +(cableSpeed(l).w * 0.7).toFixed(1) : 1.6; };
 function drawSchematic() {
   const s = site(), id = curInst(), sel = ui.sel, th = TH();
   const sws = siteSw().filter(x => !schemHidden(x));
@@ -763,7 +765,7 @@ function drawSchematic() {
     const col = C.data ? RC[regionKey(C)] : '#6b7785';
     const pi = ports[c] || {}; const isSel = sel?.type === 'link' && sel.id === pi.link;
     const d = b.l > a.r ? `M${a.r} ${Pp.y}H${xm}V${C.y}H${b.l}` : `M${Pp.x} ${a.b}V${(a.b + b.t) / 2}H${C.x}V${b.t}`;
-    L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${pi.link}"><path d="${d}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d}" stroke="${isSel ? '#ffffff' : col}" stroke-opacity="${isSel ? 1 : .8}" stroke-width="${isSel ? 2.4 : 1.6}" fill="none"/></g>`;
+    L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${pi.link}"><path d="${d}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d}" stroke="${isSel ? '#ffffff' : col}" stroke-opacity="${isSel ? 1 : .8}" stroke-width="${Math.max(isSel ? 2.4 : 0, pi.link ? schemCableW(pi.link) : 1.6)}" fill="none"/></g>`;
     if (badgeOn('bSchemPorts') && (pi.mine || pi.theirs) && b.l > a.r) E += `<text x="${b.l - 20}" y="${C.y - 4}" text-anchor="end" font-size="9" fill="${th.sub}" style="paint-order:stroke;stroke:${th.canvas};stroke-width:3px">${esc([pi.mine, pi.theirs].filter(Boolean).join(' → port '))}</text>`;
   }
   // other cables: blocked = red dashed with ✕, others = thin grey dashed
@@ -787,7 +789,7 @@ function drawSchematic() {
       const Lf = box(A).r < box(B).l ? A : B, Rt = Lf === A ? B : A, a2 = box(Lf), b2 = box(Rt);
       const xm = b2.l - 26 > a2.r + 6 ? b2.l - 26 : (a2.r + b2.l) / 2; const d2 = `M${a2.r} ${Lf.y + 7}H${xm}V${Rt.y + 7}H${b2.l}`;
       const col2 = Rt.data ? RC[regionKey(Rt)] : '#6b7785';
-      L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d2}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d2}" stroke="${isSel ? '#ffffff' : col2}" stroke-opacity=".8" stroke-width="1.6" fill="none"/><title>${esc(A.hostname)} ${esc(l.a.port || '')} ↔ ${esc(B.hostname)} ${esc(l.b.port || '')}</title></g>`;
+      L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d2}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d2}" stroke="${isSel ? '#ffffff' : col2}" stroke-opacity=".8" stroke-width="${schemCableW(l.id)}" fill="none"/><title>${esc(A.hostname)} ${esc(l.a.port || '')} ↔ ${esc(B.hostname)} ${esc(l.b.port || '')}</title></g>`;
       continue;
     }
     if (pairUp) {
@@ -795,12 +797,12 @@ function drawSchematic() {
       const a2 = box(Pp), b2 = box(C); if (b2.l > a2.r) {
         const xm = b2.l - 16; const d2 = `M${a2.r} ${Pp.y}H${xm}V${C.y}H${b2.l}`;
         const col2 = C.data ? RC[regionKey(C)] : '#6b7785';
-        L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d2}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d2}" stroke="${isSel ? '#ffffff' : col2}" stroke-opacity=".8" stroke-width="1.6" fill="none"/><title>MC-LAG uplink ${esc(C.hostname)} → ${esc(Pp.hostname)}</title></g>`;
+        L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d2}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d2}" stroke="${isSel ? '#ffffff' : col2}" stroke-opacity=".8" stroke-width="${schemCableW(l.id)}" fill="none"/><title>MC-LAG uplink ${esc(C.hostname)} → ${esc(Pp.hostname)}</title></g>`;
         continue;
       }
     }
     const col = blk ? '#e5574f' : '#7d8a98';
-    L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d}" stroke="${isSel ? '#ffffff' : col}" stroke-width="${blk ? 1.6 : 1.1}" stroke-dasharray="${blk ? '6 5' : '3 4'}" fill="none" opacity="${blk ? .95 : .6}"/>
+    L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d}" stroke="${isSel ? '#ffffff' : col}" stroke-width="${blk ? schemCableW(l.id) : 1.1}" stroke-dasharray="${blk ? `${(4.4 + schemCableW(l.id)).toFixed(1)} 5` : '3 4'}" fill="none" opacity="${blk ? .95 : .6}"/>
       <title>${esc(A.hostname)} ${esc(l.a.port || '')} ↔ ${esc(B.hostname)} ${esc(l.b.port || '')}${blk ? `\nBlocked on ${blk[0].hostname} port ${blk[2]} (${blk[1].role}/${blk[1].state}) – alternate path` : '\nNot part of the active tree for ' + id}</title></g>`;
     if (blk) {
       const [S2, , port] = blk; const bb = box(S2); const ex = S2 === A ? ax : bx, ey = S2.y, dir = (S2 === A ? cx1 : cx2) > ex ? 1 : -1;
@@ -831,7 +833,7 @@ function drawSchematic() {
   drawMinimap();
   const lg = $('#legend');
   if (lg) lg.innerHTML = `<b style="margin-right:6px">Regions</b>${Object.entries(RC).map(([k, c]) => `<span style="display:inline-flex;align-items:center;gap:4px;margin-right:10px"><span style="width:10px;height:10px;border-radius:2px;background:${c}"></span>${esc(k)}</span>`).join('')}
-    <span style="margin-left:6px"><span style="color:#e5574f;font-weight:800">✕ - - -</span> blocked / alternate path</span><span style="margin-left:10px;color:#7d8a98">· · · other cable</span><span class="muted" style="margin-left:10px">Instance ${esc(id)}</span>`;
+    <span style="margin-left:6px"><span style="color:#e5574f;font-weight:800">✕ - - -</span> blocked / alternate path</span><span style="margin-left:10px;color:#7d8a98">· · · other cable</span>${cableSpeedLegend(siteLinks(), 0.7, '#7d8a98')}<span class="muted" style="margin-left:10px">Instance ${esc(id)}</span>`;
 }
 function isRootSw(S, id = curInst()) { return rootInfo(S.siteId, id).sw?.id === S.id; }
 const samePort = (a, b) => normPort(a) === normPort(b);
