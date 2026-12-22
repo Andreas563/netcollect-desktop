@@ -12,6 +12,8 @@ for (const k of ['switch', 'firewall', 'ap', 'router']) {
   assert.strictEqual(src, 'Fortinet', 'Fortinet ' + k); assert(/image=data:image\/svg\+xml,[A-Za-z0-9+/=]+;/.test(st), 'Fortinet image ' + k);
 }
 assert.strictEqual(dioIcon({ vendor: 'aruba', kind: 'switch' })[3], 'tile');
+assert(/prIcon=workgroup_switch;/.test(dioIcon({ vendor: 'ciscosb', kind: 'switch' })[0]), 'Cisco Small Business');
+for (const v of ['juniper', 'extreme', 'voss', 'comware']) assert.strictEqual(dioIcon({ vendor: v, kind: 'switch' })[3], 'tile', v);
 assert.strictEqual(dioIcon({ vendor: 'cisco', kind: 'switch', stub: true })[3], 'tile', 'not collected = dashed tile');
 assert(!/;base64,/.test(dioIcon({ vendor: 'arubacx' })[0]), 'no ";" inside a style value');
 assert.strictEqual(dioPanel({ kind: 'switch', sku: 'JL260A' }).style.split(';')[0], 'shape=mxgraph.rack.hpe_aruba.switches.jl260a_aruba_2930f_48g_4sfp_switch');

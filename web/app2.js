@@ -213,6 +213,7 @@ function renderTopology(m) {
               <button class="btn sm" id="tbPng" title="Image for reports and e-mail">PNG image</button>
               <button class="btn sm" id="tbSvg" title="Scalable vector image">SVG vector</button>
               <button class="btn sm" id="tbDrawio" title="Export to draw.io / diagrams.net with vendor icons (Cisco, Fortinet, Aruba)">draw.io diagram…</button>
+              <button class="btn sm" id="tbNetbox" title="CSV files for NetBox's Import pages: sites, devices, interfaces, VLANs, IP addresses and cables">NetBox import…</button>
             </div></div>
         </div>
       </div>
@@ -281,6 +282,7 @@ function bindTopo() {
   $('#tbPng').onclick = () => exportImage('png');
   $('#tbSvg').onclick = () => exportImage('svg');
   $('#tbDrawio').onclick = () => drawioDialog();
+  $('#tbNetbox').onclick = () => netboxDialog();
   const svg = $('#svg');
   svg.addEventListener('pointerdown', onDown);
   svg.addEventListener('pointermove', onMove);
