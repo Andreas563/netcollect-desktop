@@ -87,3 +87,4 @@ require('./test-vendors.js');
   assert.strictEqual(f.ports.port3.allowedAll, true, 'allowed-vlans-all from show full-configuration');
   assert(f.cfgText && f.cfgText.includes('set hostname'), 'running config is "show", not the full-configuration table');
   console.log('ok - FortiSwitch interface table view + allowed-vlans-all'); }
+require('./test-netbox.js');

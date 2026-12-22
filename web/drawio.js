@@ -55,11 +55,11 @@ const DIO_C19_ROUND = 'points=[[0.5,0,0],[1,0.5,0],[0.5,1,0],[0,0.5,0],[0.145,0.
 /** icon of a device: [style, width, height, source] */
 function dioIcon(n) {
   const kind = ['router', 'firewall', 'ap'].includes(n.kind) ? n.kind : 'switch';
-  if (n.vendor === 'cisco' && !n.stub) {
+  if ((n.vendor === 'cisco' || n.vendor === 'ciscosb') && !n.stub) {
     if (kind === 'router') return [DIO_C19_ROUND + DIO_C19 + 'shape=mxgraph.cisco19.rect;prIcon=router;', 50, 50, 'Cisco 19'];
     if (kind === 'firewall') return [DIO_C19_RECT + DIO_C19 + 'shape=mxgraph.cisco19.rect;prIcon=firewall;', 64, 50, 'Cisco 19'];
     if (kind === 'ap') return ['points=[[0.03,0.36,0],[0.18,0,0],[0.5,0.34,0],[0.82,0,0],[0.97,0.36,0],[1,0.67,0],[0.975,0.975,0],[0.5,1,0],[0.025,0.975,0],[0,0.67,0]];' + DIO_C19 + 'shape=mxgraph.cisco19.wireless_access_point2;', 50, 50, 'Cisco 19'];
-    const ic = /^N\d|NEXUS/i.test(n.model || '') ? 'nexus_9300' : n.l3 ? 'l3_switch' : 'l2_switch';
+    const ic = n.vendor === 'ciscosb' ? 'workgroup_switch' : /^N\d|NEXUS/i.test(n.model || '') ? 'nexus_9300' : n.l3 ? 'l3_switch' : 'l2_switch';
     return [DIO_C19_RECT + DIO_C19 + 'shape=mxgraph.cisco19.rect;prIcon=' + ic + ';', 50, 50, 'Cisco 19'];
   }
   const img = (url, w, h) => `shape=image;html=1;verticalLabelPosition=bottom;verticalAlign=top;labelBackgroundColor=none;imageAspect=0;aspect=fixed;image=${dioImg(url)};`;
