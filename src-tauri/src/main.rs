@@ -216,6 +216,9 @@ fn main() {
                 .min_inner_size(900.0, 600.0)
                 .center()
                 .visible(!background)
+                // without this WebView2 swallows a touchpad pinch, and the topology cannot zoom with it.
+                // The page itself stops the browser from zooming the whole window (web/app3.js).
+                .zoom_hotkeys_enabled(true)
                 .on_navigation(|u| { let ok = own_page(u); if !ok { ncore::log::warn(&format!("blocked navigation to {u}")); } ok })
                 .on_new_window(|u, _| { ncore::log::warn(&format!("blocked a new window for {u}")); tauri::webview::NewWindowResponse::Deny })
                 .build()?;
