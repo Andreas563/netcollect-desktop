@@ -291,7 +291,6 @@ function bindTopo() {
   svg.addEventListener('pointerup', onUp);
   svg.addEventListener('pointercancel', onUp);
   svg.addEventListener('wheel', onWheel, { passive: false });
-  svg.addEventListener('contextmenu', e => e.preventDefault());
   window.svgMenu = (target, x, y) => {
     const e = { target, clientX: x, clientY: y };
     const n = e.target.closest?.('[data-node]'), lk = e.target.closest?.('[data-link]');
@@ -730,6 +729,10 @@ function deviceActions(sw) {
   acts.push({ key: 'remove', label: 'Remove', cls: 'danger', fn: () => deleteSwitch(sw.id) });
   return acts;
 }
+/* The browser's own right-click menu (Back, Refresh, Print …) never opens, except in text fields, where it has cut, copy and paste.
+   Windows sends contextmenu after the button is released: by then our menu can lie under the pointer, so the whole page is covered. */
+const TEXT_FIELD = 'textarea, [contenteditable=""], [contenteditable=true], input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=color], [type=file])';
+document.addEventListener('contextmenu', e => { if (!e.target.closest?.(TEXT_FIELD)) e.preventDefault(); }, true);
 function showCtx(x, y, items, title) {
   hideCtx();
   const m = document.createElement('div'); m.className = 'ctx'; m.id = 'ctxMenu';
