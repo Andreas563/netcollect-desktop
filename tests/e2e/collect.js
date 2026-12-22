@@ -1,14 +1,23 @@
 // The collector against simulated switches. One at a time: the program runs one collection at once.
-const { app, test, runAll, assert } = require('./lib'); const { campus } = require('./sim');
+const { app, test, runAll, assert } = require('./lib'); const { campus, Replay } = require('./sim');
 let A, net = 0;
 const login = { username: 'admin', password: 'Sim-pw-1' };
 const collect = async (sws, x = {}) => A.job((await A.api('/api/collect', { siteId: 's', siteName: 'E2E' + net, ...login, hosts: sws.map(s => ({ ip: s.ip, hostname: '', vendor: '' })), ...x })).id);
-const READONLY = /^(show |display |get |terminal (length|width) |no page$|screen-length disable$|enable$|exit$|quit$|logout$)/;
+const READONLY = /^(show |display |get |terminal (length|width) |terminal (datadump|more disable)$|set cli screen-(length|width) 0$|no page$|screen-length disable$|enable$|exit$|quit$|logout$)/;
 const one = async (k, o) => { const s = campus(`127.0.${++net}`, o)[k]; await s.listen(); return s; };
 const cfgOf = (j, i = 0) => j.outputs[i].text;
 for (const k of ['core', 'cx', 'cw', 'pv']) test(`${k}: collect - vendor found, complete, read-only`, async () => {
   const s = await one(k); const j = await collect([s]); assert.strictEqual(j.items[0].status, 'done', JSON.stringify(j.items)); assert.strictEqual(j.items[0].vendor, s.vendor);
   for (const l of s.text().split('\n').filter(x => x.trim())) assert(cfgOf(j).includes(l), 'missing line: ' + l); assert(!s.log.some(c => !READONLY.test(c)), 'not read-only: ' + s.log.filter(c => !READONLY.test(c))); s.close();
+});
+// Juniper, Extreme, Cisco Small Business and Nexus: found without being told the vendor, every section of the sample comes back complete
+for (const [file, vendor] of [['juniper', 'juniper'], ['extreme', 'extreme'], ['voss', 'voss'], ['ciscosb', 'ciscosb'], ['nxos', 'cisco']]) test(`${file}: collect - vendor found, complete, read-only`, async () => {
+  const s = new Replay({ vendor, file, ip: `127.0.${++net}.1` }); await s.listen(); const j = await collect([s]);
+  assert.strictEqual(j.items[0].status, 'done', JSON.stringify(j.items)); assert.strictEqual(j.items[0].vendor, vendor); assert.strictEqual(j.items[0].hostname, s.hostname);
+  const t = cfgOf(j).split('\n').map(l => l.trimEnd());
+  for (const [c, ls] of s.cmds) if (!/interface ge-0\/0\/10$/.test(c)) for (const l of ls) assert(!l.trim() || t.includes(l.trimEnd()), `${c}: missing line: ${l}`);
+  assert(!/press <space>|--more--|\(more\)/i.test(cfgOf(j)), 'pager text left in the output'); assert(!s.log.some(c => !READONLY.test(c)), 'not read-only: ' + s.log.filter(c => !READONLY.test(c)));
+  if (vendor === 'extreme') assert(/^#STPCOLLECT unsaved=yes$/m.test(cfgOf(j)), 'unsaved changes from the prompt'); s.close();
 });
 test('collect: --More-- that cannot be switched off', async () => { const s = await one('core', { fault: { pager: true } }); s.fault.refuse = /^terminal length/; for (let i = 100; i < 160; i++) s.running.vlans.set(i, 'V' + i); const j = await collect([s]); for (let i = 100; i < 160; i++) assert(cfgOf(j).includes(`name V${i}`), `VLAN ${i} is missing`); assert(!/--More--/.test(cfgOf(j))); s.close(); });
 test('collect: slow output', async () => { const s = await one('cx', { fault: { slow: 60 } }); const j = await collect([s]); assert.strictEqual(j.items[0].status, 'done'); assert(cfgOf(j).includes('vlan trunk allowed 10,20')); s.close(); });

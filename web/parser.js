@@ -1,4 +1,6 @@
-/* ===================== Switch log parser (Cisco / Aruba / AOS-CX / FortiSwitch / H3C-HPE Comware) ===================== */
+/* ===================== Switch log parser (Cisco / Aruba / AOS-CX / FortiSwitch / H3C-HPE Comware) =====================
+   Juniper, Extreme and Cisco Small Business are read by vendors.js, which build.py puts in front of this file */
+if (typeof module !== 'undefined') globalThis.VendorX ||= require('./vendors.js');
 const Parser = (() => {
   const ROLE = { root: 'Root', desg: 'Designated', designated: 'Designated', altn: 'Alternate', alternate: 'Alternate',
     back: 'Backup', backup: 'Backup', mstr: 'Master', master: 'Master', disabled: 'Disabled', disa: 'Disabled', 'root-inc': 'Inconsistent', desi: 'Designated', alte: 'Alternate', mast: 'Master' };
@@ -9,7 +11,7 @@ const Parser = (() => {
   // tables ("XGE1/0/49"): both give the same key
   const IFMAP = [[/^tengigabitethernet/i, 'te'], [/^twentyfivegige?/i, 'twe'], [/^fortygigabitethernet/i, 'fo'],
     [/^hundredgige?/i, 'hu'], [/^gigabitethernet/i, 'gi'], [/^fastethernet/i, 'fa'], [/^port-channel/i, 'po'],
-    [/^ethernet/i, 'eth'], [/^appgigabitethernet/i, 'ap'],
+    [/^(?:twopoint)?fivegigabitethernet/i, 'fi'], [/^ethernet/i, 'eth'], [/^appgigabitethernet/i, 'ap'],
     [/^ten-gigabitethernet/i, 'te'], [/^xge(?=\d)/i, 'te'], [/^twenty-fivegige/i, 'twe'], [/^wge(?=\d)/i, 'twe'], [/^fortygige/i, 'fo'], [/^fge(?=\d)/i, 'fo'],
     [/^hge(?=\d)/i, 'hu'], [/^m-gigabitethernet/i, 'mge'], [/^ge(?=\d)/i, 'gi'], [/^bridge-aggregation/i, 'bagg'], [/^route-aggregation/i, 'ragg'],
     [/^vlan-interface/i, 'vlan'], [/^loopback/i, 'loopback']];
@@ -17,7 +19,8 @@ const Parser = (() => {
   const normPort = p => {
     let s = String(p || '').trim();
     for (const [re, r] of IFMAP) if (re.test(s)) { s = s.replace(re, r); break; }
-    return s.toLowerCase().replace(/\s+/g, '');
+    // Junos: "ge-0/0/1.0" is unit 0 of the port "ge-0/0/1"
+    return s.toLowerCase().replace(/\s+/g, '').replace(/^((?:ge|xe|et|mge|fte)-\d+\/\d+\/\d+(?::\d+)?|ae\d+)\.\d+$/, '$1');
   };
   const normMac = m => {
     if (!m) return '';
@@ -47,7 +50,8 @@ const Parser = (() => {
 
   // ---------------------------------------------------------------- sections
   // "SW1# show …", "SW1(config)# …", Comware "<SW1> display …" / "[SW1] display …"
-  const CMD_RE = /^\s*[<\[]?([A-Za-z0-9_.\-\/]+(?:\s*\([^)]*\))?)\s*[#>\]]\s*((?:show|get|diagnose|display|sh)\b.*)$/i;
+  // Junos "user@SW1> show …", EXOS "* SW1.12 # show …" / "Slot-1 SW1.3 # show …", VOSS "SW1:1# show …"
+  const CMD_RE = /^\s*(?:\* ?)?(?:Slot-\d+ )?[<\[]?(?:[\w.\-]+@(?=[\w.\-]+>))?([A-Za-z0-9_.\-\/]+(?::\d+(?=#))?(?:\s*\([^)]*\))?)\s*[#>\]]\s*((?:show|get|diagnose|display|sh)\b.*)$/i;
   function sections(text) {
     const lines = text.replace(/\r\n?/g, '\n').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split('\n');
     const out = [];
@@ -60,7 +64,7 @@ const Parser = (() => {
       const m = line.match(CMD_RE);
       if (m) {
         out.push(cur);
-        cur = { cmd: m[2].trim().replace(/\s+/g, ' ').toLowerCase(), prompt: m[1].replace(/\s*\(.*\)/, '').trim(), lines: [] };
+        cur = { cmd: m[2].trim().replace(/\s+/g, ' ').toLowerCase(), prompt: m[1].replace(/\s*\(.*\)/, '').replace(/:\d+$/, '').trim(), lines: [] };
       } else cur.lines.push(line);
     }
     out.push(cur);
@@ -70,6 +74,11 @@ const Parser = (() => {
 
   function detectVendor(text, meta) {
     if (meta.vendor && meta.vendor !== 'auto') return meta.vendor;
+    if (/^JUNOS |^Junos: |^\s*root authentication \{|^## Last (commit|changed):/m.test(text)) return 'juniper';
+    // (what the switch says about itself, not what a neighbour's LLDP description says)
+    if (/^\s*SysDescr\s*:\s*VSP-|^#\s*box type\s*:|#\s*show sys-info/im.test(text)) return 'voss';
+    if (/^Image\s*:.*(ExtremeXOS|Switch Engine)|#\s*show stpd|^configure snmp sysName/im.test(text)) return 'extreme';
+    if (/^config-file-header$|SW version\s+\d+\.\d+.*\( date|Active-image:\s*flash:/im.test(text)) return 'ciscosb';
     if (/Comware Software|display current-configuration|display stp brief|^\s*sysname\s/im.test(text)) return 'comware';
     if (/AOS-CX|ArubaOS-CX|!Version AOS-CX|show lldp neighbor-info/i.test(text)) return 'arubacx';
     if (/Configuration Editor; Created on release|Image stamp|show lldp info remote-device|ProCurve/i.test(text)) return 'aruba';
@@ -195,7 +204,7 @@ const Parser = (() => {
       if (/^\S/.test(line) && (m = t.match(/^spanning-tree bpdu-guard timeout\s+(\d+)/i))) { r.stp.bpduTimeout = +m[1]; continue; }
       if (/^errdisable recovery cause (bpduguard|all)\b/i.test(t)) r.stp.errRecBpdu = true;
       if ((m = t.match(/^errdisable recovery interval\s+(\d+)/i))) r.stp.errRecInterval = +m[1];
-      if (/^spanning-tree portfast (edge )?bpdufilter default/i.test(t)) r.stp.bpduFilterDefault = true;
+      if (/^spanning-tree (portfast|port type)( edge)? bpdufilter default/i.test(t)) r.stp.bpduFilterDefault = true;
       // time / NTP
       if (/^\S/.test(line)) {
         if ((m = t.match(/^s?ntp server\s+(?:priority\s+\d+\s+)?(?:vrf\s+\S+\s+)?(?:ip-address\s+)?([\w.:\-]+)/i)) && !/^(enable|disable|authentication|trusted)$/i.test(m[1])) { if (!r.ntp.servers.includes(m[1])) r.ntp.servers.push(m[1]); }
@@ -207,8 +216,8 @@ const Parser = (() => {
         if ((m = t.match(/^(?:time daylight-time-rule|clock summer-time)\s+(.+)/i))) r.ntp.dst = m[1].trim();
       }
       if (/^\S/.test(line) && (m = t.match(/^snmp-server (?:system-)?location\s+"?([^"]+?)"?\s*$/i))) r.location = m[1].trim();
-      if (/^spanning-tree portfast (edge )?default/i.test(t)) r.stp.portfastDefault = true;
-      if (/^spanning-tree portfast (edge )?bpduguard default/i.test(t)) r.stp.bpduGuardDefault = true;
+      if (/^spanning-tree (portfast (edge )?|port type edge )default/i.test(t)) r.stp.portfastDefault = true;
+      if (/^spanning-tree (portfast|port type)( edge)? bpduguard default/i.test(t)) r.stp.bpduGuardDefault = true;
       // ProVision global port-list stp settings
       if (vendor === 'aruba' && (m = t.match(/^spanning-tree\s+([A-Za-z]*\d[\w\-,\/]*)\s+(admin-edge-port|bpdu-protection|root-guard|loop-guard|tcn-guard|bpdu-filter)/i))) {
         for (const p of expandPorts(m[1])) {
@@ -297,7 +306,7 @@ const Parser = (() => {
       if (cur) {
         if ((m = t.match(/^(?:description|name)\s+"?(.*?)"?$/i))) cur.desc = m[1];
         else if (/^shutdown$|^disable$/i.test(t)) cur.shutdown = true;
-        else if (/spanning-tree port-type admin-edge|spanning-tree portfast(?! disable)|spanning-tree portfast edge/i.test(t)) cur.edge = true;
+        else if (/spanning-tree port-type admin-edge|spanning-tree port type edge\b(?! bpdu)|spanning-tree portfast(?! disable)|spanning-tree portfast edge/i.test(t)) cur.edge = true;
         else if ((m = t.match(/^spanning-tree bpdu-guard timeout\s+(\d+)/i))) cur.bpduTimeout = +m[1];
         else if (/spanning-tree bpdufilter enable|spanning-tree bpdu-filter/i.test(t)) cur.bpduFilter = true;
         else if (/spanning-tree bpdu-guard|spanning-tree bpduguard enable|bpdu-protection/i.test(t)) cur.bpduGuard = true;
@@ -559,7 +568,7 @@ const Parser = (() => {
     [/^(platform|system description|system descr|neighbor system-description|neighbor chassis-description)$/, 'platform'],
   ];
   function lldpFromDetail(lines) {
-    const res = []; let cur = null;
+    const res = []; let cur = null, nxl = false;
     const flush = () => { if (cur && cur.local && (cur.sysName || cur.chassis)) res.push(cur); };
     for (const raw of lines) {
       let t = raw.trim(); let m;
@@ -575,9 +584,11 @@ const Parser = (() => {
       m = t.match(/^([A-Za-z][\w \-()\/]*?)\s*:\s*(.*)$/);
       if (!m) continue;
       const key = m[1].toLowerCase().replace(/\s+/g, ' ').trim(); const val = m[2].trim();
+      if (key === 'local port id' && cur && cur.chassis && !cur.local) { cur.local = val; nxl = true; continue; }   // NX-OS: after the chassis and port ID
       const map = KEYMAP.find(([re]) => re.test(key));
       if (!map) continue;
       const f = map[1];
+      if (key === 'chassis id' && cur && cur.chassis && cur.local && nxl) { flush(); cur = { chassis: val }; continue; }
       if (f === 'local' || (f === 'sysName' && key === 'device id')) {
         if (f === 'sysName') { flush(); cur = { sysName: val }; continue; }
         if (key === 'port' && cur && cur.local && !cur.sysName) { cur.local = val; continue; }
@@ -608,7 +619,8 @@ const Parser = (() => {
         ex._nm = shortName((ex.sysName || '').replace(/\.\.\.$/, ''));
       } else out.push({ ...n, key, chassisMac: mac, _nm: nm });
     }
-    return out.map(n => { const { _nm, ...r } = n; return { ...r, isSwitch: (/\b(B|Bridge|Switch)\b/i.test(n.caps || '') || (/^[A-Z]{1,6}$/.test(n.caps || '') && n.caps.includes('B'))) && !/WLAN|Phone|Station/i.test(n.caps || '') }; });
+    return out.map(n => { const { _nm, ...r } = n; if (/^\d{3,}$/.test(r.portId || '') && /^(ge|xe|et|mge)-\d+\/\d+\/\d+/.test(r.portDesc || '')) r.portId = r.portDesc;   // Junos sends its SNMP index as the port ID
+      return { ...r, isSwitch: (/\b(B|Bridge|Switch)\b/i.test(n.caps || '') || (/^[A-Z]{1,6}$/.test(n.caps || '') && n.caps.includes('B'))) && !/WLAN|Phone|Station/i.test(n.caps || '') }; });
   }
 
   // ---------------------------------------------------------------- version / system
@@ -625,6 +637,13 @@ const Parser = (() => {
     if ((m = t.match(/Serial Number\s*:\s*(\S+)/i)) || (m = t.match(/System Serial Number\s*:\s*(\S+)/i)) || (m = t.match(/Serial-Number\s*:\s*(\S+)/i))) r.serial = m[1];
     if ((m = t.match(/(?:Base MAC Addr(?:ess)?|System MAC|Base Ethernet MAC Address)\s*:\s*(\S+)/i))) r.baseMac = normMac(m[1]);
     if ((m = t.match(/Hostname\s*:\s*(\S+)/i))) r.hostname = m[1];
+    // Cisco NX-OS: "NXOS: version 9.3(8)" (older: "system:    version 6.0(2)"), "cisco Nexus9000 C93180YC-EX chassis"
+    if (/NX-?OS|Nexus/i.test(t)) {
+      if ((m = t.match(/^\s*(?:NXOS|system|kickstart):\s+version\s+(\S+)/im))) r.version = 'NX-OS ' + m[1];
+      if ((m = t.match(/^\s*cisco\s+(Nexus\S*(?:\s+\S+)??)\s+(?:\([^)]*\)\s+)?chassis/im))) r.model = m[1];
+      if ((m = t.match(/Processor Board ID\s+(\S+)/i))) r.serial = m[1];
+      if ((m = t.match(/Device name\s*:\s*(\S+)/i))) r.hostname = m[1];
+    }
     // Comware: "H3C Comware Software, Version 7.1.064, Release 3208P05" / "HPE FF 5940 48XGT 6QSFP+ Switch uptime is …";
     // "display device manuinfo": DEVICE_NAME, DEVICE_SERIAL_NUMBER, MAC_ADDRESS (first slot)
     if ((m = t.match(/Comware Software,?\s+Version\s+([\d.]+),\s*(?:Release|ESS|Feature)\s+(\S+)/i))) r.version = m[1] + ', Release ' + m[2];
@@ -649,8 +668,8 @@ const Parser = (() => {
         o.duplex = /HDx/i.test(m[6]) ? 'half' : /FDx/i.test(m[6]) ? 'full' : ''; o.speed = (m[6].match(/^(\d+)/) || [])[1] || ''; continue;
       }
       // Cisco 'show interfaces status'
-      if ((m = t.match(/^((?:Gi|Te|Fa|Twe|Tw|Fo|Hu|Et|Ap)\S*)\s+(.*?)\s*(connected|notconnect|disabled|err-disabled|inactive|monitoring|sfpAbsent|xcvrAbsen)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)$/))) {
-        const o = get(m[1]); o.link = m[3] === 'connected' ? 'up' : 'down'; o.state = m[3]; o.duplex = /half/i.test(m[5]) ? 'half' : /full/i.test(m[5]) ? 'full' : '';
+      if ((m = t.match(/^((?:Gi|Te|Fa|Twe|Tw|Fo|Hu|Et|Ap)\S*)\s+(.*?)\s*(connected|notconnect|notconnec|disabled|err-disabled|inactive|monitoring|sfpAbsent|xcvrAbsen|xcvrInval|noOperMem|channelDo|suspended|suspnd|linkFlapE|bpduGuard|errDisabl|down)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)$/))) {
+        const o = get(m[1]); o.link = m[3] === 'connected' ? 'up' : 'down'; o.state = /^(errDisabl|bpduGuard|linkFlapE)$/.test(m[3]) ? 'err-disabled' : m[3]; o.duplex = /half/i.test(m[5]) ? 'half' : /full/i.test(m[5]) ? 'full' : '';
         o.speed = m[6].replace(/^a-/, ''); o.type = m[7].trim(); continue;
       }
       // FortiSwitch 'diagnose switch physical-ports summary': portname status tpid vlan duplex speed flags discard
@@ -680,6 +699,11 @@ const Parser = (() => {
       if ((m = t.match(/^(\d+) packets output, (\d+) bytes/))) { o.txPkts = +m[1]; o.txBytes = +m[2]; continue; }
       if ((m = t.match(/^(\d+) input errors, (\d+) CRC/))) { o.inErrors = +m[1]; o.crc = +m[2]; continue; }
       if ((m = t.match(/^(\d+) output errors/))) { o.outErrors = +m[1]; continue; }
+      // Cisco NX-OS
+      if ((m = t.match(/^(\d+) (input|output) packets\s+(\d+) bytes/))) { const d = m[2] === 'input' ? 'rx' : 'tx'; o[d + 'Pkts'] = +m[1]; o[d + 'Bytes'] = +m[3]; continue; }
+      if ((m = t.match(/^\d+ runts\s+\d+ giants\s+(\d+) CRC/))) { o.crc = +m[1]; continue; }
+      if ((m = t.match(/^(\d+) (input|output) errors?\s/))) { o[m[2] === 'input' ? 'inErrors' : 'outErrors'] = +m[1]; continue; }
+      if ((m = t.match(/^(\d+) (input|output) discard/)) || (m = t.match(/(\d+) (output) discard/))) { o[m[2] === 'input' ? 'rxDrops' : 'txDrops'] = +m[1]; continue; }
       if ((m = t.match(/Input queue: \d+\/\d+\/(\d+)\/\d+.*?Total output drops: (\d+)/))) { o.rxDrops = +m[1]; o.txDrops = +m[2]; continue; }
       if ((m = t.match(/^(Full|Half|Auto)[- ]duplex, ([^,]+)/i))) { o.duplex = /half/i.test(m[1]) ? 'half' : 'full'; o.speed = m[2]; continue; }
       if ((m = t.match(/media type is (.+)$/i))) { o.type = m[1]; continue; }
@@ -715,6 +739,11 @@ const Parser = (() => {
       if ((m = t.match(/^((?:Gi|Te|Twe|Tw|Fo|Hu|Et)\S*)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+|N\/A)\s+(-?[\d.]+|N\/A)/))) {
         const x = get(m[1]); x.fiber = true; x.txPower = num(m[5]); x.rxPower = num(m[6]); x.temp = num(m[2]); continue;
       }
+      // Cisco NX-OS "show interface transceiver details": the port name alone on a line, then its values
+      if ((m = t.match(/^(Ethernet\d\S*)$/))) { o = get(m[1]); continue; }
+      if (o && /^transceiver is present/i.test(t)) { o.fiber = true; continue; }
+      if (o && (m = t.match(/^type is (\S.*)$/i))) { o.xcvr = m[1]; if (/base-?(T|CU|CR)/i.test(m[1])) o.fiber = false; continue; }
+      if (o && (m = t.match(/^(Tx|Rx) Power\s+(?:(-?\d+(?:\.\d+)?) dBm|N\/A)/))) { if (m[2]) o[m[1] === 'Tx' ? 'txPower' : 'rxPower'] = +m[2]; continue; }
       if ((m = t.match(/^(?:Transceiver in|Transceiver information for|Port)\s*:?\s*(\S+)\s*$/i)) || (m = t.match(/^Interface(?: Name)?\s*:\s*(\S+)/i))) { o = get(m[1]); o.fiber = true; continue; }
       if (!o) continue;
       if ((m = t.match(/^(?:Type|Transceiver Type|Media Type)\s*:\s*(.+)$/i))) { o.xcvr = m[1].trim(); continue; }
@@ -753,16 +782,18 @@ const Parser = (() => {
   function cfgLines(secs) { const o = []; for (const s of secs) if (/^(show running-config|show run|show|display current-configuration)$/.test(s.cmd)) for (const l of s.lines) o.push(l); return o; }   // no push(...lines): a big config has more lines than a call may have arguments
   /** a stack is only reported when one switch has interfaces of more than one member: 1/1/1 + 2/1/1, 1/24 + 2/24, Gi1/0/1 + Gi2/0/1 */
   function stackInfo(secs, vendor, out) {
+    if (vendor === 'voss' || vendor === 'juniper') return null;   // slot/port numbers; Junos: "show virtual-chassis" decides
     const names = new Set([...Object.keys(out.ports || {}), ...Object.keys(out.ifs || {})]);
     const members = new Set();
     for (const p of names) {
       const n = String(p).trim(); let m;
       if ((m = n.match(/^(\d+)\/\d+\/\d+$/))) members.add(+m[1]);                       // AOS-CX VSF: 2/1/1
       else if ((m = n.match(/^(\d+)\/[A-Z]?\d+$/i)) && vendor !== 'cisco') members.add(+m[1]);   // ProVision stacking / VSF: 2/24, 2/A1
+      else if (vendor === 'extreme' && (m = n.match(/^(\d+):\d+$/))) members.add(+m[1]);   // SummitStack: 2:24
       else if ((m = n.match(/^[A-Za-z-]+(\d+)\/0\/\d+$/))) members.add(+m[1]);            // Cisco StackWise: Gi2/0/1
     }
     if (members.size < 2) return null;
-    const tech = vendor === 'cisco' ? 'StackWise' : vendor === 'arubacx' ? 'VSF' : vendor === 'comware' ? 'IRF' : 'VSF / stacking';
+    const tech = vendor === 'cisco' ? 'StackWise' : vendor === 'arubacx' ? 'VSF' : vendor === 'extreme' ? 'SummitStack' : vendor === 'ciscosb' ? 'Cisco stacking' : vendor === 'comware' ? 'IRF' : 'VSF / stacking';
     return { members: [...members].sort((a, b) => a - b), count: members.size, tech };
   }
   function mclagInfo(secs, vendor) {
@@ -816,6 +847,9 @@ const Parser = (() => {
     // Comware: 14:10:35.123 CET Fri 12/18/2026 (month/day/year)
     if ((m = txt.match(new RegExp('^.*?(\\d{1,2}):(\\d{2}):(\\d{2})(?:\\.\\d+)?\\s+(?:([a-z][\\w+-]{1,15})\\s+)?' + WD + '\\s+(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4}).*$', 'im'))))
       return mk(m[7], +m[5] - 1, m[6], m[1], m[2], m[3], m[4], m[0]);
+    // Cisco Small Business: 14:10:35 CET(UTC+1)  Dec 18 2026 ("*" or "." in front: not set by a time server)
+    if ((m = txt.match(new RegExp('^\\s*[*.]?(\\d{1,2}):(\\d{2}):(\\d{2})\\s+([a-z]{0,5})(?:\\([^)]*\\))?\\s+' + MN + '\\s+(\\d{1,2})\\s+(\\d{4}).*$', 'im'))))
+      return mk(m[7], MON[m[5].toLowerCase()], m[6], m[1], m[2], m[3], m[4], m[0]);
     // ISO-like: 2026-12-05 21:40:01 [zone]
     if ((m = txt.match(/^.*?(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\s+([A-Za-z]{2,5})\b)?.*$/m)))
       return mk(m[1], +m[2] - 1, m[3], m[4], m[5], m[6], m[7], m[0]);
@@ -835,11 +869,14 @@ const Parser = (() => {
     return { synced, ref, stratum };
   }
   function clockInfo(meta, secs, vendor, cfgNtp) {
-    const cs = pick(secs, /^(show (clock|time)$|get system status|display clock$)/);
+    const cs = pick(secs, /^(show (clock|time|system uptime|switch)$|get system status|display clock$)/);
     let clk = null;
-    for (const s of cs) { const lines = /get system status/.test(s.cmd) ? s.lines.filter(l => /system time/i.test(l)).map(l => l.replace(/^.*system time\s*:\s*/i, '')) : s.lines; clk = parseClock(lines) || clk; }
+    // Cisco NX-OS "show ntp peer-status": "*" marks the server in use
+    const peers = pick(secs, /^show ntp peer-status$/).flatMap(s => s.lines).map(l => l.match(/^\s*([*=+\-]?)\s*(\d+\.\d+\.\d+\.\d+)\s+\S+\s+(\d+)\s/)).filter(Boolean);
+    for (const s of cs) { const lines = /get system status/.test(s.cmd) ? s.lines.filter(l => /system time/i.test(l)).map(l => l.replace(/^.*system time\s*:\s*/i, '')) : /uptime|switch/.test(s.cmd) ? s.lines.filter(l => /^\s*Current time\s*:/i.test(l)).map(l => l.replace(/^[^:]*:\s*/, '')) : s.lines; clk = parseClock(lines) || clk; }
     const ntp = { servers: [], mode: '', enabled: null, timezone: '', dst: '', ...(cfgNtp || {}) };
     for (const s of pick(secs, /^(show (ntp status|sntp|ntp associations)|diagnose sys ntp status|display (ntp-service|sntp) status)/)) { const st = parseNtpStatus(s.lines); if (st) { if (st.synced != null && ntp.synced == null) ntp.synced = st.synced; ntp.ref ||= st.ref; ntp.stratum ||= st.stratum; } }
+    if (peers.length && ntp.synced == null) { const a = peers.find(x => x[1] === '*'); ntp.synced = !!a; if (a) { ntp.ref = a[2]; ntp.stratum = a[3]; } }
     if (clk?.noAuth && ntp.synced == null && vendor === 'cisco') ntp.synced = false;
     // FortiSwitch "diagnose sys ntp status": the servers in use (a managed switch gets them from the FortiGate, not from its own config)
     for (const s of pick(secs, /^diagnose sys ntp status$/)) for (const l of s.lines) { const m = l.match(/server\(([^)\s]+)\)/i); if (m && !ntp.servers.includes(m[1])) { ntp.servers = [...ntp.servers, m[1]]; if (ntp.enabled == null) ntp.enabled = true; } }
@@ -910,10 +947,17 @@ const Parser = (() => {
     return out;
   }
   function parseRoutes(lines) {
-    const out = []; let last = null, subLen = null, cxPrefix = null;
+    const out = []; let last = null, subLen = null, cxPrefix = null, nx = null, nxVrf = 'default';
     const IP = '(\\d+\\.\\d+\\.\\d+\\.\\d+)';
     for (const raw of lines) {
       const t = raw.trim(); let m;
+      // NX-OS: 'IP Route Table for VRF "default"', "10.10.0.0/24, ubest/mbest: 1/0, attached" + "*via 10.10.0.2, Vlan10, [0/0], 3w2d, direct"
+      if ((m = t.match(/^IP Route Table for VRF "([^"]+)"/i))) { nxVrf = m[1]; nx = null; continue; }
+      if ((m = t.match(new RegExp('^' + IP + '/(\\d+), ubest/mbest')))) { nx = m[1] + '/' + m[2]; continue; }
+      if (nx && (m = t.match(new RegExp('^\\*+via ' + IP + '(?:%\\S+)?,(?: ([A-Za-z]\\S*),)? \\[[\\d/]+\\], [^,]+, ([\\w-]+)')))) {
+        const proto = { direct: 'connected', local: 'local', static: 'static', hsrp: 'local', vrrp: 'local' }[m[3]] || m[3].replace(/-.*$/, '');
+        out.push({ prefix: nx, via: /connected|local/.test(proto) ? '' : m[1], iface: m[2] || '', proto, vrf: nxVrf }); continue;
+      }
       if (!t || /^(codes|gateway of last resort|destination|-{3,}|ip route entries|\*)/i.test(t) && !/^\*\s*\d/.test(t)) continue;
       if ((m = t.match(new RegExp('^' + IP + '/(\\d+) is (?:variably )?subnetted')))) { subLen = m[2]; continue; }
       // AOS-CX: "10.0.0.0/24, vrf default" + "via 10.1.1.1, [1/0], static"
@@ -1343,7 +1387,8 @@ const Parser = (() => {
   const CFG_NOISE = [/^(building configuration|current configuration|running configuration|startup configuration|using \d+ out of \d+ bytes)/i,
     /^!\s*(last configuration change|nvram config last updated|no configuration change|time:|version |export-password|command:|startup config saved at|running configuration last done at)/i, /^!\s*$/, /^;.*(configuration editor|created on release)/i,
     /^ntp clock-period/i, /^feature signature-verification$/i, /^\s*$/, /^--more--/i, /^\s*\^\s*$/, /^(end|exit)$/i,
-    /^#$/, /^return$/i, /^version \d+\.\d+.*,\s*(release|ess|feature)\s/i];
+    /^##\s*last (commit|changed):/i, /^\{(master|backup|linecard|primary|secondary)[\w:]*\}(\[.*\])?$/, /^#\s*(mon|tue|wed|thu|fri|sat|sun)\s.*\d{4}/i,
+    /^ssd-control-end\s/i, /^#$/, /^return$/i, /^version \d+\.\d+.*,\s*(release|ess|feature)\s/i];
   const CFG_RULES = 4;   // raise when the ignore rules change, so stored results are compared again
   const CFG_SKIP_BLOCK = /^crypto pki certificate chain\b/i;
   // indented lines carry their block (interface / vlan …) so a difference shows where it is
@@ -1425,34 +1470,43 @@ const Parser = (() => {
     }
     return r;
   }
+  const XH = { normPort, normMac, parseDur, parseConfig, vlanDefs, lldpFromDetail, cfgInfo };
   function parse(text, fileName) {
-    const { meta, secs } = sections(text);
+    let { meta, secs } = sections(text);
     const vendor = detectVendor(text, meta);
     const out = { vendor, hostname: '', model: '', version: '', serial: '', mgmtIp: '', uptime: '', uptimeSec: null, collected: meta.collected || '', via: meta.via || 'ssh',
       target: meta.target || '', siteHint: meta.site || '', stp: { protocol: '', enabled: null, instances: {} }, region: {}, ports: {}, lldp: [], location: '', baseMac: '' };
     const prompts = secs.map(s => s.prompt).filter(Boolean);
     const runSec = pick(secs, /^(show (run|running-config|full-configuration$)|show$|show configuration|display current-configuration$)/).pop();
-    const cfg = runSec ? (vendor === 'comware' ? parseConfigComware(runSec.lines) : parseConfig(runSec.lines, vendor)) : null;
+    // Juniper, Extreme EXOS / Fabric Engine, Cisco Small Business: vendors.js reads the whole output, the general readers below see nothing
+    const X = Object.hasOwn(VendorX, vendor) ? VendorX[vendor](secs, XH, meta) : null, all = secs;
+    const cfg = X ? X.cfg : runSec ? (vendor === 'comware' ? parseConfigComware(runSec.lines) : parseConfig(runSec.lines, vendor)) : null;
     if (runSec) {
       out.cfgText = runSec.lines.join('\n');        // kept outside the project file (see cfgStore)
-      out.cfgInfo = cfgInfo(runSec.lines, vendor);
+      out.cfgInfo = X && X.cfgInfo || cfgInfo(runSec.lines, vendor);
       const startSec = pick(secs, /^(show (startup-config|config)|display saved-configuration)$/).pop();
-      if (startSec) { out.startText = startSec.lines.join('\n'); out.cfgDiff = { ...cfgCompare(runSec.lines, startSec.lines), rules: CFG_RULES }; }
+      if (X && X.cfgDiff) out.cfgDiff = { ...X.cfgDiff, rules: CFG_RULES };
+      else if (startSec) { out.startText = startSec.lines.join('\n'); out.cfgDiff = { ...cfgCompare(runSec.lines, startSec.lines), rules: CFG_RULES }; }
       else if (vendor === 'fortinet') out.cfgDiff = { checked: false, reason: 'FortiSwitch saves every change at once' };
     }
-    if (vendor === 'fortinet') out.vlanDefs = fortiVlanDefs(runSec ? runSec.lines : [], pick(secs, /^get switch vlan$/));
+    if (X) out.vlanDefs = X.vlanDefs;
+    else if (vendor === 'fortinet') out.vlanDefs = fortiVlanDefs(runSec ? runSec.lines : [], pick(secs, /^get switch vlan$/));
     else if (vendor === 'comware') {
       // "display vlan brief": VLAN ID, Name, Port (names may contain spaces; Comware's default name is "VLAN 0010")
       out.vlanDefs = runSec ? vlanDefs(runSec.lines, []) : {};
       for (const s of pick(secs, /^display vlan brief$/)) for (const l of s.lines) { const m = l.match(/^\s*(\d{1,4})\s{2,}(\S.{0,31}?)(?:\s{2,}|\s*$)/); if (m && +m[1] >= 1 && +m[1] <= 4094) { const v = +m[1]; const nm = /^VLAN \d{4}$/i.test(m[2].trim()) ? '' : m[2].trim(); if (!(v in out.vlanDefs) || (!out.vlanDefs[v] && nm)) out.vlanDefs[v] = nm; } }
     }
     else if (runSec) out.vlanDefs = vlanDefs(runSec.lines, pick(secs, /^show (vlan brief|vlan|vlans)$/));
+    if (X) secs = [];
     { const v = pick(secs, /^show vtp status$/).flatMap(s => s.lines).join('\n').match(/VTP Operating Mode\s*:\s*(\w+)/i); if (v) out.vtpMode = v[1].toLowerCase(); }
     if (cfg) { out.ports = cfg.ports; out.model = cfg.model; out.version = cfg.version; out.location = cfg.location; Object.assign(out.region, { region: cfg.stp.region, revision: cfg.stp.revision }); out.stpMode = cfg.stp.mode || ''; out.stpForce = cfg.stp.forceVersion || ''; out.stpCfgOn = cfg.stp.enabledCfg ? true : cfg.stp.disabledCfg ? false : null; out.prioCfg = cfg.stp.prioCfg; }
-    for (const s of pick(secs, /^(show (version|system)|get system (status|performance status)|display (version|device manuinfo))/)) {
+    for (const s of pick(secs, /^(show (version|system$)|get system (status|performance status)|display (version|device manuinfo))/)) {
       const sys = parseSystem(s.lines);
       for (const k of Object.keys(sys)) if (sys[k] != null && sys[k] !== '' && !out[k]) out[k] = sys[k];
     }
+    if (X) { for (const [k, v] of Object.entries(X.sys)) if (v != null && v !== '') out[k] = v; }
+    // Cisco NX-OS: the configuration only says "version 9.3(8)"; "NX-OS" and the Nexus model decide which commands the page writes
+    if (vendor === 'cisco') for (const s of pick(secs, /^show version$/)) { const sys = parseSystem(s.lines); if (/^NX-OS/.test(sys.version || '')) { out.version = sys.version; if (sys.model) out.model = sys.model; } }
     // Comware: "display device manuinfo" names the product with its SKU ("HPE FF 5940 48XGT 6QSFP+ JH394A")
     if (vendor === 'comware') for (const s of pick(secs, /^display device manuinfo$/)) { const m = s.lines.join('\n').match(/^\s*DEVICE_NAME\s*:\s*(?:H3C\s+|HPE?\s+)?(.+?)\s*$/im); if (m && !/^(none|-+)$/i.test(m[1])) { out.model = m[1]; break; } }
     out.hostname = meta.hostname || (cfg && cfg.hostname) || prompts[0] || out.hostname || (fileName || '').replace(/\.(txt|log)$/i, '');
@@ -1469,6 +1523,7 @@ const Parser = (() => {
     const base = pick(secs, /^(show spanning-tree|sh spanning-tree)$/).map(s => parseStp(s.lines)).filter(s => Object.keys(s.instances).length);
     if (base.length) stp = base[base.length - 1];
     for (const s of pick(secs, /^(show spanning-tree (detail|mst\b(?!-)|vlan|instance)|diagnose stp instance|get switch stp instance)/)) stp = mergeStp(stp, parseStp(s.lines));
+    if (X) { stp = X.stp; if (cfg && cfg.stp.instances) out.region.instances = cfg.stp.instances; }
     if (!stp) stp = { protocol: '', enabled: null, instances: {} };
     for (const s of pick(secs, /^show spanning-tree summary root/)) parseStpSummaryRoot(s.lines, stp);
     for (const s of pick(secs, /mst-config|mst configuration|^display stp region-configuration$/)) Object.assign(out.region, Object.fromEntries(Object.entries(parseMstCfg(s.lines)).filter(([, v]) => v)));
@@ -1486,9 +1541,9 @@ const Parser = (() => {
     let ll = [];
     for (const s of pick(secs, /^(show lldp (neighbor-info|neighbors?|info remote-device)|get switch lldp neighbors-summary|show cdp neighbors)$/)) ll = ll.concat(lldpFromSummary(s.lines, vendor));
     for (const s of pick(secs, /^(show lldp (neighbor-info|neighbors?|info remote-device) (detail|\S+)|get switch lldp neighbors-detail|show cdp neighbors detail|display lldp neighbor-information( verbose)?$)/)) ll = ll.concat(lldpFromDetail(s.lines));
-    out.lldp = mergeLldp(ll);
+    out.lldp = mergeLldp(X ? X.lldp : ll);
     // interfaces
-    const ifs = {};
+    const ifs = X ? X.ifs : {};
     for (const s of pick(secs, /^(show interfaces? (brief|status)|diagnose switch physical-ports summary)$/)) parseIfStatus(s.lines, ifs);
     for (const s of pick(secs, /^show interfaces?(\s+[\w\/,.-]+)?$/).filter(s => !/brief|status|transceiver/.test(s.cmd))) parseIfCounters(s.lines, ifs);
     for (const s of pick(secs, /^(show interfaces? transceivers?|get switch modules)/)) parseOptics(s.lines, ifs);
@@ -1500,17 +1555,18 @@ const Parser = (() => {
     for (const [k, o] of Object.entries(ifs)) {
       const c = out.ports[k];
       if (c) { o.desc ||= c.desc; o.untagged = c.untagged; o.tagged = c.tagged; o.dot1x = c.dot1x; o.macAuth = c.macAuth; o.shutdown = c.shutdown; o.lag = c.lag; }
-      if (!o.fiber && FIBER.test(o.type || '')) o.fiber = true;
+      if (o.fiber == null && FIBER.test(o.type || '')) o.fiber = true;
       o.flags = flagIf(o);
       o.sev = o.flags.some(f => f.sev === 'crit') ? 'crit' : o.flags.length ? 'warn' : '';
       o.key = k;
     }
-    for (const [k, c] of Object.entries(out.ports)) if (!ifs[k] && !/^(vlan|lag|trk|po|loopback|mgmt)/i.test(k)) ifs[k] = { port: c.name, key: k, desc: c.desc, untagged: c.untagged, tagged: c.tagged, dot1x: c.dot1x, macAuth: c.macAuth, flags: [], sev: '' };
+    for (const [k, c] of Object.entries(out.ports)) if (!ifs[k] && !/^(vlan|lag|trk|po|ae\d|irb|loopback|mgmt)/i.test(k)) ifs[k] = { port: c.name, key: k, desc: c.desc, untagged: c.untagged, tagged: c.tagged, dot1x: c.dot1x, macAuth: c.macAuth, flags: [], sev: '' };
     out.ifs = ifs;
-    out.stack = stackInfo(secs, vendor, out);
+    out.stack = X && X.stack || stackInfo(secs, vendor, out);
     let routes = [];
     for (const s of pick(secs, /^(show ip route|get router info routing-table)/)) routes = routes.concat(parseRoutes(s.lines));
     for (const s of pick(secs, /^display ip routing-table/)) routes = routes.concat(parseRoutesComware(s.lines));
+    if (X) routes = X.routes;
     if (!routes.length && cfg) routes = cfg.staticRoutes;
     { const seen = new Set(); routes = routes.filter(r => { const k = [r.prefix, r.via, r.iface, r.vrf || 'default', r.proto].join('|'); if (seen.has(k)) return false; seen.add(k); return true; }); }   // 'show ip route' + 'all-vrfs'
     const def = routes.find(r => r.prefix === '0.0.0.0/0' && r.via);
@@ -1521,8 +1577,8 @@ const Parser = (() => {
       ifs: (cfg ? cfg.l3Ifs : []).map(x => { const m = metaOf(x.name); return { ...x, vname: x.vname || m.vname || '', helpers: m.helpers || [], vrf: m.vrf || '', fhrp: (m.fhrp || []).map(f => f.type === 'HSRP' && m.hsrpVer ? { ...f, ver: m.hsrpVer } : f), ospf: m.ospf || '', shutdown: !!m.shutdown, pim: !!m.pim }; }),
       routes: routes.filter(r => r.prefix !== '0.0.0.0/0'), defaults: routes.filter(r => r.prefix === '0.0.0.0/0'),
       vrfs: L.vrfs, ospf: L.ospf, bgp: L.bgp,
-      ospfNbrs: pick(secs, /^show ip ospf neighbor|^display ospf peer$/).flatMap(s => parseOspfNbrs(s.lines)),
-      bgpNbrs: (() => { const b = pick(secs, /^show (ip )?bgp (all )?summary|^show bgp all summary|^display bgp peer ipv4$/).flatMap(s => parseBgpSum(s.lines)); return b.length ? b : pick(secs, /^display bgp peer$/).flatMap(s => parseBgpSum(s.lines)); })(),
+      ospfNbrs: X && X.ospfNbrs || pick(all, /^show (ip )?ospf neighbor|^display ospf peer$/).flatMap(s => parseOspfNbrs(s.lines)),
+      bgpNbrs: X ? X.bgpNbrs || [] : (() => { const b = pick(secs, /^show (ip )?bgp (all )?summary|^show bgp all summary|^display bgp peer ipv4$/).flatMap(s => parseBgpSum(s.lines)); return b.length ? b : pick(secs, /^display bgp peer$/).flatMap(s => parseBgpSum(s.lines)); })(),
       // the command tells the protocol: show standby / show hsrp = HSRP, show vrrp = VRRP
       fhrpState: pick(secs, /^(show (standby brief|hsrp brief|vrrp brief|vrrp)|display vrrp)$/).flatMap(s => parseFhrp(s.lines).map(f => ({ ...f, type: /vrrp/i.test(s.cmd || '') ? 'VRRP' : 'HSRP' }))),
     };
@@ -1532,9 +1588,10 @@ const Parser = (() => {
     const tip = (meta.target || '').match(/\d+\.\d+\.\d+\.\d+/);
     if (tip) out.mgmtIp = tip[0];
     if (!out.stp.protocol && out.stpMode) out.stp.protocol = out.stpMode;
-    out.time = clockInfo(meta, secs, vendor, cfg && cfg.ntp);
+    out.time = clockInfo(meta, all, vendor, cfg && cfg.ntp);
+    if (X && X.ntp) Object.assign(out.time.ntp, X.ntp);
     out.location = (cfg && cfg.location) || '';
-    out.mclag = mclagInfo(secs, vendor);
+    out.mclag = X ? X.mclag : mclagInfo(secs, vendor);
     out.bpduTimer = cfg && cfg.stp.bpduTimer || null;
     // per-port derived info (shared by all instances, see linkStp)
     linkStp(out);

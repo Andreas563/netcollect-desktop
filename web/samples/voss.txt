@@ -1,0 +1,223 @@
+#STPCOLLECT vendor=voss
+#STPCOLLECT hostname=SW-VSP-01
+#STPCOLLECT target=10.10.0.34
+#STPCOLLECT collected=2026-12-18T14:10:36+01:00
+#STPCOLLECT pctime=2026-12-18T14:10:36+01:00
+
+SW-VSP-01:1#show sys-info
+
+General Info :
+
+        SysDescr     : VSP-7400-48Y-8C (8.10.2.0)
+        SysName      : SW-VSP-01
+        SysUpTime    : 9 day(s), 23:43:33
+        SysContact   : it@example.com
+        SysLocation  : Building D
+
+Chassis Info:
+
+        Chassis      : 7400-48Y-8C
+        ModelName    : 7400-48Y-8C-F
+        BrandName    : Extreme Networks.
+        Serial#      : SD0123456789
+        H/W Revision : 01
+        NumSlots     : 2
+        NumPorts     : 57
+        BaseMacAddr  : 02:00:00:00:00:34
+        MacAddrCapacity : 1024
+
+SW-VSP-01:1#show software
+==========================================================================================
+                                  software releases in /intflash/release/
+==========================================================================================
+VOSS8.10.2.0.GA  (Primary Release)
+VOSS8.9.0.0.GA  (Backup Release)
+
+SW-VSP-01:1#show running-config
+Preparing to Display Configuration...
+#
+# Fri Dec 18 14:10:33 2026 CET
+# box type             : VSP-7400-48Y-8C
+# software version     : 8.10.2.0
+#
+config terminal
+
+#
+# BOOT CONFIGURATION
+#
+boot config flags sshd
+no boot config flags telnetd
+# end boot flags
+
+#
+# CLI CONFIGURATION
+#
+password password-history 3
+
+#
+# SYSTEM CONFIGURATION
+#
+snmp-server name "SW-VSP-01"
+snmp-server location "Building D"
+clock time-zone Europe Copenhagen
+
+#
+# VLAN CONFIGURATION
+#
+vlan members remove 1 1/1-1/2,1/48
+vlan create 10 name "USERS" type port-mstprstp 0
+vlan members 10 1/1-1/2,1/47-1/48 portmember
+interface Vlan 10
+ip address 10.20.10.3 255.255.255.0 0
+ip vrrp address 10 10.20.10.254
+ip vrrp 10 priority 90
+exit
+vlan create 99 name "MGMT" type port-mstprstp 0
+vlan members 99 1/47-1/48 portmember
+interface Vlan 99
+ip address 10.10.0.34 255.255.255.0 1
+exit
+
+#
+# MLT CONFIGURATION
+#
+mlt 1 enable name "UPLINK"
+mlt 1 member 1/48,2/1
+mlt 1 encapsulation dot1q
+
+#
+# PORT CONFIGURATION - PHASE II
+#
+interface GigabitEthernet 1/1
+name "Desk 1"
+no shutdown
+spanning-tree mstp edge-port true
+spanning-tree bpduguard enable
+exit
+interface GigabitEthernet 1/3
+shutdown
+exit
+interface GigabitEthernet 1/47
+name "to SW-EXT-01"
+encapsulation dot1q
+no shutdown
+exit
+
+#
+# RSTP / MSTP CONFIGURATION
+#
+spanning-tree mstp priority 8192
+spanning-tree mstp region config-id-sel 0 region-name SITE1 region-version 3
+
+ip route 0.0.0.0 0.0.0.0 10.10.0.1 weight 1
+ntp server 10.10.0.5
+ntp
+syslog host 1 address "10.10.0.7"
+syslog host 1 enable
+radius server host 10.10.0.8 key ****** used-by cli
+end
+
+SW-VSP-01:1#show spanning-tree mstp status
+==========================================================================================
+                                       MSTP Status
+==========================================================================================
+Bridge Address      : 02:00:00:00:00:34
+Cist Root           : 10:00:02:00:00:00:00:01
+Cist Regional Root  : 20:00:02:00:00:00:00:34
+Cist Root Port      : 1/48
+Cist Root Cost      : 1000
+Cist Regional Root Cost : 0
+Cist Instance Vlan Mapped    : 1-1024
+Cist Max Age        : 20 seconds
+Cist Forward Delay  : 15 seconds
+
+SW-VSP-01:1#show spanning-tree mstp port role
+==========================================================================================
+                                CIST Port Roles and States
+==========================================================================================
+Port-Index Port-Role    Port-State      PortSTPStatus     PortOperStatus
+------------------------------------------------------------------------------------------
+1/1        Designated   Forwarding      Enabled           Enabled
+1/3        Disabled     Discarding      Enabled           Disabled
+1/47       Alternate    Discarding      Enabled           Enabled
+1/48       Root         Forwarding      Enabled           Enabled
+
+SW-VSP-01:1#show lldp neighbor
+==========================================================================================
+                                      LLDP Neighbor
+==========================================================================================
+Port: 1/47     Index    : 1                      Time: 0 day(s), 02:03:04
+               ChassisId: MAC Address        02:00:00:00:00:33
+               PortId   : ifName             50
+               SysName  : SW-EXT-01
+               SysCap   : Br / Br
+               PortDescr:
+               SysDescr : ExtremeXOS (X450G2-48t-10G4) version 31.7.2.28
+               Address  : 10.10.0.33
+------------------------------------------------------------------------------------------
+Port: 1/48     Index    : 2                      Time: 0 day(s), 02:03:04
+               ChassisId: MAC Address        02:00:00:00:00:01
+               PortId   : Interface Name     1/1/8
+               SysName  : SW-CORE-01
+               SysCap   : Br / Br
+               SysDescr : Aruba JL719A FL.10.13.1000
+               Address  : 10.10.0.1
+------------------------------------------------------------------------------------------
+Total Neighbors : 2
+
+SW-VSP-01:1#show vlan basic
+==========================================================================================
+                                        Vlan Basic
+==========================================================================================
+VLAN                               MSTP
+ID    NAME             TYPE        INST_ID  PROTOCOLID   SUBNETADDR   SUBNETMASK  VRFID
+------------------------------------------------------------------------------------------
+1     Default          byPort      0        none         N/A          N/A         0
+10    USERS            byPort      0        none         N/A          N/A         0
+99    MGMT             byPort      0        none         N/A          N/A         0
+
+SW-VSP-01:1#show interfaces gigabitEthernet name
+==========================================================================================
+                                         Port Name
+==========================================================================================
+PORT                                           OPERATE  OPERATE  OPERATE
+NUM       NAME                 DESCRIPTION     STATUS   DUPLX    SPEED    VLAN
+------------------------------------------------------------------------------------------
+1/1       Desk 1               10GbNone        up       full     1000     Access
+1/2                            10GbNone        down     full     0        Access
+1/3                            10GbNone        down     full     0        Access
+1/47      to SW-EXT-01         10GbSR          up       full     10000    Tagging
+1/48                           10GbSR          up       full     10000    Tagging
+
+SW-VSP-01:1#show interfaces gigabitEthernet error
+==========================================================================================
+                                   Port Ethernet Error
+==========================================================================================
+PORT      ALIGN      FCS        FRAMES     CARRIER    FRAMES     SYMBOL
+NUM       ERROR      ERROR      LONG       ERRORS     SHORT      ERROR
+------------------------------------------------------------------------------------------
+1/1       0          2200       0          0          0          0
+1/47      0          0          0          0          0          0
+
+SW-VSP-01:1#show interfaces gigabitEthernet statistics
+==========================================================================================
+                                   Port Stats Interface
+==========================================================================================
+PORT      IN                   OUT                  IN                   OUT
+NUM       OCTETS               OCTETS               PACKET               PACKET
+------------------------------------------------------------------------------------------
+1/1       100200               300400               100                  300
+
+SW-VSP-01:1#show ip route
+==========================================================================================
+                                  IP Route - GlobalRouter
+==========================================================================================
+                                  NH                 INTER
+DST             MASK            NEXT            VRF/ISID         COST FACE PROT AGE TYPE PRF
+------------------------------------------------------------------------------------------
+0.0.0.0         0.0.0.0         10.10.0.1       GlobalRouter     1    99   STAT 0   IB   5
+10.10.0.0       255.255.255.0   10.10.0.34      -                1    99   LOC  0   DB   0
+10.20.10.0      255.255.255.0   10.20.10.3      -                1    10   LOC  0   DB   0
+
+SW-VSP-01:1#show clock
+Fri Dec 18 14:10:35 2026 CET

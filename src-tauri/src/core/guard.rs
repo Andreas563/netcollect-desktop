@@ -13,6 +13,8 @@ static ALLOW: Lazy<Vec<Regex>> = Lazy::new(|| {
         r"(?i)^get\s+(system\s+(status|global|interface|performance\s+status|flan-cloud-mgr\s+connection-info)|switch(\s+[a-z0-9\-]+){1,3}|switch-controller\s+global|router\s+info\s+routing-table\s+all)$",
         r"(?i)^diagnose\s+(stp\s+instance\s+list|switch\s+physical-ports\s+summary|sys\s+ntp\s+status)$",
         r"(?i)^terminal\s+(length|width)\s+\d{1,3}$",
+        // paging off for this session: Cisco Small Business / Extreme Fabric Engine (VOSS)
+        r"(?i)^terminal\s+(datadump|more\s+disable)$",
         r"(?i)^no\s+page$",
         r"(?i)^enable$",
     ]
@@ -34,6 +36,8 @@ pub const DESCRIPTION: &[&str] = &[
     "  dir [flash:/<file>]          (file listing)",
     "  terminal length|width <n>, no page, screen-length disable   (paging off for this session only)",
     "  enable                       (privileged EXEC, not configuration mode)",
+    "  terminal datadump (Cisco Small Business), terminal more disable (Extreme Fabric Engine)   (paging off for this session only)",
+    "  set cli screen-length 0, set cli screen-width 0   (Juniper, exactly these - this CLI session only, not the configuration)",
     "  show boot, display boot-loader   (exactly these - the boot image setting)",
     "Blocked anywhere in a command: | ; < > & ` $ and the words redirect, append, tee, write, copy, erase, delete, reload, configure, conf, set, unset, execute, clear, boot, format, debug, reset, shutdown, save.",
     "Sessions are ended by closing the SSH connection - no logout or save prompts are answered.",
@@ -42,8 +46,10 @@ pub const DESCRIPTION: &[&str] = &[
     "Exception: Update switch (firmware). It sends only the copy / verify / boot / reload commands NETCOLLECT generated for the switch and you approved, each checked against fixed forms - see firmware.rs.",
 ];
 
-/// read-only commands that contain a blocked word ("boot") but only display: allowed exactly as written
-pub const READ_EXACT: &[&str] = &["show boot", "display boot-loader"];
+/// commands that contain a blocked word ("boot", "set") but change nothing on the switch: allowed exactly as written.
+/// Junos "set cli ..." is an operational-mode command for the current CLI session; the configuration can only be
+/// changed after "configure", which is never sent.
+pub const READ_EXACT: &[&str] = &["show boot", "display boot-loader", "set cli screen-length 0", "set cli screen-width 0"];
 
 pub fn is_allowed(cmd: &str) -> bool {
     let c = cmd.trim();
@@ -66,11 +72,24 @@ pub fn paging(vendor: &str) -> &'static [&'static str] {
         "aruba" | "arubacx" => &["no page"],
         // Comware 5 and 7: paging off for this session only (user view)
         "comware" => &["screen-length disable"],
+        "ciscosb" => &["terminal datadump", "terminal width 511"],
+        "juniper" => &["set cli screen-length 0", "set cli screen-width 0"],
+        "voss" => &["terminal more disable"],
+        // Extreme EXOS: "disable clipaging" is not a show command, so the pager is answered with Space (like FortiSwitch)
         _ => &[],
     }
 }
 
-pub const VENDORS: &[&str] = &["cisco", "aruba", "arubacx", "fortinet", "comware"];
+pub const VENDORS: &[&str] = &["cisco", "aruba", "arubacx", "fortinet", "comware", "ciscosb", "juniper", "extreme", "voss"];
+
+/// Cisco Nexus (NX-OS) runs under the vendor "cisco", but names several commands differently ("show interface", not
+/// "show interfaces"). The collector uses this list when "show version" says NX-OS.
+pub const NXOS_COMMANDS: &[&str] = &[
+    "show version", "show running-config", "show startup-config", "show spanning-tree", "show spanning-tree detail", "show spanning-tree summary",
+    "show spanning-tree mst configuration", "show lldp neighbors detail", "show cdp neighbors detail", "show port-channel summary", "show interface status",
+    "show ip interface brief", "show ip route", "show interface", "show interface transceiver details", "show clock", "show ntp peer-status", "show vpc",
+    "show ip ospf neighbors", "show ip bgp summary", "show hsrp brief", "show vrrp", "show vlan brief", "show vtp status",
+];
 
 pub fn commands(vendor: &str) -> Option<&'static [&'static str]> {
     Some(match vendor {
@@ -114,10 +133,38 @@ pub fn commands(vendor: &str) -> Option<&'static [&'static str]> {
             "display transceiver diagnosis interface", "display transceiver interface", "display clock", "display ntp-service status",
             "display irf", "display ospf peer", "display bgp peer ipv4", "display bgp peer", "display vrrp", "display vlan brief",
         ],
+        // Cisco Small Business / Cisco Business (SG, SF, SX 200-550, CBS 220-350, Catalyst 1200/1300)
+        "ciscosb" => &[
+            "show version", "show system", "show running-config", "show startup-config", "show spanning-tree", "show lldp neighbors",
+            "show cdp neighbors detail", "show interfaces status", "show interfaces counters", "show vlan", "show ip interface", "show ip route", "show clock", "show sntp status",
+        ],
+        // Juniper Junos (EX, QFX). Older and newer (ELS) releases differ; an unknown form only prints "syntax error".
+        // "show lldp neighbors interface <port>" is added per port with a neighbour (management address, description).
+        "juniper" => &[
+            "show version", "show configuration", "show chassis hardware", "show virtual-chassis", "show spanning-tree bridge", "show spanning-tree interface",
+            "show spanning-tree mstp configuration", "show lldp neighbors", "show vlans", "show lacp interfaces", "show interfaces extensive",
+            "show interfaces diagnostics optics", "show route", "show system uptime", "show ntp associations", "show ospf neighbor", "show bgp summary",
+        ],
+        // Extreme EXOS / Switch Engine (Summit X4xx-X8xx, 5320-5720). "no-refresh": without it "show ports" keeps the screen.
+        // "show stpd <domain>" and "show stpd <domain> ports" are added for each spanning-tree domain.
+        "extreme" => &[
+            "show switch", "show version", "show configuration", "show stpd", "show lldp neighbors detailed", "show edp ports all", "show sharing",
+            "show vlan", "show ports no-refresh", "show ports statistics no-refresh", "show ports rxerrors no-refresh", "show ports txerrors no-refresh",
+            "show ports transceiver information", "show iproute", "show stacking", "show sntp-client", "show ospf neighbor", "show bgp neighbor",
+        ],
+        // Extreme Fabric Engine / VOSS (VSP 4000-8600, 5320-5720 with Fabric Engine)
+        "voss" => &[
+            "show sys-info", "show software", "show running-config", "show spanning-tree mstp status", "show spanning-tree mstp port role", "show spanning-tree mstp config",
+            "show spanning-tree rstp status", "show spanning-tree rstp port role", "show lldp neighbor", "show mlt", "show vlan basic",
+            "show interfaces gigabitEthernet name", "show interfaces gigabitEthernet error", "show interfaces gigabitEthernet statistics", "show ip route", "show clock",
+            "show ntp statistics", "show ip ospf neighbor", "show isis adjacencies",
+        ],
         _ => return None,
     })
 }
 
+/// Vendors NETCOLLECT may change (VLAN push, install wizard). All others are read-only: refused here as well as on the page.
+pub const CHANGE_VENDORS: &[&str] = &["cisco", "aruba", "arubacx", "fortinet", "comware"];
 
 // ------------------------------------------------------------------ change commands (VLAN push)
 // A separate, much narrower list than "everything a CLI can do": only what adds a VLAN and tags it on ports
@@ -161,6 +208,7 @@ static CHANGE_FORTI: Lazy<Vec<Regex>> = Lazy::new(|| {
 /// One line of an approved VLAN change. Everything else (no, default, shutdown, access, mode, erase, …) is refused.
 pub fn check_change(vendor: &str, cmd: &str) -> Result<(), String> {
     let c = cmd.trim();
+    if !CHANGE_VENDORS.contains(&vendor) { return Err(format!("'{vendor}' switches are read-only in NETCOLLECT: '{c}'")); }
     if c.is_empty() || c.len() > 600 || c.chars().any(|ch| ch.is_control()) { return Err(format!("not allowed in a VLAN change: '{c}'")); }
     if vendor == "fortinet" {
         if c.contains(['|', ';', '<', '>', '&', '`', '$', '\\']) || !CHANGE_FORTI.iter().any(|r| r.is_match(c)) { return Err(format!("not allowed in a VLAN change: '{c}'")); }
@@ -285,6 +333,7 @@ pub fn access_line(cmd: &str) -> bool { ACCESS.is_match(cmd.trim()) }
 /// `allow_access`: the user explicitly allowed changes to logins and management access for this push.
 pub fn check_config(vendor: &str, cmd: &str, allow_access: bool) -> Result<(), String> {
     let c = cmd.trim();
+    if !CHANGE_VENDORS.contains(&vendor) { return Err(format!("'{vendor}' switches are read-only in NETCOLLECT: '{c}'")); }
     if c.is_empty() || c.len() > 400 || c.chars().any(|ch| ch.is_control()) { return Err(format!("not allowed in a configuration change: '{c}'")); }
     if c.starts_with('!') { return Err("comment lines ('!') are not sent - remove them".into()); }
     if !allow_access && access_line(c) {
@@ -404,6 +453,20 @@ mod tests {
         for v in VENDORS {
             for c in paging(v) { assert!(is_allowed(c), "{c}"); }
             for c in commands(v).unwrap() { assert!(is_allowed(c), "{c}"); }
+        }
+    }
+    #[test]
+    fn read_only_vendors() {
+        for c in NXOS_COMMANDS { assert!(is_allowed(c), "{c}"); }
+        for v in VENDORS.iter().filter(|v| !CHANGE_VENDORS.contains(v)) {
+            for c in ["configure terminal", "vlan 10", "name USERS", "interface ge-0/0/1", "exit", "description x"] {
+                assert!(check_change(v, c).is_err() && check_config(v, c, true).is_err(), "{v} {c}");
+            }
+            assert!(check_firmware(v, "reload").is_err() && reset_stats_oses(v).is_empty());
+        }
+        for c in ["set cli screen-length 0 ", "set cli screen-length 0; configure", "set cli idle-timeout 0", "set system host-name x", "SET CLI SCREEN-LENGTH 0", "request system reboot",
+                  "commit", "disable clipaging", "disable port 1", "save configuration", "unconfigure switch", "terminal more enable", "terminal datadump x", "start shell", "show configuration | save x"] {
+            assert!(!is_allowed(c), "{c}");
         }
     }
     #[test]

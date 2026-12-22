@@ -34,5 +34,5 @@ function macVendorHtml(mac, withType = true) {
 }
 /** device MAC: base MAC from the collected output, else bridge MAC, else MAC from LLDP/scan */
 /** NETCOLLECT vendor key (for the vendor field) from a MAC vendor */
-function ouiToVendor(v) { if (!v) return ''; return /\bh3c\b/i.test(v.name) ? 'comware' : /aruba|^hp/i.test(v.name) ? 'aruba' : /^cisco/i.test(v.name) ? 'cisco' : /fortinet/i.test(v.name) ? 'fortinet' : ''; }
+function ouiToVendor(v) { if (!v) return ''; return /\bh3c\b/i.test(v.name) ? 'comware' : /aruba|^hp/i.test(v.name) ? 'aruba' : /^cisco/i.test(v.name) ? 'cisco' : /fortinet/i.test(v.name) ? 'fortinet' : /^juniper/i.test(v.name) ? 'juniper' : /^extreme networks/i.test(v.name) ? 'extreme' : ''; }
 function devMac(sw) { return sw?.data?.baseMac || [...swMacs(sw)][0] || normMac(sw?.mac) || ''; }

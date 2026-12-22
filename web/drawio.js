@@ -18,7 +18,7 @@ const dioB64 = s => typeof btoa === 'function' ? btoa(unescape(encodeURIComponen
 // draw.io style values cannot contain ';' – images are written as data:<mime>,<base64> (without ";base64")
 const dioImg = url => String(url || '').replace(/^data:([\w/+.-]+);base64,/, 'data:$1,');
 
-const DIO_VCOL = { aruba: '#FF8300', arubacx: '#01A982', cisco: '#049FD9', fortinet: '#DA291C', comware: '#7B5CD6', unknown: '#6B7785', '': '#6B7785' };
+const DIO_VCOL = { aruba: '#FF8300', arubacx: '#01A982', cisco: '#049FD9', fortinet: '#DA291C', comware: '#7B5CD6', ciscosb: '#5F8FB8', juniper: '#5F8A1F', extreme: '#B0489C', voss: '#8A5A9E', unknown: '#6B7785', '': '#6B7785' };
 const DIO_LINK = { fwd: '#2A8C81', blocked: '#D64541', down: '#8796A5', none: '#6B7785' };
 const DIO_ROLE = { R: '#D99A2B', D: '#2A8C81', A: '#D64541', B: '#D64541' };
 
