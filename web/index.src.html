@@ -224,16 +224,40 @@ pre.cli{background:#0b1016;border:1px solid var(--border);border-radius:6px;padd
 .wz-ed{border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--bg)}
 .pactions{display:flex;flex-wrap:wrap;gap:5px}
 .picon{display:inline-flex;align-items:center}
-.psec{border:1px solid var(--border);border-left:3px solid var(--sc);border-radius:8px;margin:10px 0;background:linear-gradient(90deg,color-mix(in srgb,var(--sc) 7%,transparent),transparent 40%)}
-.psec-h{display:flex;align-items:center;gap:7px;padding:7px 10px;cursor:pointer;user-select:none;font-size:12px;text-transform:uppercase;letter-spacing:.6px;color:var(--text);font-weight:650}
-.psec-h:hover{background:rgba(255,255,255,.03)}
-.psec-h .grip{color:var(--dim);cursor:grab;font-size:13px;letter-spacing:-2px}
-.psec-h .caret{color:var(--sc);width:10px}
-.psec-h .pt{flex:none}
-.psec-h .pb{margin-left:auto;display:flex;gap:6px;align-items:center;text-transform:none;letter-spacing:0}
-.psec-b{padding:2px 10px 10px}
+.psec{border:1px solid var(--border);border-radius:10px;background:var(--panel);min-width:0}
+.psec.open{border-color:color-mix(in srgb,var(--accent) 40%,var(--border))}
+.psec-h{display:flex;align-items:center;gap:9px;padding:9px 12px;min-height:40px;cursor:pointer;user-select:none;font-weight:650;border-radius:10px}
+.psec-h:hover{background:var(--hover)}
+.psec.open>.psec-h{border-bottom:1px solid var(--border);border-radius:10px 10px 0 0}
+.psec-h .caret{color:var(--muted);transition:transform .15s}
+.psec.open>.psec-h .caret{transform:rotate(90deg)}
+.psec-h .pb{margin-left:auto;display:flex;gap:6px;align-items:center;font-weight:400}
+.psec-h .grip{color:var(--dim);cursor:grab;font-size:13px;letter-spacing:-2px;opacity:0;transition:opacity .12s}
+.psec-h:hover .grip{opacity:1}
+.psec-b{padding:12px}
+.psec-b>.kv:first-child{margin-top:0}.psec-b>:last-child{margin-bottom:0}
 .psec.dragging{opacity:.45}
 .psec.dropbefore{box-shadow:0 -3px 0 var(--accent)}
+/* the device window: the card of the Devices page beside the drawing, or large on top of it */
+.dwin{container-type:inline-size;padding-top:0}
+.dwin .ptop{display:block;margin:0 0 12px;padding:12px 0 10px}
+.dwh{display:flex;align-items:center;gap:10px}.dwh>svg{flex:none}
+.dwh .dname{display:flex;flex-direction:column;flex:1;min-width:0;line-height:1.3}
+.dwh .dname b{font-size:16px;font-weight:650}.dwh .dname small{font-size:12px;color:var(--muted)}
+.dwh .dname>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dwb{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0 10px}
+.dsecs{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;align-items:start}
+.dwin .dgrid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));margin-bottom:0}
+.dwin .df{overflow-wrap:anywhere}.df.w2{grid-column:span 2}
+.dwin .devx .ptbl td{padding:4px}
+.dwin .lag{display:block;font-size:10.5px;max-width:92px;overflow:hidden;text-overflow:ellipsis}.dwb .btn.fixmini{margin:0 4px 0 -2px;min-height:20px;padding:0 7px}
+.pflag{color:#f2c76b;cursor:help}.pflag.crit{color:#ff9b94}
+@container (max-width:899px){.dwin .xw{display:none}.dwin .devx .ptbl input[type=text][data-pe$="|desc"]{width:100%!important;min-width:86px}.dwin .devx .ptbl input[data-pe$="|tagged"]{width:82px!important}.dwin .devx .ptbl input[data-pe$="|untagged"]{width:46px!important}.dwin .devx .ptbl select{width:72px!important;padding-right:2px}.dwin .devx .ptbl td{padding:4px 3px}}
+@container (min-width:900px){.dwin .devx [data-pbig]{display:none}.dsecs{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-flow:dense}.psec.wide{grid-column:1/-1}.dwin .fpleg .btn{margin-left:0}.dwin .dgrid{grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}}
+#topo.big>.panel{position:absolute;right:0;top:0;bottom:0;z-index:20;width:min(1500px,100% - 64px)!important;max-width:none}
+#topo.big .presize{display:none}
+#topo.big .canvas-wrap{isolation:isolate}
+#topo.big .canvas-wrap::after{content:'';position:absolute;inset:0;z-index:40;background:rgba(5,8,12,.55);cursor:pointer}
 .presize{position:absolute;left:0;top:0;bottom:0;width:6px;cursor:ew-resize;z-index:5}
 .presize:hover{background:rgba(63,182,168,.35)}
 .twrap{overflow-x:auto}
@@ -460,7 +484,7 @@ aside.panel{box-shadow:-8px 0 24px rgba(0,0,0,.18)}
 @container (max-width:1110px){.toolbar:has(#layoutBar:not(:empty)) select{max-width:110px}.toolbar:has(#layoutBar:not(:empty)) .tb-find{flex-basis:110px}}
 @container (max-width:960px){.tb-group.tb-find{flex-basis:110px}.tb-group select{max-width:110px}.toolbar{gap:6px}.tb-group+.tb-group{padding-left:6px}}
 /* tables: editable cells never cut their value off, row actions as icon buttons */
-table.t td select[data-f="role"]{min-width:112px}table.t td select[data-f="kind"]{min-width:124px}table.t td select[data-f="vendor"]{min-width:150px}
+table.t td select[data-f="kind"]{min-width:124px}table.t td select[data-f="vendor"]{min-width:150px}
 .nowrap{white-space:nowrap}
 table.t td input[data-f="ip"]{min-width:120px}table.t td input[data-f="hostname"]{min-width:120px}
 table.t td .mono,table.t td .badge,table.t td .flag,table.t td a[data-login]{white-space:nowrap}
@@ -469,7 +493,7 @@ table.t td .mono,table.t td .badge,table.t td .flag,table.t td a[data-login]{whi
 .ia:hover{background:var(--hover);color:var(--text);text-decoration:none}
 .ia.danger:hover{color:#ff9b94;background:color-mix(in srgb,var(--red) 14%,transparent)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
-@media (max-width:900px){aside.panel{position:absolute;right:0;top:0;bottom:0;z-index:8;width:min(400px,92vw)}.grid2{grid-template-columns:1fr}}
+@media (max-width:900px){aside.panel{position:absolute;right:0;top:0;bottom:0;z-index:8;width:min(400px,92vw);max-width:92vw}.grid2{grid-template-columns:1fr}}
 
 /* collect: discovered switches beside the collect list */
 .collect-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,360px);gap:16px;margin-top:16px;align-items:start}

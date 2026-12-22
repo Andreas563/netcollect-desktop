@@ -526,42 +526,46 @@ function devIfKeys(S) {
   return [...keys].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 }
 const DEV_BAD = /["\\|;<>`$]/;
-function devIfaceHtml(S) {
+/** win: in the device window on the topology, where the flags are a mark with a tooltip and the Suggestions list. Columns marked xw are only shown when the window is wide enough */
+function devIfaceHtml(S, win) {
   const d = S.data || {}, ok = chgOk(S), id = curInst();
   const f = (ui.devIfFilter?.[S.id] || '').toLowerCase(), all = !!ui.devIfAll;
   const nbs = new Set(neighborsOf(S.id).map(x => normPort(x.me.port)));
-  const rows = devIfKeys(S).map(k => ({ k, o: d.ifs?.[k] || {}, v: portView(S, k) }))
+  const keys = devIfKeys(S), rows = keys.map(k => ({ k, o: d.ifs?.[k] || {}, v: portView(S, k) }))
     .filter(r => all || r.o.link === 'up' || r.o.sev || nbs.has(r.k) || Object.keys(r.v.pend).length || (!r.o.link && !d.ifs))
     .filter(r => !f || [r.v.name, r.o.port, r.v.desc, r.v.untagged, vlanText(r.v.tagged || [])].join(' ').toLowerCase().includes(f));
   const why = ok ? '' : !APP ? 'Changing switches needs the desktop app.' : !S.data ? 'Collect this switch first.' : !CHG_VENDORS.includes(S.vendor) ? 'Changes can be pushed to Cisco, ArubaOS-Switch, AOS-CX, H3C / HPE Comware and standalone FortiSwitch switches.' : 'This device cannot be changed from here.';
   const pc = c => c ? ` class="pendv" title="pending: ${esc(String(c.from === '' ? '–' : Array.isArray(c.from) ? vlanText(c.from) || 'none' : c.from))} → ${esc(String(Array.isArray(c.to) ? vlanText(c.to) || 'none' : c.to))}"` : '';
   const dis = (r, fld) => { const e = r.ed[fld]; return !ok ? ` disabled title="${esc(why)}"` : e ? ` disabled title="${esc(e)}"` : ''; };
+  const xw = win ? ' class="xw"' : '';
   const body = rows.map(r => {
     const v = r.v, o = r.o; r.ed = portEditable(S, v); const sp = stpPort(S, v.name, id) || stpPort(S, r.k, id);
-    const box = fld => `<td style="text-align:center"><input type="checkbox" data-pe="${S.id}|${esc(r.k)}|${fld}" ${v[fld] ? 'checked' : ''}${dis(r, fld)}${pc(v.pend[fld])}></td>`;
+    const box = fld => `<td${xw} style="text-align:center"><input type="checkbox" data-pe="${S.id}|${esc(r.k)}|${fld}" ${v[fld] ? 'checked' : ''}${dis(r, fld)}${pc(v.pend[fld])}></td>`;
     const err = (o.inErrors > 0 || o.outErrors > 0) ? `${fmtN(o.inErrors || 0)} / ${fmtN(o.outErrors || 0)}` : '';
     return `<tr style="${o.sev ? `background:${SEVBG[o.sev]}` : ''}">
-      <td class="mono">${esc(o.port || v.name)}${v.lag ? ` <span class="muted">(${esc(v.lag)})</span>` : ''}</td>
+      <td class="mono">${win && o.flags?.length ? `<span class="pflag ${o.sev === 'crit' ? 'crit' : ''}" title="${esc(o.flags.map(x => x.t).join(' · '))}">⚑</span> ` : ''}${esc(o.port || v.name)}${v.lag ? ` <span class="muted lag" title="${esc(v.lag)}">(${esc(v.lag)})</span>` : ''}</td>
       <td><input type="text" data-pe="${S.id}|${esc(r.k)}|desc" value="${esc(v.desc)}" style="width:150px"${dis(r, 'desc')}${pc(v.pend.desc)}></td>
       <td>${esc(o.link ? `${o.link}${o.speed ? ' ' + o.speed : ''}` : '')}</td>
       <td>${!r.ed.mode || v.pend.mode ? `<select data-pe="${S.id}|${esc(r.k)}|mode" style="width:78px"${dis(r, 'mode')}${pc(v.pend.mode)}><option value="access" ${v.mode === 'access' ? 'selected' : ''}>access</option><option value="trunk" ${v.mode === 'trunk' ? 'selected' : ''}>trunk</option></select>` : `<span title="${esc(r.ed.mode)}">${esc(v.mode)}</span>`}</td>
       <td><input type="text" data-pe="${S.id}|${esc(r.k)}|untagged" value="${esc(v.untagged)}" style="width:56px;font-family:var(--mono)"${dis(r, 'untagged')}${pc(v.pend.untagged)}></td>
       <td>${v.all ? '<span class="mono">all</span>' : `<input type="text" data-pe="${S.id}|${esc(r.k)}|tagged" value="${esc(vlanText(v.tagged || []))}" placeholder="${v.mode === 'trunk' ? 'none' : '–'}" style="width:120px;font-family:var(--mono)"${dis(r, 'tagged')}${pc(v.pend.tagged)}>`}</td>
       ${box('dot1x')}${box('edge')}${box('bpduGuard')}${box('shutdown')}
-      <td>${sp ? `<span class="role ${esc(sp.role || '')}">${esc(sp.role || '')}</span> <span class="state-${esc(sp.state || '')}">${esc(sp.state || '')}</span>` : ''}</td>
-      <td>${o.rxBytes != null ? fmtMB(o.rxBytes) : ''}</td><td>${o.txBytes != null ? fmtMB(o.txBytes) : ''}</td>
-      <td style="${err ? 'color:#ff9b94;font-weight:700' : ''}">${err}</td><td>${o.crc > 0 ? `<span style="color:#ff9b94;font-weight:700">${fmtN(o.crc)}</span>` : ''}</td>
-      <td style="white-space:normal;font-size:11.5px;color:${o.sev === 'crit' ? '#ff9b94' : '#f2c76b'}">${esc((o.flags || []).map(x => x.t).join(' · '))}</td></tr>`;
+      <td${xw}>${sp ? `<span class="role ${esc(sp.role || '')}">${esc(sp.role || '')}</span> <span class="state-${esc(sp.state || '')}">${esc(sp.state || '')}</span>` : ''}</td>
+      <td${xw}>${o.rxBytes != null ? fmtMB(o.rxBytes) : ''}</td><td${xw}>${o.txBytes != null ? fmtMB(o.txBytes) : ''}</td>
+      <td${xw} style="${err ? 'color:#ff9b94;font-weight:700' : ''}">${err}</td><td${xw}>${o.crc > 0 ? `<span style="color:#ff9b94;font-weight:700">${fmtN(o.crc)}</span>` : ''}</td>
+      ${win ? `<td class="xw">${o.rxDrops > 0 || o.txDrops > 0 ? `<span style="color:#f2c76b">${fmtN(o.rxDrops || 0)} / ${fmtN(o.txDrops || 0)}</span>` : ''}</td><td class="xw">${o.rxPower != null || o.txPower != null ? `${o.rxPower ?? '–'} / ${o.txPower ?? '–'}` : o.fiber ? 'no DOM' : ''}</td>` : ''}
+      ${win ? '' : `<td style="white-space:normal;font-size:11.5px;color:${o.sev === 'crit' ? '#ff9b94' : '#f2c76b'}">${esc((o.flags || []).map(x => x.t).join(' · '))}</td>`}</tr>`;
   }).join('');
   const np = pendFor(S).length;
   return `<div class="devx"><div class="row" style="margin-bottom:6px;gap:10px">
       <input type="search" data-devf="${S.id}" placeholder="Filter ports…" value="${esc(ui.devIfFilter?.[S.id] || '')}" style="width:180px">
       <label class="chk"><input type="checkbox" data-devall ${all ? 'checked' : ''}> include ports that are down</label>
       <span class="muted">${rows.length} port(s)${why ? ' · ' + esc(why) : ' · edits become pending changes – nothing is sent until you push them'}</span>
+      ${win ? '<button class="btn sm" data-pbig title="Make the window larger to see and change every column">More columns</button>' : ''}
       ${np ? `<button class="btn sm primary" data-devpush="${S.id}" style="margin-left:auto">⇪ Review ${np} pending change(s)</button>` : ''}
       <a href="#" data-devfull style="${np ? '' : 'margin-left:auto'}">full interface table →</a></div>
-    <div class="twrap"><table class="ptbl"><tr><th>Port</th><th>Description</th><th>Link</th><th>Mode</th><th>Untagged</th><th>Tagged</th><th>802.1X</th><th>Edge</th><th>BPDU guard</th><th>Disabled</th><th>STP</th><th>RX</th><th>TX</th><th>Errors in / out</th><th>CRC</th><th>Flags</th></tr>
-    ${body || '<tr><td colspan="16" class="muted" style="padding:12px">No ports to show.</td></tr>'}</table></div></div>`;
+    <div class="twrap"><table class="ptbl"><tr><th>Port</th><th>Description</th><th>Link</th><th>Mode</th><th>Untagged</th><th>Tagged</th>${['802.1X', 'Edge', 'BPDU guard', 'Disabled', 'STP', 'RX', 'TX', 'Errors in / out', 'CRC', ...(win ? ['Drops rx / tx', 'Optics Rx / Tx dBm'] : ['Flags'])].map(h => `<th${xw}>${h}</th>`).join('')}</tr>
+    ${body || `<tr><td colspan="18" class="muted" style="padding:12px;white-space:normal">${keys.length && !all && !f ? `No active ports. Tick “include ports that are down” to see all ${keys.length}.` : 'No ports to show.'}</td></tr>`}</table></div></div>`;
 }
 function devIfaceBind(root, rerender) {
   $$('[data-pe]', root).forEach(inp => inp.onchange = () => {

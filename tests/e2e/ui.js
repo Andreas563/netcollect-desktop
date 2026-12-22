@@ -79,6 +79,26 @@ test('topology: a right click opens only the menu, a left click opens the panel'
   await click(node(2), 'right'); assert.deepStrictEqual(await state(), { menu: true, panel: false, sel: null, multi: 0 }, 'right click beside the marked devices'); await end();
 });
 
+test('topology: the device window shows the card of the Devices page and can be made larger', async () => {
+  const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
+  const id = await p.evaluate(() => { ui.pingWin = false; ui.devIfAll = true; const s = siteSw().find(s => s.data?.cfgId && chgOk(s) && Object.keys(s.data.ifs || {}).length); s.role = 'core'; ui.sel = { type: 'sw', id: s.id }; ui.pcl = null; go('topology'); return s.id; }); await sleep(300); await shut();
+  const labels = root => p.evaluate(root => [...document.querySelectorAll(root + ' .df>label')].map(x => x.textContent), root);
+  const win = await labels('#panel'); for (const l of ['Hostname', 'Mgmt IP', 'Vendor', 'Type', 'Notes']) assert(win.includes(l), l); assert(!win.includes('Role'), 'no role');
+  // the running-config is in the right-click menu only, also with every section open
+  await p.evaluate(id => { ui.pcl = { id, keys: new Set([...document.querySelectorAll('[data-ptoggle]')].map(x => x.dataset.ptoggle)) }; renderPanel(); }, id);
+  assert.doesNotMatch(await p.innerText('#panel'), /(show|view|download) running-config/i); assert.strictEqual(await p.locator('#panel [data-cfgv], #panel [data-cfgd], #panel [data-cfgdl], #panel [data-cfgview]').count(), 0);
+  await p.click('#pMore'); assert.doesNotMatch(await p.innerText('#ctxMenu'), /running-config/); await p.evaluate(() => hideCtx());
+  const menu = await p.evaluate(id => deviceActions(swById(id)).map(a => a.label), id); for (const l of ['Show running-config', 'Download running-config']) assert(menu.includes(l), l);
+  // larger and back: button, Esc, a click beside it. Nothing hangs over the edge
+  const size = () => p.evaluate(() => { const e = document.querySelector('#panel'), r = e.getBoundingClientRect(); return { w: r.width, over: e.scrollWidth - e.clientWidth, sel: ui.sel?.id }; });
+  const a = await size(); assert(a.over <= 0, 'too wide: ' + JSON.stringify(a)); await p.click('.dwh [data-pbig]'); const b = await size(); assert(b.w > a.w * 1.8 && b.over <= 0, JSON.stringify([a, b]));
+  await p.keyboard.press('Escape'); assert.deepStrictEqual(await size(), a); await p.click('.dwh [data-pbig]'); await p.mouse.click(20, 500); assert.deepStrictEqual(await size(), a, 'click beside the window');
+  // a field and a port edited here are the same as on the Devices page
+  await p.fill('#panel [data-f=notes]', 'rack 4'); await p.press('#panel [data-f=notes]', 'Tab'); const port = p.locator('#panel [data-pe$="|desc"]:enabled').first(); await port.fill('printer'); await port.press('Tab'); await sleep(200);
+  assert.deepStrictEqual(await p.evaluate(id => [swById(id).notes, pendFor(swById(id)).length, swById(id).role], id), ['rack 4', 1, 'core']); assert.match(await p.innerText('#panel .dwb'), /1 pending/);
+  await p.evaluate(id => { (ui.devOpen ||= new Set()).add(id); ui.devView = 'cards'; go('switches'); }, id); await sleep(200); const card = await labels(`[data-dc="${id}"]`); assert(card.includes('Hostname') && !card.includes('Role')); assert(await p.locator(`[data-dc="${id}"] [data-cfgv]`).count(), 'the Devices page keeps its link'); await end();
+});
+
 test('the suggestions number is shown under Devices only, not in the menu', async () => {
   const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
   const n = await p.evaluate(() => { const c = sugCounts(); return { want: String(c.urgent || c.rec), devices: String(siteSw().length) }; }); assert(+n.want > 0, 'the samples give suggestions');
@@ -93,7 +113,7 @@ test('back: to the same device, place and site, with the button, the mouse and t
   const mouse = b => p.evaluate(b => { for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'auxclick']) document.querySelector('#main').firstElementChild.dispatchEvent(new (t.startsWith('p') ? PointerEvent : MouseEvent)(t, { button: b, bubbles: true, cancelable: true })); }, b);
   assert(await p.isDisabled('#navBack'), 'nowhere to go back to at the start');
   // topology panel -> install wizard -> back, with the panel as it was
-  await pick(ids[0]); await p.click('[data-ptoggle=details]'); await p.click('[data-ptoggle=ifaces]'); await p.evaluate(() => { document.querySelector('#panel').scrollTop = 120; }); await sleep(100); const y = await p.evaluate(() => document.querySelector('#panel').scrollTop); assert(y > 0);
+  await pick(ids[0]); await p.click('[data-ptoggle=stp]'); await p.click('[data-ptoggle=findings]'); await p.evaluate(() => { document.querySelector('#panel').scrollTop = 120; }); await sleep(100); const y = await p.evaluate(() => document.querySelector('#panel').scrollTop); assert(y > 0);
   await p.evaluate(() => go('push')); assert.match(await p.getAttribute('#navBack', 'title'), new RegExp('^Back to ' + await p.evaluate(id => swById(id).hostname, ids[0])));
   await p.click('#navBack'); await sleep(200); assert.deepStrictEqual(await at(), ['topology', ids[0]]); assert.strictEqual(await p.evaluate(() => document.querySelector('#panel').scrollTop), y, 'the panel is where it was');
   await p.keyboard.press('Alt+ArrowRight'); assert.deepStrictEqual(await at(), ['push', null]); await p.keyboard.press('Alt+ArrowLeft'); assert.deepStrictEqual(await at(), ['topology', ids[0]]);
@@ -109,6 +129,20 @@ test('back: to the same device, place and site, with the button, the mouse and t
   await p.evaluate(() => { const s = newSite('Other'); P.sites.push(s); P.activeSiteId = s.id; siteChanged(); render(); CRED.pw = 'x'; }); await p.keyboard.press('Alt+ArrowLeft'); assert.deepStrictEqual(await p.evaluate(() => [P.activeSiteId === P.sites[0].id, ui.tab, CRED.pw]), [true, 'switches', ''], 'the other site\'s password is forgotten');
   await p.evaluate(id => { P.switches = P.switches.filter(s => s.id !== id); P.links = P.links.filter(l => l.a.sw !== id && l.b.sw !== id); go('stp'); }, ids[1]); await p.keyboard.press('Alt+ArrowLeft'); await p.keyboard.press('Alt+ArrowLeft'); assert.deepStrictEqual(await at(), ['topology', null]); await p.keyboard.press('Alt+ArrowLeft'); assert.deepStrictEqual(await at(), ['topology', ids[0]]);
   await end();
+});
+
+test('the right-click menu of the browser opens in text fields only', async () => {
+  const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
+  await p.evaluate(() => { ui.pingWin = false; ui.sel = null; go('topology'); fit(); window.CM = []; window.addEventListener('contextmenu', e => CM.push([!!e.target.closest('#ctxMenu'), e.defaultPrevented])); }); await sleep(500); await shut();
+  const right = async (x, y) => { await p.evaluate(() => { CM.length = 0; }); await p.mouse.click(x, y, { button: 'right' }); await sleep(200); return p.evaluate(() => CM); };
+  const mid = async sel => { const b = await p.locator(sel).first().boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+  // low in the window our menu moves up and lies under the pointer; Windows sends contextmenu only then, so click there once more
+  const [x, y] = await p.evaluate(() => { const s = siteSw()[0], r = document.querySelector('#svg').getBoundingClientRect(), v = site().view; v.x = 300 - s.x * v.k; v.y = r.height - 60 - s.y * v.k; applyView(); document.querySelectorAll('#legend, #minimap').forEach(e => { e.hidden = true; }); return [r.left + 300, r.top + r.height - 60]; });
+  assert.deepStrictEqual(await right(x, y), [[false, true]], 'on a device'); assert(await p.evaluate(([x, y]) => !!document.elementFromPoint(x, y).closest('#ctxMenu'), [x, y]), 'the menu is under the pointer');
+  assert.deepStrictEqual(await right(x, y), [[true, true]], 'on our own menu'); await p.evaluate(() => hideCtx());
+  assert.deepStrictEqual(await right(...await mid('#nav [data-tab=switches]')), [[false, true]], 'on the page tabs');
+  await p.evaluate(() => { const i = document.createElement('input'); i.id = 'cmText'; i.style = 'position:fixed;left:400px;top:300px;z-index:9999'; document.body.append(i); });
+  assert.deepStrictEqual(await right(...await mid('#cmText')), [[false, false]], 'in a text field'); await end();
 });
 
 /** the four simulated switches collected by the program and drawn in the page */
