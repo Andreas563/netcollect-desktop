@@ -3,7 +3,7 @@ const { chromium } = require('playwright-core'); const fs = require('fs'), path 
 const { app, sleep, test, runAll, assert, OUT } = require('./lib'); const { campus, clone } = require('./sim');
 const SAMPLES = process.env.NC_SAMPLES || path.join(__dirname, '../../web/samples');
 const chrome = process.env.NC_CHROME || fs.readdirSync('/ms-playwright').filter(x => /^chromium-/.test(x)).map(x => `/ms-playwright/${x}/chrome-linux/chrome`)[0];
-let B, port = 47920, net = 60;
+let B, port = 27920, net = 60;
 async function open() {
   const A = await app(port++), p = await (await B.newContext({ viewport: { width: 1440, height: 900 } })).newPage(), errs = []; p.setDefaultTimeout(8000);
   p.on('pageerror', e => errs.push(String(e.stack || e).slice(0, 400))); await p.goto(A.url); await p.waitForFunction(() => typeof P !== 'undefined' && APP?.ready !== false); await sleep(500);
@@ -190,6 +190,20 @@ test('install wizard: the switch table stays inside its panel, the job log is fo
   assert(await p.evaluate(() => document.querySelector('#wzLogBox').getBoundingClientRect().top >= document.querySelector('#main .view').getBoundingClientRect().top - 1), 'the log is in view'); if (OUT) await p.screenshot({ path: `${OUT}/wizard-log.png` });
   await p.waitForFunction(() => document.querySelector('#wzLog').textContent.includes('connecting to')); const r = await run; assert.strictEqual(r.state, 'finished', r.log); assert.strictEqual((await log()).open, true, 'open after the run');
   await p.click('#wzLogBox > summary'); await p.evaluate(() => keepScroll(renderMain)); assert.strictEqual((await log()).open, false, 'folded by the user'); await o.done();
+});
+test('install wizard: the selected switches are named and listed first, a tick moves no row, the push stays edge first', async () => {
+  const o = await site({ minute: 6000 }), { p } = o;
+  await p.evaluate(() => { ui.pingWin = false; Object.assign(wizSt(), { do: { pending: false, vlans: true, custom: false, stats: false, fw: false }, vlans: [{ id: '77', name: 'TEST77' }] }); go('push'); }); await sleep(400);
+  const see = () => p.evaluate(() => ({ rows: [...document.querySelectorAll('[data-wzsel]')].map(c => swById(c.dataset.wzsel).hostname), names: [...document.querySelectorAll('.wz-names .badge')].map(e => e.textContent), dim: [...document.querySelectorAll('.wz-off [data-wzsel]')].map(c => swById(c.dataset.wzsel).hostname), head: [...document.querySelectorAll('.pushtbl th')].map(t => t.textContent.trim()) }));
+  const again = async () => { await p.evaluate(() => go('topology')); await sleep(200); await p.evaluate(() => go('push')); await sleep(300); };
+  const edge = (await see()).rows; assert.strictEqual(edge[3], 'SIM-CORE', 'edge first'); assert.deepStrictEqual((await see()).names, []); assert((await see()).head.includes('Changes'));
+  const tick = h => p.evaluate(h => document.querySelector(`[data-wzsel="${P.switches.find(s => s.hostname === h).id}"]`).click(), h);
+  await tick('SIM-CORE'); await tick(edge[1]); let s = await see(); assert.deepStrictEqual(s.rows, edge, 'a tick moves no row');
+  assert.deepStrictEqual(s.names, [edge[1], 'SIM-CORE'], 'the names, in push order'); assert.deepStrictEqual(s.dim, [edge[0], edge[2]]);
+  await again(); s = await see(); assert.deepStrictEqual(s.rows, [edge[1], 'SIM-CORE', edge[0], edge[2]], 'selected first, then edge first');
+  await p.setViewportSize({ width: 1200, height: 900 }); await p.evaluate(() => document.querySelector('.pbar').scrollIntoView()); await sleep(300); if (OUT) await p.screenshot({ path: `${OUT}/wizard-order.png` });
+  await p.click('#wzGo'); assert((await p.innerText('.modal-bg')).includes(`order: ${edge[1]}`), 'the review is edge first'); await p.locator('.modal-bg button', { hasText: 'Cancel' }).click();
+  await p.click('#wzNone'); assert.deepStrictEqual((await see()).rows, edge, 'none selected: edge first'); await p.click('#wzAll'); s = await see(); assert.deepStrictEqual(s.rows, edge); assert.deepStrictEqual(s.names, edge); assert.deepStrictEqual(s.dim, []); await o.done();
 });
 test('install wizard: one switch refuses the trunk line - it rolls back, the others are done', async () => {
   const o = await site({ minute: 3000 }); o.C.cx.fault.refuse = /^vlan trunk allowed/; const before = o.C.cx.text(), r = await o.push({ continueOnFail: true });
