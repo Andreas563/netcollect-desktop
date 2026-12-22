@@ -63,26 +63,33 @@ When a newer release exists, an **⬆ Update to x.y.z** button appears in the he
 
 Before the installer runs, the program checks:
 
-- it comes from `api.github.com/repos/Andreas563/netcollect-desktop-releases` (or, with a token, `.../netcollect-desktop`) over HTTPS (Windows certificate store, so company TLS inspection works), nothing else;
-- the release's `update-manifest.txt` names the same version as the release tag, that version is newer than the running one (no downgrades), and the installer's size and SHA-256 match it;
-- when the program was built with an update key (`src-tauri/update-key.pub`), `update-manifest.sig` is a valid Ed25519 signature by that key. Such a program refuses unsigned or wrongly signed releases, so a release that someone else manages to put on GitHub is never installed.
+- it comes from the public repository `Andreas563/netcollect-desktop` through `api.github.com` over HTTPS (Windows certificate store, so company TLS inspection works), nothing else;
+- `update-manifest.sig` is a valid Ed25519 signature of the release's `update-manifest.txt` by the update key whose public half (`src-tauri/update-key.pub`) is built into the program. Unsigned or wrongly signed releases are refused, so a release that someone else manages to put on GitHub is not installed;
+- the manifest names the same version as the release tag, that version is newer than the running one (no downgrades), and the installer's size and SHA-256 match it.
 
-**No GitHub login on the PCs.** The program reads the releases from the public repository `Andreas563/netcollect-desktop-releases`, which holds only the release files (Setup, manifest, signature, SHA256SUMS), never source code. CI copies every release from `main` there. Set it up once:
+Versions up to 4.2.14 were built without the key: they check everything except the signature.
 
-1. Create the public repository `netcollect-desktop-releases` with a README (GitHub → New repository → Public → *Add a README*).
-2. Create a fine-grained token for only that repository with *Contents: Read and write*, and add it to this repository as the secret `RELEASES_REPO_TOKEN`.
-
-Without the secret the copy step is skipped. A read-only token for this (private) repository can still be pasted in *Settings → Updates* as a fallback; it is stored encrypted with Windows DPAPI and only ever sent to this repository. Because anyone can read the public repository, turn on signed updates (below): then even someone who gets write access to it cannot make the PCs install anything.
+This repository is public, so no GitHub login is needed on the PCs. A token in *Settings → Updates* is only useful when many PCs behind one internet address hit GitHub's rate limit; it is stored encrypted with Windows DPAPI and only sent to `api.github.com` for this repository.
 
 A copy installed from the MSI or the portable zip cannot replace itself: the button downloads the verified Setup and opens its folder.
 
-**Turn on signed updates (once):**
+### Update signing
 
-```powershell
-python tools\update_sign.py keygen
-```
+A push to `main` with a new `VERSION` builds and tests, then the job *publish* **waits for approval**. Only after *Review deployments → release → Approve* on the run does GitHub hand out the private key; the job signs the manifest, checks the signature with OpenSSL and publishes. Without approval nothing is released. A published version is never replaced; pushes that keep `VERSION` publish nothing.
 
-It writes `src-tauri\update-key.pub` (commit it) and prints the private key: add it as the repository secret `UPDATE_SIGNING_KEY` and keep a copy offline. Every build from then on signs its manifest, the programs built with the key only accept signed updates, and a push to `main` without the secret fails instead of publishing a release nobody can install.
+Approve only a version you expect. The approval protects against people and tokens with write access to the repository, not against someone who takes over an administrator's GitHub account, so keep two-factor authentication on.
+
+One-time setup:
+
+1. **Settings → Environments → New environment**, name `release`. Tick *Required reviewers* and add yourself (leave *Prevent self-review* off). Under *Deployment branches and tags* choose *Selected branches and tags* and add only `main`.
+2. Make the key on your own PC, without a passphrase (press Enter twice), and copy it:
+   ```powershell
+   ssh-keygen -t ed25519 -C netcollect-update -f "$HOME\nc-update-key"
+   Get-Content "$HOME\nc-update-key" -Raw | Set-Clipboard
+   ```
+3. In the environment `release`: *Add environment secret*, name `UPDATE_SIGNING_KEY`, paste. Not a repository secret: every workflow could read that one, and the build refuses to publish if it finds it there.
+4. Commit the public half: `python tools/update_sign.py pubkey "<the line in nc-update-key.pub>"`.
+5. Move `nc-update-key` to a password manager or an offline USB stick and delete it from the PC. If it is lost, no installed copy can update itself again and every PC needs a manual install.
 
 ## Code signing
 
@@ -122,7 +129,7 @@ npm ci
 npx tauri build        # builds the page, the program and the installers
 ```
 
-The installers end up in `src-tauri\target\release\bundle\nsis` and `...\msi`. `npx tauri dev` runs it without installing. Every push to `main` is built by GitHub Actions (`.github/workflows/build.yml`) and published as a release for the version in `VERSION`.
+The installers end up in `src-tauri\target\release\bundle\nsis` and `...\msi`. `npx tauri dev` runs it without installing. Every push to `main` is built by GitHub Actions (`.github/workflows/build.yml`); a new `VERSION` is published as a release once it is approved (see **Update signing**).
 
 To release a new version, change it in `VERSION`, `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (CI checks that they agree).
 

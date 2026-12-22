@@ -67,11 +67,11 @@ function updCardHtml() {
     <div class="kv"><div>This version</div><div>${esc(APP.version)}</div>
       <div>Newest</div><div id="updLatest">${c ? (c.available ? `<b>${esc(c.latest)}</b> available${c.ready === false ? ` <span style="color:var(--amber)">– ${esc(c.problem || 'cannot be installed automatically')}</span>` : ''}` : `${esc(c.latest)} – up to date`) : '<span class="muted">not checked yet</span>'}</div>
       <div>Installed as</div><div>${esc(kind)}</div>
-      <div>Checks</div><div>${s.signed ? 'Release signature (Ed25519, key built into this program) + SHA-256' : '<span style="color:var(--amber)">SHA-256 only – this build has no update signing key</span>'}; only from github.com/${esc(s.repo || '')}${c?.source && c.source !== s.repo ? ` (this check: ${esc(c.source)})` : ''}</div></div>
+      <div>Checks</div><div>${s.signed ? 'Release signature (Ed25519, key built into this program) + SHA-256' : '<span style="color:var(--amber)">SHA-256 only – this build has no update signing key</span>'}; only from github.com/${esc(s.repo || '')}</div></div>
     <label class="chk setrow"><input type="checkbox" id="updAuto" ${s.auto !== false ? 'checked' : ''}><span>Check for updates automatically<div class="muted" style="font-size:11.5px">On start and every 6 hours. Asks api.github.com only – nothing about your network is sent.</div></span></label>
-    <div class="form" style="margin-top:8px"><label>GitHub token</label><div class="row"><input type="password" id="updTok" placeholder="${s.hasToken ? 'saved (encrypted with Windows DPAPI) – type to replace' : 'not needed when the repository is public'}" autocomplete="off" style="flex:1">
+    <div class="form" style="margin-top:8px"><label>GitHub token</label><div class="row"><input type="password" id="updTok" placeholder="${s.hasToken ? 'saved (encrypted with Windows DPAPI) – type to replace' : 'not needed'}" autocomplete="off" style="flex:1">
       <button class="btn sm" id="updTokSave">Save</button>${s.hasToken ? '<button class="btn sm ghost" id="updTokDel">Remove</button>' : ''}</div></div>
-    <p class="muted" style="font-size:12px">Optional. Not needed when netcollect-desktop is public (or when its releases are copied to the public netcollect-desktop-releases). Only while it is private: a fine-grained token for only netcollect-desktop with <b>Contents: Read-only</b>.</p>
+    <p class="muted" style="font-size:12px">Normally leave this empty: the releases are public. Only if GitHub answers “rate limit” (many PCs behind one internet address): a fine-grained token with <b>Public repositories (read-only)</b> access and no other permissions.</p>
     <div class="row"><button class="btn sm" id="updCheck">Check now</button>${c?.available && c.ready ? `<button class="btn sm primary" id="updNow">⬆ Update to ${esc(c.latest)}</button>` : ''}${c?.url ? ` <a href="#" id="updNotes" class="muted" style="font-size:12px">release notes</a>` : ''}</div>
   </div>`;
 }
