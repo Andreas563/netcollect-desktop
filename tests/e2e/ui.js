@@ -30,6 +30,22 @@ test('importing the same files again changes nothing', async () => {
   const { p, shut, end } = await open(); const imp = async () => { await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); return p.evaluate(() => [P.switches.length, P.links.length, JSON.stringify(sugCounts())].join(' / ')); }; const a = await imp(); assert.strictEqual(await imp(), a); await end();
 });
 
+test('topology: a right click opens only the menu, a left click opens the panel', async () => {
+  const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
+  await p.evaluate(() => { ui.pingWin = false; ui.sel = null; ui.multi.clear(); go('topology'); }); await sleep(500); await shut();
+  const ids = await p.evaluate(() => siteSw().map(s => s.id)), cable = await p.evaluate(() => { const [a, b] = siteSw(), l = { id: uid(), siteId: a.siteId, a: { sw: a.id, port: '1' }, b: { sw: b.id, port: '1' }, src: 'manual' }; P.links.push(l); drawTopo(); fit(); return l.id; }); await sleep(300);
+  const click = async (sel, button) => { const at = await p.evaluate(sel => { for (const el of document.querySelectorAll('#svg ' + sel)) { const r = el.getBoundingClientRect(); for (let i = 1; i < 20; i++) for (let j = 1; j < 20; j++) { const x = r.left + r.width * i / 20, y = r.top + r.height * j / 20; if (document.elementFromPoint(x, y)?.closest(sel)) return [x, y]; } } }, sel); assert(at, 'not visible: ' + sel); await p.mouse.click(...at, { button }); await sleep(300); };
+  const state = () => p.evaluate(() => ({ menu: !!document.querySelector('#ctxMenu'), panel: !document.querySelector('#panel').classList.contains('closed'), sel: ui.sel?.id || ui.sel?.type || null, multi: ui.multi.size }));
+  const node = i => `[data-node="${ids[i]}"]`, link = `[data-link="${cable}"]`;
+  await click(node(0), 'right'); assert.deepStrictEqual(await state(), { menu: true, panel: false, sel: null, multi: 0 }, 'right click on a device'); await p.evaluate(() => hideCtx());
+  await click(link, 'right'); assert.deepStrictEqual(await state(), { menu: true, panel: false, sel: null, multi: 0 }, 'right click on a cable'); await p.evaluate(() => hideCtx());
+  await click(node(0), 'left'); assert.deepStrictEqual(await state(), { menu: false, panel: true, sel: ids[0], multi: 0 }, 'left click on a device');
+  await click(node(1), 'right'); assert.deepStrictEqual(await state(), { menu: true, panel: true, sel: ids[0], multi: 0 }, 'an open panel stays on its device'); await p.evaluate(() => hideCtx());
+  await p.evaluate(ids => { selectIds(ids.slice(0, 2)); drawTopo(); renderPanel(); fit(); }, ids); await sleep(300);
+  await click(node(0), 'right'); assert.deepStrictEqual(await state(), { menu: true, panel: true, sel: 'multi', multi: 2 }, 'marked devices stay marked'); await p.evaluate(() => hideCtx());
+  await click(node(2), 'right'); assert.deepStrictEqual(await state(), { menu: true, panel: false, sel: null, multi: 0 }, 'right click beside the marked devices'); await end();
+});
+
 /** the four simulated switches collected by the program and drawn in the page */
 async function site(opt) {
   const o = await open(), { A, p, shut } = o, C = campus(`127.0.${++net}`, opt), l = Object.values(C); for (const s of l) await s.listen();
