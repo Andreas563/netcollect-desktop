@@ -17,7 +17,7 @@
 const WIZ_PARTS = [['pending', 'Pending changes'], ['vlans', 'Add VLANs'], ['custom', 'Custom commands'], ['stats', 'Clear statistics'], ['fw', 'Update firmware']];
 function wizSt() {
   ui.wiz ||= { do: { pending: true, vlans: false, custom: false, stats: false, fw: false }, vlans: [{ id: '', name: '' }], aps: false,
-    custom: { all: '' }, edit: {}, sel: {}, excl: {}, rollback: 10, saveAfter: true, batch: 1, continueOnFail: false, open: {}, run: null, log: [], logOpen: false, logAt: null };
+    custom: { all: '' }, edit: {}, sel: {}, excl: {}, rollback: 10, saveAfter: true, batch: 1, continueOnFail: false, open: {}, run: null, log: [], logOpen: false, logAt: null, rank: null };
   return ui.wiz;
 }
 const wizRunning = () => wizSt().run?.state === 'running';
@@ -121,6 +121,13 @@ function renderPush(pg) {
   const plans = all.map(S => wizPlan(S, st, vlans, errs));
   for (const p of plans) if (st.sel[p.S.id] === undefined) st.sel[p.S.id] = !!(p.pend && p.can);
   const sel = plans.filter(p => st.sel[p.S.id] && p.can);
+  // the list: the selected switches first, then those with something to do, then the rest - each edge first, as they are pushed (sel keeps
+  // the push order). A tick does not move rows, so the next click never lands on another switch; choosing what to do, All / None, a run
+  // and opening the page sort again (st.rank = null)
+  const rank = p => sel.includes(p) ? 0 : p.can ? 1 : 2;
+  if (!st.rank) st.rank = new Map(plans.map(p => [p.S.id, rank(p)]));
+  const list = [...plans].sort((a, b) => (st.rank.get(a.S.id) ?? rank(a)) - (st.rank.get(b.S.id) ?? rank(b)));
+  const names = sel.map(p => p.S.hostname || p.S.ip), NAMES = 8;
   const nPend = pendSite().length;
   const vendors = [...new Set(all.filter(chgOk).map(s => s.vendor))];
   const R = id => st.run?.sw?.[id];
@@ -197,17 +204,18 @@ function renderPush(pg) {
         <div class="row" style="margin:8px 0"><span class="muted" style="font-size:12px;flex:1">Every command sent to a switch and every check, live. The full audit log of each change is under Change logs.</span><button class="btn sm ghost" id="wzLogCopy" title="Copy the log">Copy</button><button class="btn sm ghost" id="wzLogClr" ${running ? 'disabled' : ''}>Clear</button></div>
         <pre class="cli" id="wzLog">${esc(st.log.join('\n'))}</pre>
       </details>
-      <h3 class="tch">3 · Switches <span class="muted" style="font-weight:400">(in push order: edge first)</span></h3>
+      <h3 class="tch">3 · Switches <span class="muted" style="font-weight:400">(selected first, then edge first)</span></h3>
       <div class="row pbar" style="gap:8px;flex-wrap:wrap;align-items:center">
         ${running ? '<button class="btn danger" id="wzStop">Stop (let running switches finish)</button>' : `<button class="btn primary" id="wzGo" ${sel.length && APP ? '' : 'disabled'}>Review and push ${sel.length} switch${sel.length === 1 ? '' : 'es'}…</button>`}
         <button class="btn ghost" id="wzLogs">Change logs</button>
         ${APP ? `<button class="btn ghost" id="wzPing" title="A separate window that pings every switch of the site in the background until you close it">Ping window${PINGRUN.st?.running ? ' <span class="badge ok">running</span>' : ''}</button>` : ''}
         <span style="flex:1"></span>
         ${!running ? '<button class="btn sm" id="wzAll">Select all that can be pushed</button><button class="btn sm ghost" id="wzNone">None</button>' : ''}
-        <span class="muted">${sel.length} selected</span></div>
-      <div class="tbl-wrap pushwrap"><table class="t pushtbl"><thead><tr><th></th><th>#</th><th>Switch</th><th>What it gets</th><th>Status</th><th></th></tr></thead><tbody>
-      ${plans.map((p, i) => { const S = p.S, q = R(S.id);
-        return `<tr${q?.state === 'failed' ? ' style="background:color-mix(in srgb,var(--red) 9%,transparent)"' : q?.state === 'done' ? ' style="background:color-mix(in srgb,var(--green) 7%,transparent)"' : ''}>
+        <span class="muted">${sel.length} selected</span>
+        ${sel.length ? `<div class="wz-names" title="${esc(names.join(', '))}"><b>${running ? 'Selected' : 'Will be changed'}:</b> ${names.slice(0, NAMES).map(n => `<span class="badge info">${esc(n)}</span>`).join(' ')}${names.length > NAMES ? ` <span class="muted">+ ${names.length - NAMES} more</span>` : ''}</div>` : ''}</div>
+      <div class="tbl-wrap pushwrap"><table class="t pushtbl"><thead><tr><th></th><th>#</th><th>Switch</th><th>Changes</th><th>Status</th><th></th></tr></thead><tbody>
+      ${list.map((p, i) => { const S = p.S, q = R(S.id);
+        return `<tr class="${sel.includes(p) ? '' : 'wz-off'}"${q?.state === 'failed' ? ' style="background:color-mix(in srgb,var(--red) 9%,transparent)"' : q?.state === 'done' ? ' style="background:color-mix(in srgb,var(--green) 7%,transparent)"' : ''}>
           <td><input type="checkbox" style="width:auto" data-wzsel="${S.id}" ${st.sel[S.id] && p.can ? 'checked' : ''} ${!p.can || running ? 'disabled' : ''}></td><td>${i + 1}</td>
           <td class="wz-sw">${swLink(S)}<div class="mono muted" style="font-size:12px">${esc(S.ip || '')}</div><div class="muted" style="font-size:12px">${esc(p.os === 'nxos' ? 'Cisco NX-OS' : VENDORS[S.vendor] || S.vendor || '')}</div></td>
           <td class="wz-what">${rowParts(p)}${p.warn.filter(w => w.sev === 'crit').map(w => `<div style="color:var(--red);font-size:12px">⚠ ${esc(w.t)}</div>`).join('')}</td>
@@ -223,23 +231,23 @@ function renderPush(pg) {
       ${r && r.state !== 'running' && r.changed?.length ? `<div class="row" style="margin-top:10px"><button class="btn" id="wzRecollect">Collect the ${r.changed.length} changed switch(es) again</button></div>` : ''}
     </div>`;
 
-  const re = () => keepScroll(renderMain);
+  const re = () => keepScroll(renderMain), reSort = () => { st.rank = null; re(); };
   const reKeep = () => setTimeout(() => {   // redraw after the focus moved, then put the focus back
     const a = document.activeElement, inPg = a && pg.contains(a);
     const key = inPg ? ['wzv', 'wzn'].find(k => a.dataset && a.dataset[k] != null) : null;
     const s = key ? `[data-${key}="${a.dataset[key]}"]` : inPg && a.id ? '#' + a.id : null;
-    re();
+    reSort();
     const n = s && $(s, $('#main')); if (n) n.focus();
   }, 0);
   $$('[data-wzgo]', pg).forEach(a => a.onclick = e => { e.preventDefault(); go(a.dataset.wzgo); });
-  $$('[data-wzdo]', pg).forEach(c => c.onchange = () => { st.do[c.dataset.wzdo] = c.checked; re(); });
+  $$('[data-wzdo]', pg).forEach(c => c.onchange = () => { st.do[c.dataset.wzdo] = c.checked; reSort(); });
   $$('[data-wzv]', pg).forEach(i => { i.oninput = () => { st.vlans[+i.dataset.wzv].id = i.value.trim(); }; i.onchange = reKeep; });
   $$('[data-wzn]', pg).forEach(i => { i.oninput = () => { st.vlans[+i.dataset.wzn].name = i.value.trim(); }; i.onchange = reKeep; });
-  $$('[data-wzdel]', pg).forEach(b => b.onclick = () => { st.vlans.splice(+b.dataset.wzdel, 1); re(); });
+  $$('[data-wzdel]', pg).forEach(b => b.onclick = () => { st.vlans.splice(+b.dataset.wzdel, 1); reSort(); });
   if ($('#wzAddV', pg)) $('#wzAddV', pg).onclick = () => { st.vlans.push({ id: '', name: '' }); re(); const f = $(`[data-wzv="${st.vlans.length - 1}"]`, $('#main')); if (f) f.focus(); };
-  if ($('#wzAps', pg)) $('#wzAps', pg).onchange = e => { st.aps = e.target.checked; re(); };
+  if ($('#wzAps', pg)) $('#wzAps', pg).onchange = e => { st.aps = e.target.checked; reSort(); };
   $$('[data-wzc]', pg).forEach(t => { t.oninput = () => { st.custom[t.dataset.wzc] = t.value; }; t.onchange = reKeep; });
-  if ($('#wzDropAll', pg)) $('#wzDropAll', pg).onclick = async () => { const items = pendSite(); if (await confirmBox('Discard pending changes', `Discard all ${items.length} pending change(s) of this site? Nothing was sent to the switches.`, 'Discard', true)) { pendDrop(items.map(x => x.id)); re(); } };
+  if ($('#wzDropAll', pg)) $('#wzDropAll', pg).onclick = async () => { const items = pendSite(); if (await confirmBox('Discard pending changes', `Discard all ${items.length} pending change(s) of this site? Nothing was sent to the switches.`, 'Discard', true)) { pendDrop(items.map(x => x.id)); reSort(); } };
   $$('[data-wzdrop]', pg).forEach(a => a.onclick = e => { e.preventDefault(); pendDrop([a.dataset.wzdrop]); re(); });
   if ($('#wzRb', pg)) $('#wzRb', pg).onchange = e => { st.rollback = +e.target.value; };
   if ($('#wzSave', pg)) $('#wzSave', pg).onchange = e => { st.saveAfter = e.target.checked; };
@@ -256,8 +264,8 @@ function renderPush(pg) {
   $$('[data-wzreset]', pg).forEach(b => b.onclick = () => { delete st.edit[b.dataset.wzreset]; re(); });
   $$('[data-wzssh]', pg).forEach(b => b.onclick = () => { const sw = swById(b.dataset.wzssh); if (sw) openSsh(sw); });
   $$('[data-wzcol]', pg).forEach(b => b.onclick = () => { const sw = swById(b.dataset.wzcol); if (!sw) return; const keep = P.activeSiteId; P.activeSiteId = sw.siteId; startCollect([sw]); P.activeSiteId = keep; });
-  if ($('#wzAll', pg)) $('#wzAll', pg).onclick = () => { for (const p of plans) if (p.can) st.sel[p.S.id] = true; re(); };
-  if ($('#wzNone', pg)) $('#wzNone', pg).onclick = () => { for (const p of plans) st.sel[p.S.id] = false; re(); };
+  if ($('#wzAll', pg)) $('#wzAll', pg).onclick = () => { for (const p of plans) if (p.can) st.sel[p.S.id] = true; reSort(); };
+  if ($('#wzNone', pg)) $('#wzNone', pg).onclick = () => { for (const p of plans) st.sel[p.S.id] = false; reSort(); };
   if ($('#wzLogs', pg)) $('#wzLogs', pg).onclick = () => dataFilesDialog('changes');
   if ($('#wzPing', pg)) $('#wzPing', pg).onclick = () => openPingWindow().then(() => { if (ui.tab === 'push') re(); });
   if ($('#wzGo', pg)) $('#wzGo', pg).onclick = () => wizReview(sel, vlans);
@@ -339,7 +347,7 @@ async function wizRun(plans, login, allowAccess) {
   st.run = { state: 'running', sw: {}, stop: false, changed: [], fail: 0 };
   for (const p of plans) st.run.sw[p.S.id] = { state: 'queued', msg: '' };
   if (st.log.length) st.log.push('');
-  st.logOpen = true; st.logAt = null;
+  st.logOpen = true; st.logAt = null; st.rank = null;
   wizLog(`=== Install wizard · ${site().name} · ${plans.length} switch(es) ===`);
   wizRedraw();
   // the unfolded job log comes into view; the second redraw keeps that position (the first one still holds on to the old position for a while)

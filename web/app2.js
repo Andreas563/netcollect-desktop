@@ -70,6 +70,7 @@ function renderMain() {
   pendBadge(); backNote();
   if (ui.tab === 'topology') { ui._viewTab = 'topology'; return renderTopology(m); }
   const oldView = $('.view', m), same = oldView && ui._viewTab === ui.tab, goBack = BACK.restore, keepY = goBack ? goBack.y : same ? oldView.scrollTop : 0; ui._viewTab = ui.tab;
+  if (!same && ui.wiz) ui.wiz.rank = null;   // the install wizard sorts its switches again when it is opened
   // inner scroll boxes (the switch list, the job log, tables) keep their position too
   const inner = goBack ? goBack.inner : same ? $$('.tbl-wrap, #cLog', m).map(e => e.scrollTop) : [];
   m.innerHTML = `<div class="view">${isDevSub(ui.tab) ? devSubnav() : ''}<div class="page" id="page"></div></div>`;

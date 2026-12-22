@@ -31,4 +31,4 @@ test('collect: 100 switches at once', async () => {
   const j = await collect(l, { parallel: 16 }); const bad = j.items.filter(x => x.status !== 'done'); assert.strictEqual(bad.length, 0, JSON.stringify(bad.slice(0, 3)));
   for (const x of j.items) assert.strictEqual(x.hostname, 'BULK-' + x.ip.split('.')[3], 'output belongs to the right switch'); l.forEach(s => s.close());
 });
-(async () => { A = await app(47911); const rc = await runAll(1); if (rc) console.log(A.log().split('\n').filter(l => /ERROR|panic/.test(l)).slice(-15).join('\n')); A.stop(); process.exit(rc); })().catch(e => { console.error(e); process.exit(2); });
+(async () => { A = await app(27911); const rc = await runAll(1); if (rc) console.log(A.log().split('\n').filter(l => /ERROR|panic/.test(l)).slice(-15).join('\n')); A.stop(); process.exit(rc); })().catch(e => { console.error(e); process.exit(2); });
