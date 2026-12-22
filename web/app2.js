@@ -198,8 +198,8 @@ function renderTopology(m) {
         </div>
         <div class="tb-group tb-find" style="position:relative">${icon('search')}<input type="search" id="tbFind" placeholder="Find device – name, IP, serial, model" value="${esc(ui.find || '')}" autocomplete="off" spellcheck="false"><div id="findList" class="findlist" hidden></div></div>
         <span class="tb-spacer"></span>
-        ${APP ? `<div class="tb-group"><button class="btn sm" id="tbCollectAll" title="Collect all switches with an IP in this site">${icon('collect')}<span>Collect all</span></button></div>` : ''}
-        <div class="tb-group">
+        ${APP ? `<div class="tb-group tb-keep"><button class="btn sm" id="tbCollectAll" title="Collect all switches with an IP in this site">${icon('collect')}<span>Collect all</span></button></div>` : ''}
+        <div class="tb-group tb-keep">
           <div class="tb-menu"><button class="btn sm ${s.bg ? 'on' : ''}" data-pop="tbMapPop" title="Floor plan / site map behind the drawing">${icon('map')}<span>Map</span> ${icon('chevron')}</button>
             <div class="tb-pop" id="tbMapPop" hidden>
               <div class="tb-pop-h">Site map</div>

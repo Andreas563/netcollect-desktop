@@ -2402,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "netcollect-desktop"
-version = "4.6.3"
+version = "4.6.4"
 dependencies = [
  "aes",
  "base64 0.22.1",
