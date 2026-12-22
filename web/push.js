@@ -233,13 +233,13 @@ function pushCreateHtml(p) {
     ${nw.length ? `<b>Creates VLAN ${esc(nw.map(c => c.id + (c.name ? ' ' + c.name : '')).join(', '))}</b> on this switch` : ''}${p.create.filter(c => c.rename).map(c => `<div><b>Renames VLAN ${esc(c.id)}</b> <span class="mono">${esc(c.rename)}</span> → <span class="mono">${esc(c.name)}</span></div>`).join('')}${p.same?.length ? `<div class="muted">VLAN ${esc(p.same.join(', '))} already exists with this name – nothing to install</div>` : ''}
     ${!p.ports.length && p.skipped.some(x => /allows all/.test(x.reason)) ? '<div class="muted">No port needs tagging: the trunks allow all VLANs, so the VLAN only has to exist here.</div>' : ''}</div>`;
 }
-/** one port in the switch list: the VLANs added (green), then what the port already has (kept) */
+/** one port in the switch list: the VLANs added (green), then what the port already has (kept). A long list breaks after a comma, never inside a number */
 function pushPortHtml(x) {
   const long = x.tagTxt.length > 70, short = long ? x.tagTxt.slice(0, x.tagTxt.lastIndexOf(',', 70)) + ' …' : x.tagTxt;
   const row = (lab, val, st) => `<div style="display:flex;gap:8px;align-items:baseline"><span style="width:118px;flex:none;white-space:nowrap;font-size:11px;text-transform:uppercase;letter-spacing:.04em;${st || 'color:var(--muted)'}">${lab}</span>${val}</div>`;
   return `<div style="font-size:12px;margin:2px 0 8px 22px;padding:4px 8px;border-left:3px solid var(--green);background:color-mix(in srgb,var(--green) 6%,transparent);border-radius:0 6px 6px 0;white-space:normal">
     ${row('+ adds', `<b class="mono" style="color:var(--green);font-size:13px">${esc(x.vlans.join(', '))}</b>`, 'color:var(--green);font-weight:700')}
-    ${row('already tagged', `<span class="mono" title="${esc(x.tagTxt)}">${esc(short)}</span>${x.tagN ? ` <span class="muted">(${x.tagN} VLAN${x.tagN > 1 ? 's' : ''}, all stay)</span>` : ''}`)}
+    ${row('already tagged', `<span class="mono" title="${esc(x.tagTxt)}">${esc(short).replace(/,/g, ',<wbr>')}</span>${x.tagN ? ` <span class="muted">(${x.tagN} VLAN${x.tagN > 1 ? 's' : ''}, all stay)</span>` : ''}`)}
     ${x.unt ? row(x.untLabel, `<span class="mono">${esc(x.unt)}</span> <span class="muted">(not changed)</span>`) : ''}</div>`;
 }
 /** redraw without jumping to the top of the page (the page is rebuilt, so the scroll position is put back) */

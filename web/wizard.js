@@ -1,7 +1,8 @@
 /* ============================== Install wizard: one page for everything that is sent to switches ==============================
    One view: tick what to do (pending changes from Devices / Suggestions, add VLANs, custom commands, clear statistics,
    update firmware), pick the switches, read and (if you like) edit the exact commands per switch, then review once and
-   approve (tick + type the number of switches). The job log on the right shows live what the program sends and reads.
+   approve (tick + type the number of switches). The job log (between the options and the
+   switches, folded until a run starts) shows live what the program sends and reads.
 
    The run, per switch (edge switches first):
      1 · configuration (pending changes + VLANs + custom commands, one change, kind "config" in change.rs):
@@ -16,7 +17,7 @@
 const WIZ_PARTS = [['pending', 'Pending changes'], ['vlans', 'Add VLANs'], ['custom', 'Custom commands'], ['stats', 'Clear statistics'], ['fw', 'Update firmware']];
 function wizSt() {
   ui.wiz ||= { do: { pending: true, vlans: false, custom: false, stats: false, fw: false }, vlans: [{ id: '', name: '' }], aps: false,
-    custom: { all: '' }, edit: {}, sel: {}, excl: {}, rollback: 10, saveAfter: true, batch: 1, continueOnFail: false, open: {}, run: null, log: [] };
+    custom: { all: '' }, edit: {}, sel: {}, excl: {}, rollback: 10, saveAfter: true, batch: 1, continueOnFail: false, open: {}, run: null, log: [], logOpen: false, logAt: null };
   return ui.wiz;
 }
 const wizRunning = () => wizSt().run?.state === 'running';
@@ -163,7 +164,7 @@ function renderPush(pg) {
     if (p.pend) out.push(`<div style="margin-bottom:4px">${chip(`${p.pend.items.length} pending`, 'warn')}<ul style="margin:2px 0 0 18px;padding:0;font-size:12.5px">${p.pend.items.map(it => `<li>${esc(it.type === 'port' ? portBase(S, S.data, it.key).name + ' – ' : '')}${esc(PEND_TXT(it))} ${running ? '' : `<a href="#" data-wzdrop="${it.id}" title="Discard this change" style="color:var(--red)">discard</a>`}</li>`).join('')}</ul></div>`);
     if (p.vlView && (p.vl || p.vlView.skipped.some(x => x.reason === 'unticked by you'))) {
       const v = p.vlView;
-      out.push(`<div style="margin-bottom:4px">${chip('VLANs', 'info')}${pushCreateHtml(v)}${v.ports.map(x => `<div style="white-space:nowrap" title="${esc(x.why)}"><label style="cursor:pointer;font-size:12.5px"><input type="checkbox" data-wzport="${S.id}|${x.key}" checked ${dis} style="vertical-align:middle;width:auto;margin:0 4px 0 0"> <span class="mono">${esc(x.ifName)}</span> → ${esc(x.nb || '')} ${x.kind === 'ap' ? pbadge('AP', 'info') : ''}</label>${pushPortHtml(x)}</div>`).join('')}
+      out.push(`<div style="margin-bottom:4px">${chip('VLANs', 'info')}${pushCreateHtml(v)}${v.ports.map(x => `<div title="${esc(x.why)}"><label style="cursor:pointer;font-size:12.5px"><input type="checkbox" data-wzport="${S.id}|${x.key}" checked ${dis} style="vertical-align:middle;width:auto;margin:0 4px 0 0"> <span class="mono">${esc(x.ifName)}</span> → ${esc(x.nb || '')} ${x.kind === 'ap' ? pbadge('AP', 'info') : ''}</label>${pushPortHtml(x)}</div>`).join('')}
         ${v.skipped.length ? `<details style="font-size:12px;margin-left:4px"><summary class="muted">${v.skipped.length} port(s) not changed</summary>${v.skipped.map(x => `<div>${x.reason === 'unticked by you' ? `<label style="cursor:pointer"><input type="checkbox" data-wzport="${S.id}|${x.key}" ${dis} style="vertical-align:middle;width:auto;margin:0 4px 0 0"> ` : ''}<span class="mono">${esc(x.ifName)}</span> → ${esc(x.nb || '')}: <span class="muted">${esc(x.reason)}${x.now ? ` (now: ${esc(x.now)})` : ''}</span>${x.reason === 'unticked by you' ? '</label>' : ''}</div>`).join('')}</details>` : ''}</div>`);
     }
     if (p.vlNote) out.push(`<div class="muted" style="font-size:12px">${esc(p.vlNote)}</div>`);
@@ -176,7 +177,6 @@ function renderPush(pg) {
 
   const r = st.run;
   pg.innerHTML = `<div class="wz">
-    <div class="wz-main">
       <h2 style="margin-bottom:4px">Install wizard · ${esc(site().name)}</h2>
       <div style="border:1px solid var(--amber);border-radius:10px;padding:8px 12px;margin:6px 0 12px;font-size:13px">
         <b style="color:var(--amber)">This page changes switches.</b> Nothing is sent until you have reviewed every line for every switch, ticked that you read them and typed the number of switches. Each switch: read it again and compare → save → arm an automatic rollback → apply → log in again → check → cancel the rollback and save. Switches managed by a FortiGate are never changed.</div>
@@ -193,6 +193,10 @@ function renderPush(pg) {
           <label class="chk"><input type="checkbox" id="wzCont" ${st.continueOnFail ? 'checked' : ''} ${dis}> Continue to the next switch if one fails</label></div>
         <div class="muted" style="font-size:12px;margin-top:4px">IOS / ProVision reload with the configuration saved just before the change, AOS-CX restores its checkpoint, FortiSwitch reverts to the saved configuration, NX-OS rolls back a checkpoint while connected. A switch that fails is rolled back on its own; with “continue” off no new switch is started after a failure.</div>
       </div>
+      <details class="card wz-log" id="wzLogBox" ${st.logOpen ? 'open' : ''}><summary><h3>Job log</h3>${running ? '<span class="badge ok">running</span>' : r ? `<span class="badge ${r.fail ? 'warn' : 'ok'}">${esc(r.state)}</span>` : ''}<span class="muted">${st.log.length ? '' : 'opens by itself when an install starts'}</span></summary>
+        <div class="row" style="margin:8px 0"><span class="muted" style="font-size:12px;flex:1">Every command sent to a switch and every check, live. The full audit log of each change is under Change logs.</span><button class="btn sm ghost" id="wzLogCopy" title="Copy the log">Copy</button><button class="btn sm ghost" id="wzLogClr" ${running ? 'disabled' : ''}>Clear</button></div>
+        <pre class="cli" id="wzLog">${esc(st.log.join('\n'))}</pre>
+      </details>
       <h3 class="tch">3 · Switches <span class="muted" style="font-weight:400">(in push order: edge first)</span></h3>
       <div class="row pbar" style="gap:8px;flex-wrap:wrap;align-items:center">
         ${running ? '<button class="btn danger" id="wzStop">Stop (let running switches finish)</button>' : `<button class="btn primary" id="wzGo" ${sel.length && APP ? '' : 'disabled'}>Review and push ${sel.length} switch${sel.length === 1 ? '' : 'es'}…</button>`}
@@ -201,14 +205,14 @@ function renderPush(pg) {
         <span style="flex:1"></span>
         ${!running ? '<button class="btn sm" id="wzAll">Select all that can be pushed</button><button class="btn sm ghost" id="wzNone">None</button>' : ''}
         <span class="muted">${sel.length} selected</span></div>
-      <div class="tbl-wrap" style="max-height:none;overflow:visible"><table class="t pushtbl"><thead><tr><th></th><th>#</th><th>Switch</th><th>What it gets</th><th>Status</th><th></th></tr></thead><tbody>
+      <div class="tbl-wrap pushwrap"><table class="t pushtbl"><thead><tr><th></th><th>#</th><th>Switch</th><th>What it gets</th><th>Status</th><th></th></tr></thead><tbody>
       ${plans.map((p, i) => { const S = p.S, q = R(S.id);
         return `<tr${q?.state === 'failed' ? ' style="background:color-mix(in srgb,var(--red) 9%,transparent)"' : q?.state === 'done' ? ' style="background:color-mix(in srgb,var(--green) 7%,transparent)"' : ''}>
           <td><input type="checkbox" style="width:auto" data-wzsel="${S.id}" ${st.sel[S.id] && p.can ? 'checked' : ''} ${!p.can || running ? 'disabled' : ''}></td><td>${i + 1}</td>
-          <td style="white-space:nowrap">${swLink(S)}<div class="mono muted" style="font-size:12px">${esc(S.ip || '')}</div><div class="muted" style="font-size:12px">${esc(p.os === 'nxos' ? 'Cisco NX-OS' : VENDORS[S.vendor] || S.vendor || '')}</div></td>
-          <td>${rowParts(p)}${p.warn.filter(w => w.sev === 'crit').map(w => `<div style="color:var(--red);font-size:12px">⚠ ${esc(w.t)}</div>`).join('')}</td>
+          <td class="wz-sw">${swLink(S)}<div class="mono muted" style="font-size:12px">${esc(S.ip || '')}</div><div class="muted" style="font-size:12px">${esc(p.os === 'nxos' ? 'Cisco NX-OS' : VENDORS[S.vendor] || S.vendor || '')}</div></td>
+          <td class="wz-what">${rowParts(p)}${p.warn.filter(w => w.sev === 'crit').map(w => `<div style="color:var(--red);font-size:12px">⚠ ${esc(w.t)}</div>`).join('')}</td>
           <td style="font-size:12px;min-width:110px">${q ? `<b>${esc(STEP[q.state] || q.state)}</b>${q.msg ? `<div class="muted">${esc(q.msg)}</div>` : ''}` : ''}</td>
-          <td style="white-space:nowrap">${chgOk(S) ? `<button class="btn sm ${st.open[S.id] ? 'on' : 'ghost'}" data-wzcmd="${S.id}">Edit commands</button>` : ''}${S.ip ? ` <button class="btn sm ghost" data-wzssh="${S.id}" title="Open an SSH session to this switch – for troubleshooting">SSH</button>` : ''}${APP && S.ip ? ` <button class="btn sm ghost" data-wzcol="${S.id}" title="Collect this switch again (read-only)">⟳</button>` : ''}</td></tr>
+          <td class="wz-act">${chgOk(S) ? `<button class="btn sm ${st.open[S.id] ? 'on' : 'ghost'}" data-wzcmd="${S.id}">Edit commands</button>` : ''}${S.ip ? ` <button class="btn sm ghost" data-wzssh="${S.id}" title="Open an SSH session to this switch – for troubleshooting">SSH</button>` : ''}${APP && S.ip ? ` <button class="btn sm ghost" data-wzcol="${S.id}" title="Collect this switch again (read-only)">⟳</button>` : ''}</td></tr>
           ${st.open[S.id] && chgOk(S) ? `<tr><td></td><td colspan="5"><div class="wz-ed">
             <div class="row" style="gap:8px;align-items:center;margin-bottom:4px"><b>Configuration lines for ${esc(S.hostname)}</b><span class="muted" style="font-size:12px">sent inside configuration mode, in this order · lines starting with ! are notes</span><span style="flex:1"></span>
               <button class="btn sm ghost" data-wzreset="${S.id}" ${p.edited && !running ? '' : 'disabled'}>Reset to generated</button></div>
@@ -217,12 +221,7 @@ function renderPush(pg) {
           </div></td></tr>` : ''}`; }).join('') || '<tr><td colspan="6" class="muted">No collected switches in this site.</td></tr>'}
       </tbody></table></div>
       ${r && r.state !== 'running' && r.changed?.length ? `<div class="row" style="margin-top:10px"><button class="btn" id="wzRecollect">Collect the ${r.changed.length} changed switch(es) again</button></div>` : ''}
-    </div>
-    <aside class="wz-log card">
-      <div class="row" style="align-items:center;gap:8px"><h3 style="margin:0">Job log</h3>${running ? '<span class="badge ok">running</span>' : r ? `<span class="badge ${r.fail ? 'warn' : 'ok'}">${esc(r.state)}</span>` : ''}<span style="flex:1"></span><button class="btn sm ghost" id="wzLogCopy" title="Copy the log">Copy</button><button class="btn sm ghost" id="wzLogClr" ${running ? 'disabled' : ''}>Clear</button></div>
-      <pre class="cli" id="wzLog">${st.log.length ? esc(st.log.join('\n')) : ''}</pre>
-      ${st.log.length ? '' : '<div class="muted wz-logempty">Every command sent to a switch and every check appears here live while the job runs. The full audit log of each change is under Change logs.</div>'}
-    </aside></div>`;
+    </div>`;
 
   const re = () => keepScroll(renderMain);
   const reKeep = () => setTimeout(() => {   // redraw after the focus moved, then put the focus back
@@ -265,7 +264,7 @@ function renderPush(pg) {
   if ($('#wzStop', pg)) $('#wzStop', pg).onclick = () => { st.run.stop = true; wizLog('Stop requested – no new switch or step is started; running switches finish.'); };
   if ($('#wzRecollect', pg)) $('#wzRecollect', pg).onclick = () => { const l = st.run.changed.map(swById).filter(Boolean); startCollect(l); go('collect'); };
   $('#wzLogCopy', pg).onclick = () => { navigator.clipboard?.writeText(st.log.join('\n')).then(() => toast('Log copied.')).catch(() => { }); };
-  $('#wzLogClr', pg).onclick = () => { st.log = []; re(); };
+  $('#wzLogClr', pg).onclick = () => { st.log = []; st.logAt = null; re(); };
   // firmware options
   const fwRead = () => { FW.method = $('#wzFwM', pg)?.value || FW.method; FW.reboot = !!$('#wzFwReboot', pg)?.checked; FW.allowDowngrade = !!$('#wzFwDown', pg)?.checked; FW.cleanInactive = !!$('#wzFwClean', pg)?.checked;
     if ($('#wzFwProto', pg)) { FW.proto = $('#wzFwProto', pg).value; FW.host = $('#wzFwHost', pg).value.trim(); FW.user = $('#wzFwUser', pg).value.trim(); FW.path = $('#wzFwSrv', pg).value.trim(); } };
@@ -278,9 +277,20 @@ function renderPush(pg) {
     fwFirewall($('#wzFwFw', pg));
   }
   bindGoto(pg);
-  const setBar = () => { const bar = $('.pbar', pg), tbl = $('.pushtbl', pg); if (bar && tbl) tbl.style.setProperty('--pbar', (bar.offsetHeight || 0) + 'px'); };
+  // the header row stays under the button bar while the page scrolls; a table that is wider than its panel (a column dragged wide) scrolls inside it
+  const setBar = () => {
+    const bar = $('.pbar', pg), wrap = $('.pushwrap', pg), tbl = $('.pushtbl', pg); if (!bar || !tbl) return;
+    wrap.classList.toggle('wide', tbl.offsetWidth > wrap.clientWidth + 1);
+    tbl.style.setProperty('--pbar', (bar.offsetHeight || 0) + 'px');
+  };
   setBar(); setTimeout(setBar, 0);
-  const lg = $('#wzLog', pg); if (lg) lg.scrollTop = lg.scrollHeight;
+  new ResizeObserver(setBar).observe($('.wz', pg));
+  // the job log: folded or open as the user left it, at the newest line unless the user scrolled up
+  const box = $('#wzLogBox', pg), lg = $('#wzLog', pg), toPlace = () => { lg.scrollTop = st.logAt ?? lg.scrollHeight; };
+  toPlace();
+  lg.onscroll = () => { if (box.open) st.logAt = lg.scrollHeight - lg.scrollTop - lg.clientHeight < 40 ? null : lg.scrollTop; };
+  $('summary', box).onclick = () => { st.logOpen = !box.open; };   // at the click: 'toggle' comes later, and a redraw in between would undo it
+  box.ontoggle = toPlace;
 }
 
 /* ---------- review + approve: one window for every switch and every part ---------- */
@@ -329,8 +339,11 @@ async function wizRun(plans, login, allowAccess) {
   st.run = { state: 'running', sw: {}, stop: false, changed: [], fail: 0 };
   for (const p of plans) st.run.sw[p.S.id] = { state: 'queued', msg: '' };
   if (st.log.length) st.log.push('');
+  st.logOpen = true; st.logAt = null;
   wizLog(`=== Install wizard · ${site().name} · ${plans.length} switch(es) ===`);
   wizRedraw();
+  // the unfolded job log comes into view; the second redraw keeps that position (the first one still holds on to the old position for a while)
+  const box = $('#wzLogBox'); if (box) { box.scrollIntoView({ block: 'start' }); wizRedraw(); }
   const failed = new Set();
   let stopAll = false;
   // 1 · configuration
