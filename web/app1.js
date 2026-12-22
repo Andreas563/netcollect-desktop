@@ -45,7 +45,7 @@ function nodeLines(S, I) {
   if ((col('notes') || (S.kind && S.kind !== 'switch')) && S.notes) lines.push(S.notes);
   return lines.filter((l, i) => i === 0 || l);
 }
-const nodeH = S => schemOn() ? SCHEM_H : apCompact(S) ? 36 : LABEL_Y + 26 + stackHead(S) + (nodeLines(S, inst(S)).length - 1) * 14;
+const nodeH = S => schemOn() ? SCHEM_H : apCompact(S) ? 36 : LABEL_Y + 26 + stackHead(S) + (nodeLines(S, inst(S)).length - 1) * 14 + fpBox(S)[1];
 // width grows with the text so names are never cut off
 function nodeW(S) {
   if (schemOn()) return schemW(S);
@@ -53,7 +53,7 @@ function nodeW(S) {
   const L = nodeLines(S, inst(S));
   const st = S.data?.stack, mc = S.data?.mclag; const headW = st || mc ? 210 : 0;
   // wide enough for the text, the stack header and the tags right of the icon
-  return Math.max(132, headW, Math.round(Math.max(L[0].length * 7.9, ...L.slice(1).map(l => l.length * 6.0)) + 26), ICON_W + 2 * (tagsWidth(S) + 8));
+  return Math.max(132, headW, fpBox(S)[0], Math.round(Math.max(L[0].length * 7.9, ...L.slice(1).map(l => l.length * 6.0)) + 26), ICON_W + 2 * (tagsWidth(S) + 8));
 }
 
 const fmtN = n => n == null ? '–' : Number(n).toLocaleString('en-US');
@@ -788,19 +788,19 @@ function loadDemo() {
         region: { region: 'DEMO', revision: '1' }, lldp: lldp.map(([l, n, p]) => ({ local: l, key: normPort(l), sysName: n, portId: p, isSwitch: !/AP|CAM/.test(n) })), ports: {} } });
   };
   mk('CORE-01', 'arubacx', 0, '02:00:00:00:00:01', '', 0, 412, 3600 * 5, [['1/1/49', 'Designated', 'Forwarding'], ['1/1/50', 'Designated', 'Forwarding'], ['1/1/51', 'Designated', 'Forwarding', { tcn: 8800 }], ['1/1/52', 'Designated', 'Forwarding']],
-    [['1/1/49', 'DIST-A', '1/1/49'], ['1/1/50', 'DIST-B', '1/1/49'], ['1/1/51', 'CORE-02', '1/1/51'], ['1/1/52', 'CORE-02', '1/1/52']], 520, 80, 'JL668A 6300F');
+    [['1/1/49', 'DIST-A', '1/1/49'], ['1/1/50', 'DIST-B', '1/1/49'], ['1/1/51', 'CORE-02', '1/1/51'], ['1/1/52', 'CORE-02', '1/1/52']], 520, 80, 'JL667A 6300F');
   mk('CORE-02', 'arubacx', 4096, '02:00:00:00:00:02', '1/1/51', 2000, 398, 3600 * 5, [['1/1/49', 'Designated', 'Forwarding'], ['1/1/50', 'Designated', 'Forwarding', { tcn: 8700 }], ['1/1/51', 'Root', 'Forwarding'], ['1/1/52', 'Alternate', 'Blocking']],
-    [['1/1/49', 'DIST-A', '1/1/50'], ['1/1/50', 'DIST-B', '1/1/50'], ['1/1/51', 'CORE-01', '1/1/51'], ['1/1/52', 'CORE-01', '1/1/52']], 860, 80, 'JL668A 6300F');
+    [['1/1/49', 'DIST-A', '1/1/50'], ['1/1/50', 'DIST-B', '1/1/50'], ['1/1/51', 'CORE-01', '1/1/51'], ['1/1/52', 'CORE-01', '1/1/52']], 860, 80, 'JL667A 6300F');
   mk('DIST-A', 'arubacx', 32768, '02:00:00:00:00:0a', '1/1/49', 2000, 401, 3600 * 5, [['1/1/49', 'Root', 'Forwarding'], ['1/1/50', 'Alternate', 'Blocking'], ['1/1/1', 'Designated', 'Forwarding'], ['1/1/2', 'Designated', 'Forwarding']],
     [['1/1/49', 'CORE-01', '1/1/49'], ['1/1/50', 'CORE-02', '1/1/49'], ['1/1/1', 'ACC-A1', '49'], ['1/1/2', 'ACC-A2', '49']], 400, 260, 'JL659A 6300M');
   mk('DIST-B', 'arubacx', 32768, '02:00:00:00:00:0b', '1/1/49', 2000, 8890, 240, [['1/1/49', 'Root', 'Forwarding'], ['1/1/50', 'Alternate', 'Blocking', { tcn: 8650 }], ['1/1/1', 'Designated', 'Forwarding', { tcn: 8700 }], ['1/1/2', 'Designated', 'Forwarding']],
-    [['1/1/49', 'CORE-01', '1/1/50'], ['1/1/50', 'CORE-02', '1/1/50'], ['1/1/1', 'ACC-B1', '1/0/49'], ['1/1/2', 'ACC-B2', 'port47']], 980, 260, 'JL659A 6300M');
+    [['1/1/49', 'CORE-01', '1/1/50'], ['1/1/50', 'CORE-02', '1/1/50'], ['1/1/1', 'ACC-B1', '1/1/1'], ['1/1/2', 'ACC-B2', 'port47']], 980, 260, 'JL659A 6300M');
   mk('ACC-A1', 'aruba', 32768, '02:00:00:00:00:11', '49', 22000, 395, 3600 * 5, [['49', 'Root', 'Forwarding'], ['1', 'Designated', 'Forwarding', { edge: true, g: true, d: 'PC' }], ['2', 'Designated', 'Forwarding', { edge: true, d: 'Printer' }]],
     [['49', 'DIST-A', '1/1/1'], ['3', 'AP-A1-01', 'eth0']], 260, 440, 'JL256A 2930F');
   mk('ACC-A2', 'aruba', 32768, '02:00:00:00:00:12', '49', 22000, 396, 3600 * 5, [['49', 'Root', 'Forwarding'], ['5', 'Designated', 'Forwarding', { edge: true, g: true }]],
     [['49', 'DIST-A', '1/1/2']], 540, 440, 'JL256A 2930F');
-  mk('ACC-B1', 'cisco', 32768, '02:00:00:00:00:21', 'Gi1/0/49', 22000, 8950, 230, [['Gi1/0/49', 'Root', 'Forwarding', { tcn: 30 }], ['Gi1/0/7', 'Designated', 'Forwarding', { tcn: 0, d: 'CAM-Gate-7' }], ['Gi1/0/8', 'Designated', 'Forwarding', { edge: true, g: true }]],
-    [['Gi1/0/49', 'DIST-B', '1/1/1'], ['Gi1/0/7', 'CAM-Gate-7', 'eth0']], 840, 440, 'C9200L-48P');
+  mk('ACC-B1', 'cisco', 32768, '02:00:00:00:00:21', 'Gi1/1/1', 22000, 8950, 230, [['Gi1/1/1', 'Root', 'Forwarding', { tcn: 30 }], ['Gi1/0/7', 'Designated', 'Forwarding', { tcn: 0, d: 'CAM-Gate-7' }], ['Gi1/0/8', 'Designated', 'Forwarding', { edge: true, g: true }]],
+    [['Gi1/1/1', 'DIST-B', '1/1/1'], ['Gi1/0/7', 'CAM-Gate-7', 'eth0']], 840, 440, 'C9200L-48P');
   // ACC-B1 has a host port that is not edge → origin of the TCs; tcFrom points there
   P.switches[P.switches.length - 1].data.stp.instances.MST0.tcFrom = 'Gi1/0/7';
   mk('ACC-B2', 'fortinet', 32768, '02:00:00:00:00:22', 'port47', 22000, 402, 3600 * 5, [['port47', 'Root', 'Forwarding'], ['port1', 'Designated', 'Forwarding', { edge: true, g: true }]],
