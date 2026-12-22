@@ -70,6 +70,7 @@ if (gen.status === 0) { const t = fs.readFileSync(require('os').tmpdir() + '/oui
   assert.strictEqual(P.normPort('Ten-GigabitEthernet1/0/49'), P.normPort('XGE1/0/49'), 'long and short Comware names are the same port');
   console.log('ok - H3C / HPE Comware 5 and 7'); }
 require('./test-drawio.js');
+require('./test-faceplate.js');
 require('./test-suggest.js');
 require('./test-wizard.js');
 require('./test-vendors.js');
