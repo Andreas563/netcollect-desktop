@@ -77,16 +77,15 @@ When a newer release exists, an **⬆ Update to x.y.z** button appears in the he
 
 Before the installer runs, the program checks:
 
-- it comes from `api.github.com/repos/Andreas563/netcollect-desktop-releases` (or, with a token, `.../netcollect-desktop`) over HTTPS (Windows certificate store, so company TLS inspection works), nothing else;
+- it comes from the public repository `Andreas563/netcollect-desktop` through `api.github.com` over HTTPS (Windows certificate store, so company TLS inspection works);
 - the release's `update-manifest.txt` names the same version as the release tag, that version is newer than the running one (no downgrades), and the installer's size and SHA-256 match it;
-- when the program was built with an update key (`src-tauri/update-key.pub`), `update-manifest.sig` is a valid Ed25519 signature by that key. Such a program refuses unsigned or wrongly signed releases, so a release that someone else manages to put on GitHub is never installed.
+- when the program was built with an update key (`src-tauri/update-key.pub`), `update-manifest.sig` is a valid Ed25519 signature by that key, and unsigned or wrongly signed releases are refused.
 
-**No GitHub login on the PCs.** The program reads the releases from the public repository `Andreas563/netcollect-desktop-releases`, which holds only the release files (Setup, manifest, signature, SHA256SUMS), never source code. CI copies every release from `main` there. Set it up once:
+**Releases are not signed yet:** no update key has been set up. The checks above catch a broken or swapped download, but not a release published by someone who has gained write access to this repository.
 
-1. Create the public repository `netcollect-desktop-releases` with a README (GitHub → New repository → Public → *Add a README*).
-2. Create a fine-grained token for only that repository with *Contents: Read and write*, and add it to this repository as the secret `RELEASES_REPO_TOKEN`.
+**No GitHub login on the PCs.** This repository is public, source code included, so the program reads its releases without a login. A read-only token in *Settings → Updates* is optional and only helps when many PCs behind one internet address hit GitHub's rate limit; it is stored encrypted with Windows DPAPI and only sent to `api.github.com` for this repository.
 
-Without the secret the copy step is skipped. A read-only token for this (private) repository can still be pasted in *Settings → Updates* as a fallback; it is stored encrypted with Windows DPAPI and only ever sent to this repository. Because anyone can read the public repository, turn on signed updates (below): then even someone who gets write access to it cannot make the PCs install anything.
+If this repository cannot be read, the program tries `Andreas563/netcollect-desktop-releases`. CI only copies releases there when the secret `RELEASES_REPO_TOKEN` is set. It is not set, and the copy is not needed while this repository is public.
 
 A copy installed from the MSI or the portable zip cannot replace itself: the button downloads the verified Setup and opens its folder.
 
