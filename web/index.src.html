@@ -480,11 +480,15 @@ a{text-decoration:none}a:hover{text-decoration:underline}
 .legend[hidden]{display:none}
 aside.panel{box-shadow:-8px 0 24px rgba(0,0,0,.18)}
 .canvas-wrap{container-type:inline-size}
-/* one line as long as possible: the search field gives way first, then the button texts, then the two lists. With the layout buttons there is less room */
-@container (max-width:1300px){.toolbar .btn>span{display:none}.toolbar .btn{gap:3px}.tb-group select{max-width:150px}}
-@container (max-width:1500px){.toolbar:has(#layoutBar:not(:empty)) .btn>span{display:none}.toolbar:has(#layoutBar:not(:empty)) .btn{gap:3px}}
-@container (max-width:1110px){.toolbar:has(#layoutBar:not(:empty)) select{max-width:110px}.toolbar:has(#layoutBar:not(:empty)) .tb-find{flex-basis:110px}}
-@container (max-width:960px){.tb-group.tb-find{flex-basis:110px}.tb-group select{max-width:110px}.toolbar{gap:6px}.tb-group+.tb-group{padding-left:6px}}
+/* one line as long as possible: the search field gives way first, then the two lists, then the texts of the drawing buttons on the left.
+   Collect all, Map and Export (.tb-keep) always keep their text. With the layout buttons there is less room */
+@container (max-width:1300px){.toolbar select{max-width:130px}.toolbar .tb-find{flex-basis:110px}}
+@container (max-width:1150px){.toolbar .tb-group:not(.tb-keep) .btn>span{display:none}.toolbar .tb-group:not(.tb-keep) .btn{gap:3px}}
+@container (max-width:1500px){.toolbar:has(#layoutBar:not(:empty)) select{max-width:130px}.toolbar:has(#layoutBar:not(:empty)) .tb-find{flex-basis:110px}}
+@container (max-width:1360px){.toolbar:has(#layoutBar:not(:empty)) .tb-group:not(.tb-keep) .btn>span{display:none}.toolbar:has(#layoutBar:not(:empty)) .tb-group:not(.tb-keep) .btn{gap:3px}}
+@container (max-width:1030px){.toolbar .tb-ic{display:none}.toolbar select{max-width:100px}.toolbar .tb-find{flex-basis:90px}.toolbar{gap:6px}.tb-group+.tb-group{padding-left:6px}}
+@container (max-width:1170px){.toolbar:has(#layoutBar:not(:empty)) .tb-ic{display:none}.toolbar:has(#layoutBar:not(:empty)) select{max-width:100px}.toolbar:has(#layoutBar:not(:empty)) .tb-find{flex-basis:90px}}
+@container (max-width:900px){.toolbar select,.toolbar:has(#layoutBar:not(:empty)) select{max-width:86px}}
 /* tables: editable cells never cut their value off, row actions as icon buttons */
 table.t td select[data-f="kind"]{min-width:124px}table.t td select[data-f="vendor"]{min-width:150px}
 .nowrap{white-space:nowrap}
