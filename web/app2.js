@@ -275,6 +275,7 @@ function bindTopo() {
     $('#tbBgDel').onclick = async () => { if (await confirmBox('Remove map', 'Remove the background map from this site?', 'Remove', true)) { s.bg = null; ui.bgEdit = false; save(); renderTopology($('#main')); } };
   }
   bindTbMenus();
+  $('#cw').addEventListener('click', () => { if (ui.panelBig) setPanelBig(false); });   // beside a large device window
   $('#tbMini').onchange = e => { P.settings ||= {}; P.settings.minimap = e.target.checked; $('#minimap').hidden = !e.target.checked; save(); drawMinimap(); };
   $('#tbLegendOn').onchange = e => { P.settings ||= {}; P.settings.legend = e.target.checked; $('#legend').hidden = !e.target.checked; save(); };
   $('#zIn').onclick = () => zoomBy(1.25);
@@ -691,6 +692,8 @@ function renderPanel() {
   backNote();
   const el = $('#panel'); if (!el) return;
   const sel = ui.sel;
+  if (sel?.type !== 'sw') ui.panelBig = false;
+  $('#topo').classList.toggle('big', !!ui.panelBig);
   if (!sel) { el.classList.add('closed'); el.innerHTML = ''; return; }
   el.classList.remove('closed');
   if (setting('panelW', 0)) el.style.width = setting('panelW', 0) + 'px';
@@ -699,21 +702,25 @@ function renderPanel() {
   if (sel.type === 'link') return panelLink(el, P.links.find(l => l.id === sel.id));
 }
 /* panel sections: collapsible and re-orderable; order and open/closed state are remembered */
-const PANEL_SECTIONS = ['findings', 'details', 'config', 'stp', 'ifaces', 'ports', 'l3', 'lldp'];
-const SEC_COLOR = { config: '#8fa4bd', findings: '#e5574f', details: '#6b8db5', stp: '#e3a83f', ports: '#3fb6a8', ifaces: '#4c9be8', l3: '#a07be0', lldp: '#4fbf73' };
+const PANEL_SECTIONS = ['details', 'ifaces', 'findings', 'ports', 'stp', 'config', 'time', 'l3', 'lldp'];
+const PANEL_OPEN = ['details', 'ifaces'];   // open from the start, like an opened card on the Devices page
+const PANEL_WIDE = ['details', 'ifaces', 'findings', 'ports'];   // the full width of a large window, the others stand two by two
 function panelOrder() {
   let o = setting('panelOrder', []);
   // v3: Interfaces moved above Spanning-tree ports
   if (!setting('panelOrderV3', false) && o.indexOf('ports') >= 0 && o.indexOf('ifaces') > o.indexOf('ports')) { o = o.filter(k => k !== 'ifaces'); o.splice(o.indexOf('ports'), 0, 'ifaces'); P.settings ||= {}; P.settings.panelOrder = o; P.settings.panelOrderV3 = true; }
+  // v4: the window starts with what a card on the Devices page shows
+  if (!setting('panelOrderV4', false)) { if (o.length) o = ['details', 'ifaces', ...o.filter(k => k !== 'details' && k !== 'ifaces')]; P.settings ||= {}; P.settings.panelOrder = o; P.settings.panelOrderV4 = true; }
    return [...o.filter(k => PANEL_SECTIONS.includes(k)), ...PANEL_SECTIONS.filter(k => !o.includes(k))]; }
-// every section starts collapsed when a device is selected; ui.pcl holds the ones opened for that device
-function secOpen(key, def) { const id = ui.sel?.id; return !!(ui.pcl && ui.pcl.id === id && ui.pcl.keys.has(key)); }
-function secHtml(key, okey, title, badge, body, def) {
-  const open = secOpen(okey, def);
-  return `<div class="psec" data-psec="${key}" style="--sc:${SEC_COLOR[key]}">
-    <div class="psec-h" draggable="true" data-ptoggle="${okey}" title="Click to ${open ? 'collapse' : 'expand'} · drag to move"><span class="grip">⠿</span><span class="caret">${open ? '▾' : '▸'}</span><span class="pt">${title}</span><span class="pb">${badge || ''}</span></div>
+// ui.pcl holds the open sections of the selected device, once one was opened or closed
+const secKeys = () => ui.pcl && ui.pcl.id === ui.sel?.id ? ui.pcl.keys : new Set(PANEL_OPEN);
+function secHtml(key, okey, title, badge, body) {
+  const open = secKeys().has(okey);
+  return `<div class="psec${PANEL_WIDE.includes(key) ? ' wide' : ''}${open ? ' open' : ''}" data-psec="${key}">
+    <div class="psec-h" draggable="true" data-ptoggle="${okey}" title="Click to ${open ? 'close' : 'open'} · drag to move"><span class="caret">▸</span><span class="pt">${title}</span><span class="grip">⠿</span><span class="pb">${badge || ''}</span></div>
     ${open ? `<div class="psec-b">${body}</div>` : ''}</div>`;
 }
+function setPanelBig(on) { ui.panelBig = !!on; renderPanel(); drawMinimap(); }
 function deviceActions(sw) {
   const acts = [];
   if (sw.ip) acts.push({ key: 'ssh', label: 'SSH', cls: 'primary', title: 'Open an SSH session (also: double-click)', fn: () => openSsh(sw) });
@@ -725,7 +732,7 @@ function deviceActions(sw) {
     acts.push({ key: 'cfgview', label: 'Show running-config', title: 'The configuration collected from the switch (kept encrypted on this PC)', fn: () => showConfig(sw) });
     acts.push({ key: 'cfgdl', label: 'Download running-config', fn: () => downloadConfig(sw) });
   }
-  acts.push({ key: 'cable', label: 'Cable from here', fn: () => { ui.linkMode = true; ui.linkFrom = sw.id; if (ui.tab !== 'topology') ui.tab = 'topology'; render(); } });
+  acts.push({ key: 'cable', label: 'Cable from here', fn: () => { ui.linkMode = true; ui.panelBig = false; ui.linkFrom = sw.id; if (ui.tab !== 'topology') ui.tab = 'topology'; render(); } });
   acts.push({ key: 'remove', label: 'Remove', cls: 'danger', fn: () => deleteSwitch(sw.id) });
   return acts;
 }
@@ -759,31 +766,20 @@ function panelSwitch(el, sw) {
   if (!ui.allPorts) ports = ports.filter(p => p.state !== 'Down' && p.role !== 'Disabled');
   const maxTcn = Math.max(0, ...ports.map(p => p.tcnRx || 0));
   ALL_INS = analyze(); const myIns = ALL_INS.filter(x => (x.who || []).includes(sw.id) && x.sev !== 'ok');
-  const kindName = { switch: 'Switch', router: 'Router / gateway', firewall: 'Firewall', ap: 'Access point' }[sw.kind || 'switch'];
+  let sctx = null; const ctx = () => (sctx ||= sugSiteCtx(sw.siteId));
   const S = {};
   S.findings = myIns.length ? secHtml('findings', 'findings', 'Suggestions', `<span class="badge ${myIns.some(x => x.sev === 'crit') ? 'crit' : myIns.some(x => x.sev === 'warn') ? 'warn' : 'info'}">${myIns.length}</span>`,
     myIns.map(x => `<div class="ins ${x.sev}" style="padding:7px 10px;margin-bottom:6px"><div class="tt" style="font-size:12.5px">${esc(insTitle(x, sw))}</div>${insBody(x, 5)}${fixBtn(x, ALL_INS.indexOf(x))}</div>`).join('') + `<button class="btn sm" onclick="go('insights')">Open suggestions</button>`, true) : '';
-  S.details = secHtml('details', 'details', 'Device', '', `<div class="kv">
-      ${fortiMgmtState(sw) ? `<div>Management</div><div>${fortiBadge(sw) || '<span class="muted">not collected</span>'}${devLocked(sw) ? `<div class="muted" style="font-size:12px">${esc(devLocked(sw))}</div>` : ''}</div>` : ''}
-      <div>Hostname</div><div>${(() => { const p = pendGet(sw, 'hostname', '', 'value'); return `<input type="text" data-f="hostname" value="${esc(p ? p.to : sw.hostname)}"${lockAttr(sw, 'hostname')}${p ? ` class="pendv" title="pending on the switch: ${esc(sw.hostname)} → ${esc(p.to)}"` : ''}>`; })()}</div>
-      <div>Mgmt IP</div><div>${(() => { const p = pendGet(sw, 'ip', '', 'value'); return `<input type="text" data-f="ip" value="${esc(p ? p.to : sw.ip || '')}" placeholder="needed to collect / SSH"${lockAttr(sw, 'ip')}${p ? ` class="pendv" title="pending on the switch: ${esc(sw.ip)} → ${esc(p.to)}"` : ''}>`; })()}</div>
-      <div>Type</div><div><select data-f="kind">${[['switch', 'Switch'], ['router', 'Router / gateway'], ['firewall', 'Firewall'], ['ap', 'Access point']].map(([k, l]) => `<option value="${k}" ${(sw.kind || 'switch') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-      <div>Vendor</div><div>${sw.data && !sw.stub ? `<span title="Read from the switch">${esc(VENDORS[sw.vendor] || sw.vendor || '–')}</span>` : `<select data-f="vendor">${Object.entries(VENDORS).map(([k, v]) => `<option value="${k}" ${sw.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}</select>`}</div>
-      <div>Model number</div><div>${sw.data && !sw.stub && sw.model ? `<span class="mono" title="Read from the switch">${esc(sw.model)}</span>` : `<input type="text" data-f="model" value="${esc(sw.model || '')}">`}</div>
-      ${modelName(sw) && modelName(sw) !== sw.model ? `<div>Model name</div><div>${esc(modelName(sw))}</div>` : ''}
-      <div>Role</div><div><select data-f="role">${ROLES.map(r => `<option ${sw.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select></div>
-      <div>Site</div><div><select data-f="siteId">${P.sites.map(s => `<option value="${s.id}" ${s.id === sw.siteId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
-      <div>Notes</div><div><input type="text" data-f="notes" value="${esc(sw.notes || '')}"></div>
-      ${APP && sw.ip ? `<div>Login</div><div>${loginLabel(sw)}</div>` : ''}
-      ${d?.version ? `<div>Software</div><div>${esc(d.version)}</div>` : ''}
-      ${devSerial(sw) ? `<div>Serial</div><div class="mono">${esc(devSerial(sw))}</div>` : ''}
-      ${devMac(sw) ? `<div>MAC</div><div><span class="mono">${esc(devMac(sw))}</span><br>${macVendorHtml(devMac(sw))}</div>` : ''}
-      <div>Device ID</div><div class="mono dim" style="font-size:11px" title="Unique ID (UUID) of this device in NETCOLLECT. Collected output is matched to it by serial number, MAC and IP.">${esc(sw.uuid || '')}</div>
-      ${d?.location ? `<div>SNMP location</div><div>${esc(d.location)}</div>` : ''}
-      ${d?.uptime ? `<div>Uptime</div><div>${esc(d.uptime)}</div>` : ''}
-      ${sw.importedAt ? `<div>Collected</div><div>${esc(new Date(sw.importedAt).toLocaleString())}</div>` : ''}
-      ${pingRow(sw)}${timeRows(sw)}
-    </div>`, true);
+  const cell = c => { const h = c.html ? c.html(sw) : esc(c.v(sw) ?? ''); return /<(input|select)/.test(h) || String(h ?? '').replace(/<[^>]*>/g, '').trim() ? devField(c.h, h) : ''; };   // nothing known: no empty field
+  const site1 = devField('Site', `<select data-id="${sw.id}" data-f="siteId">${P.sites.map(s => `<option value="${s.id}" ${s.id === sw.siteId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>`);
+  S.details = secHtml('details', 'details', 'Device', '', `${devLocked(sw) ? `<p class="muted" style="margin:0 0 10px;font-size:12px">${esc(devLocked(sw))}</p>` : ''}<div class="dgrid">
+      ${devCols(ctx, true).map(cell).join('')}
+      ${d?.version ? devField('Software', esc(d.version)) : ''}${d?.uptime ? devField('Uptime', esc(d.uptime)) : ''}${d?.location ? devField('SNMP location', esc(d.location)) : ''}
+      ${site1}${cell(NOTES_COL)}
+      ${sw.uuid ? devField('<span title="Unique ID (UUID) of this device in NETCOLLECT. Collected output is matched to it by serial number, MAC and IP.">Device ID</span>', `<span class="mono dim" style="font-size:11px">${esc(sw.uuid)}</span>`, true) : ''}
+    </div>`);
+  const time = pingRow(sw) + timeRows(sw);
+  S.time = time ? secHtml('time', 'time', 'Clock and reachability', '', `<div class="kv">${time}</div>`) : '';
   S.stp = I ? secHtml('stp', 'stp', `Spanning tree · ${esc(id)}`, isRoot ? '<span class="badge warn">ROOT</span>' : I.tcCount >= 1000 ? `<span class="badge ${I.tcCount >= 10000 ? 'crit' : 'warn'}">${fmtK(I.tcCount)} TC</span>` : '', `<div class="kv">
         ${(() => { const md = stpModeDetails(sw), sm = stpModeSummary(); return `<div>Mode</div><div><span class="badge" style="border-color:${STP_MODES[md.mode]?.c};color:${STP_MODES[md.mode]?.c}">${esc(md.mode === '?' ? 'unknown' : md.mode)}</span>${sm.mixed && md.mode !== sm.main ? ` <span class="badge warn" title="Most switches in this site run ${esc(sm.main)}">differs from the site (${esc(sm.main)})</span>` : ''}<div class="muted" style="font-size:11.5px">${esc(md.info)}</div></div>` + md.rows.map(([k, v]) => `<div>${esc(k)}</div><div>${esc(v)}</div>`).join(''); })()}
         <div>Bridge</div><div class="mono">${I.bridgePrio ?? '?'} / ${esc(I.bridgeMac || '?')}</div>
@@ -805,7 +801,9 @@ function panelSwitch(el, sw) {
         <td class="wrap">${clip(`${ls ? `<a href="#" data-goto="${ls.id}">${esc(ls.hostname)}</a>` : n ? esc(n.sysName || n.chassis) : ''}${n?.portId ? ` <span class="mono muted">${esc(n.portId)}</span>` : ''}${p.desc ? `<div class="muted">${esc(p.desc)}</div>` : ''}`, 3)}</td></tr>`; }).join('')}
       </table></div>`, true) : '';
   const bad = ifBad(sw);
-  S.ifaces = ifList(sw).length ? secHtml('ifaces', 'ifaces', 'Interfaces', `${bad.length ? `<span class="badge ${bad.some(o => o.sev === 'crit') ? 'crit' : 'warn'}">${bad.length} need attention</span>` : '<span class="badge ok">no issues</span>'} <label class="chk" style="text-transform:none;letter-spacing:0;font-weight:400"><input type="checkbox" id="allIfs" ${ui.allIfs ? 'checked' : ''}>include down</label>`, ifacePanelHtml(sw), true) : '';
+  const np = d && !sw.stub ? pendFor(sw).length : 0;
+  S.ifaces = d && !sw.stub ? secHtml('ifaces', 'ifaces', 'Interfaces', `${np ? `<span class="badge warn">${np} pending</span>` : ''}${bad.length ? `<span class="badge ${bad.some(o => o.sev === 'crit') ? 'crit' : 'warn'}">${bad.length} need attention</span>` : ifList(sw).length ? '<span class="badge ok">no issues</span>' : ''}`, devIfaceHtml(sw, true))
+    : !sw.kind || sw.kind === 'switch' ? secHtml('ifaces', 'ifaces', 'Interfaces', '', `<p class="muted" style="margin:0">${sw.stub ? 'Seen via LLDP only – give it a management IP and collect it to see its interfaces.' : 'Collect this device to see and change its interfaces.'}</p>`) : '';
   const l3k = d?.l3?.isL3 ? 'l3' : 'l3-mgmt';
   S.config = d?.cfgInfo ? secHtml('config', 'config', 'Configuration', cfgBadge(sw), cfgPanelHtml(sw)) : '';
   S.l3 = d?.l3 && (d.l3.ifs.length || d.l3.routes.length || d.l3.defaultGw) ? secHtml('l3', l3k, 'Layer 3', d.l3.isL3 ? '<span class="badge info">routing</span>' : '<span class="badge">management only</span>', `
@@ -814,38 +812,47 @@ function panelSwitch(el, sw) {
       ${d.l3.routes.length ? `<p class="muted" style="margin:8px 0 4px;font-size:12px">Routes other than the default route (${d.l3.routes.length})</p><div class="twrap"><table class="ptbl"><tr><th>Prefix</th><th>Next hop / interface</th><th>Type</th></tr>${d.l3.routes.map(r => `<tr><td class="mono">${esc(r.prefix)}</td><td class="mono">${esc(r.via || r.iface || '')}</td><td>${esc(r.proto)}</td></tr>`).join('')}</table></div>` : '<p class="muted" style="font-size:12px;margin:6px 0 0">No routes besides the default route.</p>'}`, !!d.l3.isL3) : '';
   S.lldp = d?.lldp?.length ? secHtml('lldp', 'lldp', 'LLDP neighbours', `<span class="badge">${d.lldp.length}</span>`, `<div class="twrap"><table class="ptbl"><tr><th>Local port</th><th>Neighbour</th><th>Neighbour port</th><th>Mgmt IP</th></tr>
       ${d.lldp.map(n => { const t = findSwitchFor(sw.siteId, n, sw.id); return `<tr><td class="mono">${esc(n.local)}</td><td class="wrap">${clip((t ? `<a href="#" data-goto="${t.id}" title="Show in the drawing">${esc(n.sysName || n.chassis)}</a>` : esc(n.sysName || n.chassis)) + (n.platform ? `<div class="muted">${esc(n.platform)}</div>` : '') + ((n.chassisMac || normMac(n.chassis)) ? `<div class="muted" style="font-size:11px">${macVendorHtml(n.chassisMac || n.chassis, false)}</div>` : ''), 3)}</td><td class="mono">${esc(n.portId || '')}</td><td class="mono">${esc(n.mgmt || '')}</td></tr>`; }).join('')}</table></div>`, true) : '';
-  el.innerHTML = `<div class="presize" title="Drag to resize"></div><div class="panel-inner">
+  const acts = deviceActions(sw), act = k => acts.find(a => a.key === k), big = !!ui.panelBig;
+  const main = [act('ssh'), act('collect'), act('fwup'), APP && d && !sw.stub && { key: 'hist', label: 'Config history', fn: () => cfgHistDialog(sw) }].filter(Boolean);
+  // the running-config is only in the right-click menu
+  const more = acts.filter(a => !main.includes(a) && !['cfgview', 'cfgdl'].includes(a.key));
+  const scrollX = $('.devx .twrap', el)?.scrollLeft || 0;
+  el.innerHTML = `<div class="presize" title="Drag to resize"></div><div class="panel-inner dwin">
     <div class="ptop">
-      <div class="pactions">${deviceActions(sw).map((a, i) => `<button class="btn sm ${a.cls || ''}" data-act="${i}" title="${esc(a.title || '')}">${esc(a.label)}</button>`).join('')}</div>
-      <button class="btn ghost sm" onclick="ui.sel=null;drawTopo();renderPanel()" title="Close">✕</button>
+      <div class="dwh">
+        <svg width="26" height="22" viewBox="0 0 28 28">${nodeIcon(sw.kind || 'switch', (!sw.kind || sw.kind === 'switch') ? VCOLOR[sw.vendor || ''] : null)}</svg>
+        <div class="dname"><b title="${esc(sw.hostname)}">${esc(sw.hostname)}</b><small>${devSubline(sw)}</small></div>
+        <button class="btn ghost sm icon-only" data-pbig title="${big ? 'Back to the normal size (Esc)' : 'Make the window larger'}" aria-label="${big ? 'Normal size' : 'Larger'}">${icon(big ? 'shrink' : 'expand')}</button>
+        <button class="btn ghost sm icon-only" id="pClose" title="Close" aria-label="Close">${icon('close')}</button>
+      </div>
+      <div class="dwb">${sw.rogue ? '<span class="badge crit">UNKNOWN</span>' : ''}${devBadges(sw, ctx)}</div>
+      <div class="pactions">${main.map((a, i) => `<button class="btn sm ${a.cls || ''}" data-act="${i}" title="${esc(a.title || '')}">${esc(a.label)}</button>`).join('')}<button class="btn sm" id="pMore" title="More actions" aria-haspopup="menu">More ${icon('chevron')}</button></div>
     </div>
-    <h2><span class="picon"><svg width="26" height="22" viewBox="0 0 28 28">${nodeIcon(sw.kind || 'switch', (!sw.kind || sw.kind === 'switch') ? VCOLOR[sw.vendor || ''] : null)}</svg></span>${esc(sw.hostname)} ${isRoot ? '<span class="badge warn">ROOT</span>' : ''}${sw.stub ? '<span class="badge">not collected</span>' : ''}${sw.rogue ? '<span class="badge crit">UNKNOWN</span>' : ''}</h2>
-    <div class="muted" style="font-size:12px;margin-bottom:8px">${esc(kindName)}${sw.ip ? ' · ' + esc(sw.ip) : ''}${sw.vendor && VENDORS[sw.vendor] ? ' · ' + esc(VENDORS[sw.vendor]) : ''}${sw.model ? ' · ' + esc(sw.model) : ''}${modelName(sw) && modelName(sw) !== sw.model ? ' (' + esc(modelName(sw)) + ')' : ''}</div>
     ${fpPanelHtml(sw)}
-    ${panelOrder().map(k => S[k] || '').join('')}
+    <div class="dsecs">${panelOrder().map(k => S[k] || '').join('')}</div>
   </div>`;
   fpBind(el, sw);
-  const acts = deviceActions(sw);
-  $$('[data-act]', el).forEach(b => b.onclick = () => acts[+b.dataset.act].fn());
-  bindCfgPanel(el, sw);
-  $$('[data-f]', el).forEach(inp => inp.onchange = () => {
-    const f = inp.dataset.f; if (fieldLocked(sw, f)) { toast(esc(devLocked(sw)), { err: true }); return renderPanel(); }
-    if (f === 'hostname' || (f === 'ip' && chgIpOk(sw))) { editHostOrIp(sw, f, inp.value, () => { save(); drawTopo(); renderSites(); renderPanel(); }); return; }
-    if (f === 'ip') { if (!setIpByHand(sw, inp.value)) { inp.value = sw.ip || ''; return; } } else sw[f] = inp.value.trim();
-    if (f === 'siteId') { P.links = P.links.filter(l => l.a.sw !== sw.id && l.b.sw !== sw.id); ui.sel = null; toast('Moved to ' + esc(P.sites.find(s => s.id === sw.siteId).name) + ' (its cables were removed).'); save(); return render(); }
-    save(); drawTopo(); if (f === 'hostname') renderSites(); if (f === 'kind') renderPanel();
-  });
+  const tw = $('.devx .twrap', el); if (tw) tw.scrollLeft = scrollX;
+  $$('[data-act]', el).forEach(b => b.onclick = () => main[+b.dataset.act].fn());
+  $('#pMore', el).onclick = e => { const r = e.currentTarget.getBoundingClientRect(); showCtx(r.left, r.bottom + 4, more); };
+  $('#pClose', el).onclick = () => { ui.sel = null; drawTopo(); renderPanel(); };
+  $$('[data-pbig]', el).forEach(b => b.onclick = () => setPanelBig(!ui.panelBig));
+  bindCfgPanel($('[data-psec=config]', el) || el, sw);
+  devIfaceBind(el, renderPanel);
+  devFieldBind(el, { ctx, redraw: renderPanel, renamed: () => { save(); drawTopo(); renderSites(); renderPanel(); }, stored: (s, f) => {
+    if (f === 'siteId') { P.links = P.links.filter(l => l.a.sw !== s.id && l.b.sw !== s.id); ui.sel = null; toast('Moved to ' + esc(P.sites.find(x => x.id === s.siteId).name) + ' (its cables were removed).'); save(); return render(); }
+    save(); drawTopo(); if (f !== 'notes') renderPanel();
+  } });
   $$('[data-goto]', el).forEach(a => a.onclick = e => { e.preventDefault(); const t = swById(a.dataset.goto); if (t) { ui.sel = { type: 'sw', id: t.id }; centerOn(t); drawTopo(); renderPanel(); } });
   const ap = $('#allPorts', el); if (ap) { ap.onclick = e => e.stopPropagation(); ap.onchange = e => { ui.allPorts = e.target.checked; renderPanel(); }; }
-  const ai = $('#allIfs', el); if (ai) { ai.onclick = e => e.stopPropagation(); ai.onchange = e => { ui.allIfs = e.target.checked; renderPanel(); }; }
   bindPanelChrome(el);
 }
 function bindPanelChrome(el) {
   colGrips(el);
   $$('[data-ptoggle]', el).forEach(h => h.onclick = e => {
     if (e.target.closest('input,label,a,button')) return;
-    const k = h.dataset.ptoggle, id = ui.sel?.id; if (!ui.pcl || ui.pcl.id !== id) ui.pcl = { id, keys: new Set() };
-    if (h.closest('.psec').querySelector('.psec-b')) ui.pcl.keys.delete(k); else ui.pcl.keys.add(k); renderPanel();
+    const k = h.dataset.ptoggle, id = ui.sel?.id; if (!ui.pcl || ui.pcl.id !== id) ui.pcl = { id, keys: secKeys() };
+    if (h.closest('.psec').classList.contains('open')) ui.pcl.keys.delete(k); else ui.pcl.keys.add(k); renderPanel();
   });
   let dragKey = null;
   $$('.psec-h', el).forEach(h => {
@@ -899,7 +906,7 @@ function panelLink(el, l) {
 }
 
 /* ---------- interfaces ---------- */
-const SEVBG = { crit: '#3a1c1c', warn: '#33291a' };
+const SEVBG = { crit: 'color-mix(in srgb,var(--red) 18%,transparent)', warn: 'color-mix(in srgb,var(--amber) 15%,transparent)' };   // readable in light and dark themes
 function ifRowCells(o) {
   // zero / off values are left empty so the eye goes straight to problems; "no DOM" stays on SFP ports
   const opt = o.rxPower != null || o.txPower != null ? `${o.rxPower ?? '–'} / ${o.txPower ?? '–'}` : (o.fiber ? 'no DOM' : '');
@@ -911,21 +918,6 @@ function ifRowCells(o) {
 const dot1xCell = o => o.dot1x ? '<span class="flag ok">⚑ 802.1X enabled</span>' : o.macAuth ? '<span class="flag ok">⚑ MAC-auth</span>' : '';
 const crcCell = o => o.crc > 0 ? `<span style="color:#ff9b94;font-weight:700">${fmtN(o.crc)}</span>` : '';
 const vlanCell = v => v ? clip(`<span class="mono">${esc(v).replace(/,/g, ',<wbr>')}</span>`, 3) : '<span class="dim">–</span>';
-function ifacePanelHtml(sw) {
-  let list = ifList(sw);
-  const linkedKeys = new Set(neighborsOf(sw.id).map(x => normPort(x.me.port)));
-  if (!ui.allIfs) list = list.filter(o => o.sev || o.link === 'up' || linkedKeys.has(o.key) || (o.rxBytes > 0));
-  list.sort((a, b) => ({ crit: 0, warn: 1 }[a.sev] ?? 2) - ({ crit: 0, warn: 1 }[b.sev] ?? 2) || String(a.port).localeCompare(String(b.port), undefined, { numeric: true }));
-  return `<div class="twrap"><table class="ptbl"><tr><th>Port</th><th>Link</th><th>Untagged</th><th>Tagged</th><th>802.1X</th><th>RX</th><th>TX</th><th>Errors in / out</th><th>CRC</th><th>Drops rx / tx</th><th>Optics Rx / Tx dBm</th></tr>
-    ${list.map(o => { const c = ifRowCells(o); return `<tr style="${o.sev ? `background:${SEVBG[o.sev]}` : ''}">
-      <td class="mono">${esc(o.port)}${o.desc ? `<div class="muted" style="font-family:var(--sans);white-space:normal">${esc(o.desc)}</div>` : ''}</td>
-      <td>${esc(c.link)}</td><td class="wrap">${vlanCell(c.u)}</td><td class="wrap">${vlanCell(c.t)}</td>
-      <td>${dot1xCell(o)}</td>
-      <td>${o.rxBytes != null ? fmtMB(o.rxBytes) : ''}</td><td>${o.txBytes != null ? fmtMB(o.txBytes) : ''}</td><td style="${c.err ? 'color:#ff9b94;font-weight:700' : ''}">${c.err}</td><td>${crcCell(o)}</td><td style="${c.drops ? 'color:#f2c76b' : ''}">${c.drops}</td>
-      <td style="${o.flags.some(f => /power|light/.test(f.t)) ? 'color:#ff9b94;font-weight:700' : ''}">${esc(c.opt)}</td></tr>
-      ${o.flags.length ? `<tr style="background:${SEVBG[o.sev]}"><td colspan="11" style="white-space:normal;color:${o.sev === 'crit' ? '#ff9b94' : '#f2c76b'};padding-top:0">⚑ ${esc(o.flags.map(f => f.t).join(' · '))}</td></tr>` : ''}`; }).join('')}
-    </table></div>`;
-}
 const IF_CAP = 200;   // interfaces drawn at once – more on request, keeps the tab fast on big sites
 function renderIfaces(pg) {
   ui.sort.ifs ||= { k: 'f', dir: 1 };
@@ -1209,11 +1201,9 @@ function cfgPanelHtml(sw) {
       ${row('VLANs', i.vlans ? String(i.vlans) : '')}${row('Banner', i.banner ? 'yes' : '')}${row('Mgmt VLAN', esc(i.mgmtVlan || ''))}
     </div>
     ${d.cfgRev && !d.cfgRev.first ? `<div style="margin-top:8px">${d.cfgRev.changed ? `<span class="flag warn">changed at the last collect</span> <span class="hd-add">+${d.cfgRev.added}</span> <span class="hd-del">−${d.cfgRev.removed}</span>` : '<span class="flag ok">unchanged since the previous collect</span>'}</div>` : ''}
-    ${d.cfgId ? `<div class="row" style="margin-top:8px;gap:6px"><button class="btn sm" data-cfgview>View running-config</button>${APP ? '<button class="btn sm" data-cfghist title="Every collected revision of this configuration and what changed">History…</button>' : ''}<button class="btn sm" data-cfgdl>Download</button>${d.cfgDiff?.checked && !d.cfgDiff.flag ? '<button class="btn sm" data-cfgstart>View startup-config</button>' : ''}</div>` : ''}`;
+    ${d.cfgId ? `<div class="row" style="margin-top:8px;gap:6px">${APP ? '<button class="btn sm" data-cfghist title="Every collected revision of this configuration and what changed">History…</button>' : ''}${d.cfgDiff?.checked && !d.cfgDiff.flag ? '<button class="btn sm" data-cfgstart>View startup-config</button>' : ''}</div>` : ''}`;
 }
 function bindCfgPanel(root, sw) {
-  root.querySelector('[data-cfgview]')?.addEventListener('click', () => showConfig(sw));
-  root.querySelector('[data-cfgdl]')?.addEventListener('click', () => downloadConfig(sw));
   root.querySelector('[data-cfghist]')?.addEventListener('click', () => cfgHistDialog(sw));
   root.querySelector('[data-cfgstart]')?.addEventListener('click', () => showConfig(sw, true));
   root.querySelector('[data-cfgdiff]')?.addEventListener('click', () => showCfgDiff(sw));

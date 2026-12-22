@@ -233,7 +233,6 @@ function renderMultiPanel(el) {
     <div class="kv" style="margin:10px 0">
       <div>Types</div><div>${by(s => ({ switch: 'Switch', router: 'Router/GW', firewall: 'Firewall', ap: 'Access point' })[s.kind || 'switch'])}</div>
       <div>Vendors</div><div>${by(s => VENDORS[s.vendor] || s.vendor)}</div>
-      <div>Roles</div><div>${by(s => s.role)}</div>
       <div>Collected</div><div>${list.filter(s => s.data).length} of ${list.length}</div>
     </div>
     <div class="who" style="display:flex;flex-wrap:wrap;gap:6px">${list.map(s => `<span class="chip" data-unpick="${s.id}" title="Remove from selection">${esc(s.hostname)} ✕</span>`).join('')}</div>
