@@ -694,7 +694,7 @@ function renderPanel() {
   const sel = ui.sel;
   if (sel?.type !== 'sw') ui.panelBig = false;
   $('#topo').classList.toggle('big', !!ui.panelBig);
-  if (!sel) { el.classList.add('closed'); el.innerHTML = ''; return; }
+  if (!sel) { el.classList.add('closed'); el.style.width = ''; el.innerHTML = ''; drawMinimap(); return; }   // without the dragged width: it would stay as an empty area
   el.classList.remove('closed');
   if (setting('panelW', 0)) el.style.width = setting('panelW', 0) + 'px';
   if (sel.type === 'multi') { renderMultiPanel(el); if ($('.presize', el)) bindPanelChrome(el); return; }
