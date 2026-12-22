@@ -62,4 +62,4 @@ test('lines that must never be sent are refused when the plan is approved', asyn
   const s = campus('127.0.250').core; await assert.rejects(A.api('/api/change/approve', { kind: 'config', confirm: '2', rollbackMin: 5, ...login, switches: [{ id: 'x', ip: s.ip, hostname: s.hostname, vendor: 'cisco', commands: LINES.core }] }), /type 1/);
 });
 
-(async () => { A = await app(47910); const rc = await runAll(12); if (rc) console.log(A.log().split('\n').filter(l => /ERROR|panic/.test(l)).slice(-15).join('\n')); A.stop(); process.exit(rc); })().catch(e => { console.error(e); process.exit(2); });
+(async () => { A = await app(27910); const rc = await runAll(12); if (rc) console.log(A.log().split('\n').filter(l => /ERROR|panic/.test(l)).slice(-15).join('\n')); A.stop(); process.exit(rc); })().catch(e => { console.error(e); process.exit(2); });
