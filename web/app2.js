@@ -1167,17 +1167,17 @@ function cfgBadge(sw) {
   return st === 'diff' ? '<span class="badge crit" title="The running-config differs from the startup-config – changes are lost at the next reboot">NOT SAVED</span>'
     : st === 'same' ? '<span class="badge ok" title="running-config = startup-config">saved</span>' : st === 'unknown' ? '<span class="badge" title="The saved configuration could not be compared">not checked</span>' : '';
 }
-const saveCmd = sw => sw.vendor === 'cisco' ? 'copy running-config startup-config' : sw.vendor === 'fortinet' ? '(FortiSwitch saves automatically)' : sw.vendor === 'comware' ? 'save force' : 'write memory';
+const saveCmd = sw => XCLI[sw.vendor] ? XCLI[sw.vendor].save : sw.vendor === 'cisco' ? 'copy running-config startup-config' : sw.vendor === 'fortinet' ? '(FortiSwitch saves automatically)' : sw.vendor === 'comware' ? 'save force' : 'write memory';
 function cfgPanelHtml(sw) {
   const d = sw.data, i = d.cfgInfo || {}, c = d.cfgDiff, st = cfgState(sw);
   const row = (k, v) => v ? `<div>${k}</div><div>${v}</div>` : '';
   const list = a => (a || []).map(x => `<span class="mono">${esc(x)}</span>`).join(', ');
   const onoff = (v, okOn) => v == null ? '' : v ? `<span style="color:${okOn ? 'var(--green)' : 'var(--amber)'}">on</span>` : `<span style="color:${okOn ? 'var(--amber)' : 'var(--green)'}">off</span>`;
   return `${st === 'diff' ? `<div style="border:1px solid var(--red);border-radius:8px;padding:8px 10px;margin-bottom:8px">
-      <b style="color:var(--red)">Running-config is not saved.</b> ${c.nRun} line(s) only in the running-config, ${c.nStart} only in the startup-config.
+      <b style="color:var(--red)">Running-config is not saved.</b> ${c.flag ? 'The switch marks unsaved changes with "*" in its prompt.' : `${c.nRun} line(s) only in the running-config, ${c.nStart} only in the startup-config.`}
       The running changes are lost at the next reboot. Save on the switch with <span class="mono">${esc(saveCmd(sw))}</span> <span class="muted">(NETCOLLECT never does this itself)</span>.
-      <div style="margin-top:6px"><button class="btn sm" data-cfgdiff>Show differences</button></div></div>`
-    : st === 'same' ? `<div class="muted" style="margin-bottom:6px">✓ Running-config and startup-config are the same.</div>`
+      ${c.flag ? '' : '<div style="margin-top:6px"><button class="btn sm" data-cfgdiff>Show differences</button></div>'}</div>`
+    : st === 'same' ? `<div class="muted" style="margin-bottom:6px">✓ ${c.flag ? 'The configuration is saved (no "*" in the prompt).' : 'Running-config and startup-config are the same.'}</div>`
     : st === 'unknown' ? `<div class="muted" style="margin-bottom:6px">Saved configuration not compared${c?.reason ? ': ' + esc(c.reason) : ' (collected by an older version – collect again)'}.</div>` : ''}
     <div class="kv">
       ${row('Collected', d.cfgAt ? esc(new Date(d.cfgAt).toLocaleString()) + (d.cfgLines ? ` · ${d.cfgLines} lines` : '') : '')}
@@ -1189,7 +1189,7 @@ function cfgPanelHtml(sw) {
       ${row('VLANs', i.vlans ? String(i.vlans) : '')}${row('Banner', i.banner ? 'yes' : '')}${row('Mgmt VLAN', esc(i.mgmtVlan || ''))}
     </div>
     ${d.cfgRev && !d.cfgRev.first ? `<div style="margin-top:8px">${d.cfgRev.changed ? `<span class="flag warn">changed at the last collect</span> <span class="hd-add">+${d.cfgRev.added}</span> <span class="hd-del">−${d.cfgRev.removed}</span>` : '<span class="flag ok">unchanged since the previous collect</span>'}</div>` : ''}
-    ${d.cfgId ? `<div class="row" style="margin-top:8px;gap:6px"><button class="btn sm" data-cfgview>View running-config</button>${APP ? '<button class="btn sm" data-cfghist title="Every collected revision of this configuration and what changed">History…</button>' : ''}<button class="btn sm" data-cfgdl>Download</button>${d.cfgDiff?.checked ? '<button class="btn sm" data-cfgstart>View startup-config</button>' : ''}</div>` : ''}`;
+    ${d.cfgId ? `<div class="row" style="margin-top:8px;gap:6px"><button class="btn sm" data-cfgview>View running-config</button>${APP ? '<button class="btn sm" data-cfghist title="Every collected revision of this configuration and what changed">History…</button>' : ''}<button class="btn sm" data-cfgdl>Download</button>${d.cfgDiff?.checked && !d.cfgDiff.flag ? '<button class="btn sm" data-cfgstart>View startup-config</button>' : ''}</div>` : ''}`;
 }
 function bindCfgPanel(root, sw) {
   root.querySelector('[data-cfgview]')?.addEventListener('click', () => showConfig(sw));
@@ -1200,8 +1200,8 @@ function bindCfgPanel(root, sw) {
 }
 // passwords, keys and communities are hidden unless "Show secrets" is ticked: after the keyword, skip the
 // encryption-type words (7, 5, plaintext, sha1 …) and the ProVision account word (manager / operator), mask the value
-const SEC_KW = /^(password|secret|key|community|psk|pre-shared-key|passphrase|auth-key|authentication-key|key-string|priv|auth|md5|ciphertext|plaintext)$/i;
-const SEC_TYPE = /^(\d{1,3}|plaintext|ciphertext|sha\d*|md5|encrypted|hidden|aes(-?\d+)?|des|3des|hmac-\S+|level|0x)$/i;
+const SEC_KW = /^(password|secret|shared-secret|encrypted-password|simple-password|authentication-password|privacy-password|localized-key|authentication-sha|privacy-aes|key|community|psk|pre-shared-key|passphrase|auth-key|authentication-key|key-string|priv|auth|md5|ciphertext|plaintext)$/i;
+const SEC_TYPE = /^(\d{1,3}|ascii-text|hexadecimal|plaintext|ciphertext|sha\d*|md5|encrypted|hidden|aes(-?\d+)?|des|3des|hmac-\S+|level|0x)$/i;
 function maskLine(l) {
   const lead = l.match(/^\s*/)[0]; const t = l.trim().split(/\s+/);
   if (!t[0] || /^(description|name|alias|banner|#|!|;)/i.test(t[0]) || /^(interface|vlan)$/i.test(t[0])) return l;
@@ -1211,6 +1211,9 @@ function maskLine(l) {
     if (/^version$/i.test(t[j] || '')) j += /^3$/.test(t[j + 1] || '') ? 3 : 2;
     if (t[j]) { t[j] = '********'; return lead + t.join(' '); }
   }
+  // Extreme EXOS: 'create account admin "x" encrypted "<hash>"', 'configure snmpv3 add community "x" name "x"' - the name repeats the community
+  if (/^(create|configure)$/i.test(t[0]) && /^account$/i.test(t[1] || '') && t.length > 4) return lead + t.slice(0, 4).join(' ') + ' ********';
+  if (/^configure snmpv3 add community /i.test(l.trim())) return lead + 'configure snmpv3 add community ********' + (l.match(/ user .*$/i) || [''])[0];
   let hit = false;
   for (let i = 0; i < t.length; i++) {
     const w = t[i].replace(/"/g, '');
@@ -1271,7 +1274,7 @@ async function recheckCfgDiffs() {
   if (n) { render(); save(true); }
 }
 function showCfgDiff(sw) {
-  const c = sw.data?.cfgDiff; if (!c?.checked) return;
+  const c = sw.data?.cfgDiff; if (!c?.checked || c.flag) return;
   const lines = [...c.onlyRun.map(l => ['+', l]), ...c.onlyStart.map(l => ['−', l])];
   modal({ title: `${sw.hostname} – running-config vs startup-config`, width: 900, body: `
     <p style="margin-top:0"><b style="color:var(--green)">+</b> only in the running-config (active now, lost at reboot) · <b style="color:var(--red)">−</b> only in the startup-config (comes back at reboot).

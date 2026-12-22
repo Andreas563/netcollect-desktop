@@ -72,6 +72,7 @@ if (gen.status === 0) { const t = fs.readFileSync(require('os').tmpdir() + '/oui
 require('./test-drawio.js');
 require('./test-suggest.js');
 require('./test-wizard.js');
+require('./test-vendors.js');
 // FortiSwitch: "get switch interface" table view (several pairs per line) and allowed-vlans-all from the full configuration
 { const t = ['FS1 # get system status', 'Version: FortiSwitch-248D v7.2.5,build0469', 'Hostname: FS1', 'FS1 # get system global', 'hostname            : FS1', 'switch-mgmt-mode    : local',
     'FS1 # show', 'config system global', '    set hostname "FS1"', 'end', 'config switch interface', '    edit "port1"', '        set allowed-vlans 10,20', '    next', 'end',

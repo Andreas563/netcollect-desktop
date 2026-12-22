@@ -19,7 +19,7 @@
 #  Read-only: the script only sends paging-off and show/get/diagnose commands.
 # =============================================================================
 
-VENDOR = "%%VENDOR%%"        # cisco | aruba | arubacx | fortinet | comware | auto
+VENDOR = "%%VENDOR%%"        # cisco | ciscosb | aruba | arubacx | fortinet | comware | juniper | voss | auto
 SITE_NAME = "%%SITE%%"       # used for the embedded list / output sub-folder
 
 # Embedded hosts: (site, hostname, ip, vendor).  vendor "" -> uses VENDOR.
@@ -103,6 +103,21 @@ PROFILES["comware"] = {  # H3C / HPE Comware 5 and 7 (5130, 5510, 5800, 5900, 59
         "display vlan brief",
         "display irf",
     ],
+}
+PROFILES["juniper"] = {  # Junos EX / QFX. "set cli" only changes this CLI session
+    "paging": ["set cli screen-length 0", "set cli screen-width 0"],
+    "commands": ["show version", "show configuration", "show chassis hardware", "show virtual-chassis", "show spanning-tree bridge",
+                 "show spanning-tree interface", "show lldp neighbors", "show interfaces extensive", "show route", "show system uptime"],
+}
+PROFILES["ciscosb"] = {  # Cisco Small Business: SG / SF / SX, CBS, Catalyst 1200 / 1300
+    "paging": ["terminal datadump", "terminal width 511"],
+    "commands": ["show version", "show system", "show running-config", "show startup-config", "show spanning-tree", "show lldp neighbors",
+                 "show cdp neighbors detail", "show interfaces status", "show vlan", "show ip route", "show clock"],
+}
+PROFILES["voss"] = {  # Extreme Fabric Engine / VOSS
+    "paging": ["terminal more disable"],
+    "commands": ["show sys-info", "show software", "show running-config", "show spanning-tree mstp status", "show spanning-tree mstp port role",
+                 "show lldp neighbor", "show vlan basic", "show interfaces gigabitEthernet name", "show ip route", "show clock"],
 }
 # FortiGate-managed (FortiLink) switches: run on the FortiGate instead, e.g.
 #   diagnose switch-controller switch-info stp <switch-SN> 0
@@ -226,6 +241,12 @@ class Collector:
         low = out.lower()
         if "arubaos-cx" in low or "aos-cx" in low or re.search(r"\b(pl|fl|ll|gl|xl|tl|dl)\.10\.", low):
             return "arubacx"
+        if "junos" in low:
+            return "juniper"
+        if "extremexos" in low or "switch engine" in low:
+            return "extreme"
+        if "sw version" in low or "active-image" in low:
+            return "ciscosb"
         if "cisco" in low:
             return "cisco"
         if "image stamp" in low or re.search(r"\b(wc|kb|ya|yb|wb|kb|ra)\.1\d\.", low):
@@ -264,6 +285,8 @@ class Collector:
             hostname = re.sub(r"\s*(\(.*\))?\s*[#>]\s*$", "", prompt).strip().lstrip("<").strip() or label
             if vendor == "auto":
                 vendor = self.detect_vendor(scr, prompt)
+            if vendor == "extreme":
+                raise RuntimeError("Extreme EXOS changes its prompt after every command - collect it with NETCOLLECT")
             prof = PROFILES.get(vendor, PROFILES["cisco"])
             for c in prof["paging"]:
                 self.run(scr, prompt, c)

@@ -137,7 +137,7 @@ function renderSwitches(pg) {
   $$('[data-cfgdiff]', pg).forEach(a => a.onclick = e => { e.preventDefault(); showCfgDiff(swById(a.dataset.cfgdiff)); });
   $$('[data-del]', pg).forEach(a => a.onclick = e => { e.preventDefault(); deleteSwitch(a.dataset.del).then(() => {}); });
   $$('[data-login]', pg).forEach(a => a.onclick = e => { e.preventDefault(); loginDialog(swById(a.dataset.login), () => renderSwitches(pg)); });
-  $('#bulkAdd').onclick = () => modal({ title: 'Paste switches', width: 640, body: `<p class="muted" style="margin-top:0">One per line: <code>hostname, ip, vendor</code> (vendor: cisco, aruba, arubacx, fortinet, comware). Columns may also be separated by tabs or semicolons – pasting from Excel works.</p><textarea id="bulkTa" rows="12" placeholder="SW-CORE-01, 10.10.0.1, arubacx&#10;SW-ACC-01, 10.10.0.11, aruba"></textarea>`,
+  $('#bulkAdd').onclick = () => modal({ title: 'Paste switches', width: 640, body: `<p class="muted" style="margin-top:0">One per line: <code>hostname, ip, vendor</code> (vendor: cisco, ciscosb, aruba, arubacx, fortinet, comware, juniper, extreme, voss). Columns may also be separated by tabs or semicolons – pasting from Excel works.</p><textarea id="bulkTa" rows="12" placeholder="SW-CORE-01, 10.10.0.1, arubacx&#10;SW-ACC-01, 10.10.0.11, aruba"></textarea>`,
     buttons: [{ label: 'Cancel' }, { label: 'Add', cls: 'primary', onClick: bg => {
       const lines = $('#bulkTa', bg).value.split(/\n/).map(l => l.split(/[,;\t]/).map(x => x.trim())).filter(x => x[0]);
       const csv = 'hostname,ip,vendor\n' + lines.map(([h, ip, v]) => [h, ip || (isIp(h) ? h : ''), (v || '').toLowerCase()].map(x => `"${x}"`).join(',')).join('\n');
@@ -347,7 +347,7 @@ function logImport(res) {
 /* ---------- Export ---------- */
 const pyStr = s => JSON.stringify(String(s ?? ''));
 function hostsPy(list, siteName) { return list.map(s => `    (${pyStr(siteName)}, ${pyStr(s.hostname)}, ${pyStr(s.ip)}, ${pyStr(s.vendor && s.vendor !== 'unknown' ? s.vendor : '')}),`).join('\n'); }
-const TITLES = { auto: 'Auto-detect vendor', cisco: 'Cisco IOS / IOS-XE', aruba: 'Aruba ProVision (ArubaOS-Switch)', arubacx: 'Aruba AOS-CX', fortinet: 'FortiSwitch', comware: 'H3C / HPE Comware' };
+const TITLES = { auto: 'Auto-detect vendor', cisco: 'Cisco IOS / IOS-XE', aruba: 'Aruba ProVision (ArubaOS-Switch)', arubacx: 'Aruba AOS-CX', fortinet: 'FortiSwitch', comware: 'H3C / HPE Comware', ciscosb: 'Cisco Small Business', juniper: 'Juniper Junos', voss: 'Extreme Fabric Engine / VOSS' };
 function collectorScript(vendor, list) {
   const s = site();
   list = list || siteSw().filter(x => x.ip && (vendor === 'auto' || x.vendor === vendor));
@@ -377,8 +377,9 @@ function renderExport(pg) {
         <p class="muted" style="margin-top:0">${withIp.length} of ${sws.length} switches have an IP. Each script also offers “saved sessions in a folder” and “host list CSV” when you run it.</p>
         <div class="stack">
           <div class="row"><button class="btn primary" data-col="auto">All vendors (auto per switch) · ${withIp.length}</button></div>
-          <div class="row">${['cisco', 'aruba', 'arubacx', 'fortinet', 'comware'].map(v => `<button class="btn" data-col="${v}"><span style="width:8px;height:8px;border-radius:2px;background:${VCOLOR[v]}"></span>${VENDORS[v]} · ${byV(v)}</button>`).join('')}</div>
+          <div class="row">${['cisco', 'aruba', 'arubacx', 'fortinet', 'comware', 'ciscosb', 'juniper', 'voss'].map(v => `<button class="btn" data-col="${v}"><span style="width:8px;height:8px;border-radius:2px;background:${VCOLOR[v]}"></span>${VENDORS[v]} · ${byV(v)}</button>`).join('')}</div>
         </div>
+        ${byV('extreme') ? '<p class="muted" style="font-size:12px">Extreme EXOS changes its prompt after every command, which these scripts cannot follow – collect those switches with NETCOLLECT itself.</p>' : ''}
         <h3>SecureCRT · create saved sessions</h3>
         <div class="form"><label>Session folder</label><input type="text" id="sessRoot" value="${esc(ui.sessRoot || 'Customers/' + s.name)}"><label>Username</label><input type="text" id="sessUser" value="${esc(ui.sessUser || '')}" placeholder="optional"></div>
         <div class="row" style="margin-top:10px"><button class="btn" id="sessBtn">Session creator script</button><button class="btn" id="csvBtn">Host list CSV (this site)</button><button class="btn ghost" id="csvAllBtn">…all sites</button></div>

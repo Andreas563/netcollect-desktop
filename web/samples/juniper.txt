@@ -1,0 +1,414 @@
+#STPCOLLECT vendor=juniper
+#STPCOLLECT hostname=SW-JUN-01
+#STPCOLLECT target=10.10.0.31
+#STPCOLLECT collected=2026-12-18T14:10:36+01:00
+#STPCOLLECT pctime=2026-12-18T14:10:36+01:00
+
+netops@SW-JUN-01> show version
+fpc0:
+--------------------------------------------------------------------------
+Hostname: SW-JUN-01
+Model: ex3400-48p
+Junos: 21.4R3-S4.9
+JUNOS OS Kernel 32-bit  [20230101.000000_builder_stable_11]
+
+{master:0}
+netops@SW-JUN-01> show configuration
+## Last commit: 2026-12-17 09:12:44 CET by netops
+version 21.4R3-S4.9;
+groups {
+    shared {
+        system {
+            services {
+                ssh;
+            }
+        }
+    }
+}
+system {
+    host-name SW-JUN-01;
+    root-authentication {
+        encrypted-password "$6$examplehash"; ## SECRET-DATA
+    }
+    login {
+        user netops {
+            uid 2000;
+            class super-user;
+            authentication {
+                encrypted-password "$6$examplehash2"; ## SECRET-DATA
+            }
+        }
+    }
+    services {
+        ssh {
+            protocol-version v2;
+        }
+        netconf {
+            ssh;
+        }
+    }
+    time-zone Europe/Copenhagen;
+    name-server {
+        10.10.0.5;
+        10.10.0.6;
+    }
+    syslog {
+        host 10.10.0.7 {
+            any notice;
+        }
+        file messages {
+            any notice;
+        }
+    }
+    ntp {
+        server 10.10.0.5;
+    }
+}
+chassis {
+    aggregated-devices {
+        ethernet {
+            device-count 4;
+        }
+    }
+}
+/* user
+   ports */
+interfaces {
+    interface-range USERS {
+        member "ge-0/0/[0-3]";
+        member ge-1/0/5;
+        unit 0 {
+            family ethernet-switching {
+                interface-mode access;
+                vlan {
+                    members USERS;
+                }
+            }
+        }
+    }
+    ge-0/0/0 {
+        description "Desk 12; window";
+    }
+    ge-0/0/10 {
+        unit 0 {
+            description AP-HALL;
+            family ethernet-switching {
+                interface-mode trunk;
+                native-vlan-id 1;
+                vlan {
+                    members [ USERS GUEST 40-42 ];
+                }
+            }
+        }
+    }
+    ge-0/0/20 {
+        disable;
+    }
+    inactive: ge-0/0/21 {
+        disable;
+        description "not used";
+    }
+    xe-0/2/0 {
+        description "Uplink SW-CORE-01";
+        ether-options {
+            802.3ad ae0;
+        }
+    }
+    xe-1/2/0 {
+        ether-options {
+            802.3ad ae0;
+        }
+    }
+    xe-0/2/1 {
+        unit 0 {
+            family ethernet-switching {
+                interface-mode trunk;
+                vlan {
+                    members all;
+                }
+            }
+        }
+    }
+    ae0 {
+        aggregated-ether-options {
+            lacp {
+                active;
+            }
+        }
+        unit 0 {
+            family ethernet-switching {
+                interface-mode trunk;
+                vlan {
+                    members [ USERS GUEST MGMT ];
+                }
+            }
+        }
+    }
+    irb {
+        unit 10 {
+            family inet {
+                address 10.20.10.1/24 {
+                    vrrp-group 10 {
+                        virtual-address 10.20.10.254;
+                        priority 120;
+                    }
+                }
+            }
+        }
+        unit 99 {
+            family inet {
+                address 10.10.0.31/24;
+            }
+        }
+    }
+}
+snmp {
+    location "Building B, rack 2";
+    contact "it@example.com";
+    community examplecommunity {
+        authorization read-only;
+    }
+}
+routing-options {
+    static {
+        route 0.0.0.0/0 next-hop 10.10.0.1;
+        route 10.50.0.0/16 next-hop 10.20.10.9;
+    }
+}
+protocols {
+    ospf {
+        area 0.0.0.0 {
+            interface irb.10;
+        }
+    }
+    lldp {
+        interface all;
+    }
+    rstp {
+        bridge-priority 16k;
+        interface ge-0/0/0 {
+            edge;
+        }
+        interface ge-0/0/1 {
+            edge;
+        }
+        interface xe-0/2/1 {
+            no-root-port;
+        }
+        bpdu-block-on-edge;
+    }
+}
+vlans {
+    GUEST {
+        vlan-id 20;
+    }
+    MGMT {
+        vlan-id 99;
+        l3-interface irb.99;
+    }
+    USERS {
+        vlan-id 10;
+        l3-interface irb.10;
+    }
+    default {
+        vlan-id 1;
+    }
+}
+
+{master:0}
+netops@SW-JUN-01> show chassis hardware
+Hardware inventory:
+Item             Version  Part number  Serial number     Description
+Chassis                                NX0123456789      Virtual Chassis
+Pseudo CB 0
+FPC 0            REV 23   650-059881   NX0123456789      EX3400-48P
+  PIC 2          REV 23   BUILTIN      BUILTIN           4x10G SFP/SFP+
+    Xcvr 0       REV 01   740-031980   AA1234            SFP+-10G-SR
+
+{master:0}
+netops@SW-JUN-01> show virtual-chassis
+Preprovisioned Virtual Chassis
+Virtual Chassis ID: 1234.abcd.0001
+Virtual Chassis Mode: Enabled
+                                                Mstr           Mixed Route Neighbor List
+Member ID  Status   Serial No    Model          prio  Role      Mode  Mode ID  Interface
+0 (FPC 0)  Prsnt    NX0123456789 ex3400-48p     129   Master*      N  VC   1  vcp-255/1/0
+1 (FPC 1)  Prsnt    NX0123456790 ex3400-48p     128   Backup       N  VC   0  vcp-255/1/0
+
+{master:0}
+netops@SW-JUN-01> show spanning-tree bridge
+STP bridge parameters
+Routing instance name               : GLOBAL
+Context ID                          : 0
+Enabled protocol                    : RSTP
+  Root ID                           : 4096.02:00:00:00:00:01
+  Root cost                         : 2000
+  Root port                         : ae0
+  Hello time                        : 2 seconds
+  Maximum age                       : 20 seconds
+  Forward delay                     : 15 seconds
+  Message age                       : 1
+  Number of topology changes        : 7
+  Time since last topology change   : 4521 seconds
+  Topology change initiator         : ge-0/0/10.0
+  Topology change last recvd. from  : 02:00:00:00:00:33
+  Local parameters
+    Bridge ID                       : 16384.02:00:00:00:00:31
+    Extended system ID              : 0
+
+{master:0}
+netops@SW-JUN-01> show spanning-tree interface
+
+Spanning tree interface parameters for instance 0
+
+Interface                  Port ID    Designated         Designated         Port    State  Role
+                                       port ID           bridge ID          Cost
+ae0                        128:1          128:7      4096.020000000001      1000    FWD    ROOT
+ge-0/0/0                   128:490      128:490     16384.020000000031     20000    FWD    DESG
+ge-0/0/1                   128:491      128:491     16384.020000000031     20000    FWD    DESG
+ge-0/0/10                  128:500      128:500     16384.020000000031     20000    FWD    DESG
+ge-0/0/20                  128:510      128:510     16384.020000000031     20000    BLK    DIS
+xe-0/2/1                   128:521      128:521     12288.020000000033      2000    BLK    ALT
+
+{master:0}
+netops@SW-JUN-01> show lldp neighbors
+Local Interface    Parent Interface    Chassis Id          Port info          System Name
+xe-0/2/0           ae0                 02:00:00:00:00:01   1/1/7              SW-CORE-01
+xe-1/2/0           ae0                 02:00:00:00:00:01   2/1/7              SW-CORE-01
+xe-0/2/1           -                   02:00:00:00:00:33   49                 SW-EXT-01
+ge-0/0/10          -                   02:00:00:00:00:a1   eth0               AP-HALL
+
+{master:0}
+netops@SW-JUN-01> show lldp neighbors interface xe-0/2/0
+LLDP Neighbor Information:
+Local Information:
+Index: 1 Time to live: 120 Time mark: Thu Dec 17 09:20:01 2026 Age: 12 secs
+Local Interface    : xe-0/2/0
+Parent Interface   : ae0
+Local Port ID      : 521
+Ageout Count       : 0
+
+Neighbour Information:
+Chassis type       : Mac address
+Chassis ID         : 02:00:00:00:00:01
+Port type          : Interface name
+Port ID            : 1/1/7
+Port description   : to SW-JUN-01
+System name        : SW-CORE-01
+
+System Description : Aruba JL719A FL.10.13.1000
+
+System capabilities
+        Supported  : Bridge Router
+        Enabled    : Bridge Router
+
+Management address
+        Address Type      : IPv4(1)
+        Address           : 10.10.0.1
+        Interface Number  : 1
+
+{master:0}
+netops@SW-JUN-01> show lldp neighbors interface ge-0/0/10
+LLDP Neighbor Information:
+Local Information:
+Index: 4 Time to live: 120 Time mark: Thu Dec 17 09:20:01 2026 Age: 12 secs
+Local Interface    : ge-0/0/10
+Parent Interface   : -
+
+Neighbour Information:
+Chassis type       : Mac address
+Chassis ID         : 02:00:00:00:00:a1
+Port type          : Interface name
+Port ID            : eth0
+System name        : AP-HALL
+System capabilities
+        Supported  : Bridge WLAN Access Point
+        Enabled    : Bridge WLAN Access Point
+
+{master:0}
+netops@SW-JUN-01> show interfaces extensive
+Physical interface: ge-0/0/0, Enabled, Physical link is Up
+  Interface index: 650, SNMP ifIndex: 514, Generation: 153
+  Description: Desk 12; window
+  Link-level type: Ethernet, MTU: 1514, LAN-PHY mode, Link-mode: Full-duplex, Speed: 1000mbps, BPDU Error: None, Media type: Copper
+  Device flags   : Present Running
+  Traffic statistics:
+   Input  bytes  :           1000200300                    0 bps
+   Output bytes  :           5000600700                 1200 bps
+   Input  packets:              2000300                    0 pps
+   Output packets:              4000500                    1 pps
+  Input errors:
+    Errors: 12500, Drops: 3, Framing errors: 12500, Runts: 0, Policed discards: 0, L3 incompletes: 0
+  Output errors:
+    Carrier transitions: 5, Errors: 0, Drops: 44, Collisions: 0, Aged packets: 0
+  MAC statistics:                      Receive         Transmit
+    Total octets                   1000200300       5000600700
+    CRC/Align errors                    12500                0
+  Logical interface ge-0/0/0.0 (Index 560) (SNMP ifIndex 515) (Generation 176)
+    Traffic statistics:
+     Input  bytes  :                   10
+Physical interface: ge-0/0/20, Administratively down, Physical link is Down
+  Link-level type: Ethernet, MTU: 1514, Link-mode: Auto, Speed: Auto
+Physical interface: xe-0/2/0, Enabled, Physical link is Up
+  Link-level type: Ethernet, MTU: 1514, Speed: 10Gbps, Duplex: Full-Duplex, Media type: Fiber
+Physical interface: irb, Enabled, Physical link is Up
+
+{master:0}
+netops@SW-JUN-01> show interfaces diagnostics optics
+Physical interface: xe-0/2/0
+    Laser bias current                        :  6.542 mA
+    Laser output power                        :  0.5810 mW / -2.36 dBm
+    Module temperature                        :  33 degrees C / 91 degrees F
+    Module voltage                            :  3.3230 V
+    Receiver signal average optical power     :  0.0290 mW / -15.38 dBm
+    Laser output power high alarm threshold   :  1.4120 mW / 1.50 dBm
+    Laser rx power low warning threshold      :  0.0316 mW / -15.00 dBm
+
+{master:0}
+netops@SW-JUN-01> show route
+
+inet.0: 6 destinations, 6 routes (6 active, 0 holddown, 0 hidden)
++ = Active Route, - = Last Active, * = Both
+
+0.0.0.0/0          *[Static/5] 1w2d 03:04:05
+                    >  to 10.10.0.1 via irb.99
+10.10.0.0/24       *[Direct/0] 1w2d 03:04:05
+                    >  via irb.99
+10.10.0.31/32      *[Local/0] 1w2d 03:04:05
+                       Local via irb.99
+10.20.10.0/24      *[Direct/0] 1w2d 03:04:05
+                    >  via irb.10
+10.50.0.0/16       *[Static/5] 1w2d 03:04:05
+                    >  to 10.20.10.9 via irb.10
+10.60.0.0/16       *[OSPF/10] 02:03:04, metric 2
+                    >  to 10.20.10.9 via irb.10
+
+inet6.0: 1 destinations, 1 routes (1 active, 0 holddown, 0 hidden)
+
+{master:0}
+netops@SW-JUN-01> show system uptime
+fpc0:
+--------------------------------------------------------------------------
+Current time: 2026-12-18 14:10:35 CET
+Time Source:  NTP CLOCK
+System booted: 2026-12-09 11:06:30 CET (1w2d 03:04 ago)
+Protocols started: 2026-12-09 11:09:12 CET (1w2d 03:01 ago)
+Last configured: 2026-12-17 09:12:44 CET (1d 04:57 ago) by netops
+ 2:10PM  up 9 days,  3:04, 1 users, load averages: 0.33, 0.31, 0.30
+
+{master:0}
+netops@SW-JUN-01> show ntp associations
+     remote           refid      st t when poll reach   delay   offset  jitter
+===============================================================================
+*10.10.0.5       .GPS.            2 -  133 1024  377    0.391   -0.122   0.056
+
+{master:0}
+netops@SW-JUN-01> show ospf neighbor
+Address          Interface              State           ID               Pri  Dead
+10.20.10.9       irb.10                 Full            10.255.0.9       128    35
+
+{master:0}
+netops@SW-JUN-01> show bgp summary
+BGP is not running
+
+{master:0}

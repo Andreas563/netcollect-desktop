@@ -8,7 +8,8 @@ const CfgDiff = (() => {
   const NOISE = [/^(building configuration|current configuration|running configuration|startup configuration|using \d+ out of \d+ bytes)/i,
     /^!\s*(last configuration change|nvram config last updated|no configuration change|time:|version |export-password|command:|startup config saved at|running configuration last done at)/i, /^!\s*$/, /^;.*(configuration editor|created on release)/i,
     /^ntp clock-period/i, /^\s*$/, /^--more--/i, /^\s*\^\s*$/,
-    /^#\s*$/, /^return$/i];   // Comware: "#" separates the blocks, "return" ends the configuration
+    /^ssd-control-end\s/i, /^#\s*$/, /^return$/i,
+    /^##\s*last (commit|changed):/i, /^\{(master|backup|linecard|primary|secondary)[\w:]*\}(\[.*\])?$/, /^#\s*(mon|tue|wed|thu|fri|sat|sun)\s.*\d{4}/i];   // Junos, Extreme VOSS   // Comware: "#" separates the blocks, "return" ends the configuration
   const isNoise = l => NOISE.some(r => r.test(l.trim()));
   const key = l => isNoise(l) ? '\u0000' : l.replace(/\s+$/, '');
   const MAX_D = 6000;

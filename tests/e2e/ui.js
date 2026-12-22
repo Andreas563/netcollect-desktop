@@ -10,7 +10,7 @@ async function open() {
   const shut = async () => { for (let i = 0; i < 5 && await p.$('.modal-bg'); i++) { const l = p.locator('.modal-bg button', { hasText: 'Decide later' }); if (await l.count()) await l.first().click(); else await p.keyboard.press('Escape'); await sleep(200); } };
   return { A, p, errs, shut, end: async () => { await p.context().close(); A.stop(); assert.deepStrictEqual(errs, [], 'JavaScript errors'); } };
 }
-const files = ['cisco', 'provision', 'cx-if', 'comware', 'comware5', 'forti', 'cisco-if', 'l3-ios', 'l3-nxos'].map(x => path.join(SAMPLES, x + '.txt'));
+const files = ['cisco', 'provision', 'cx-if', 'comware', 'comware5', 'forti', 'cisco-if', 'l3-ios', 'l3-nxos', 'juniper', 'extreme', 'voss', 'ciscosb', 'nxos'].map(x => path.join(SAMPLES, x + '.txt'));
 /** what the user sees on every page, without times that count by themselves */
 const snapshot = async (p, shut) => { const r = {}; for (const t of ['topology', 'switches', 'lldp', 'insights', 'history', 'stp', 'l3', 'export']) { await p.evaluate(t => go(t), t); await sleep(350); await shut(); r[t] = await p.evaluate(() => (document.querySelector('#nav').innerText + '\n' + document.querySelector('#main').innerText).replace(/\d+ (s|sec|min|h) ago|just now/g, 'T').replace(/\b\d\d?:\d\d(:\d\d)?\b/g, 'T')); } r.counts = JSON.stringify(await p.evaluate(() => sugCounts())); r.report = await p.evaluate(() => suggestionsMarkdown().replace(/Generated:.*/, '')); return r; };
 const same = (a, b, what) => { for (const k of Object.keys(a)) if (a[k] !== b[k]) { const x = a[k].split('\n'), y = b[k].split('\n'), i = x.findIndex((l, i) => l !== y[i]); assert.fail(`${what}: "${k}" differs at line ${i + 1}: "${x[i]}" / "${y[i]}"`); } };

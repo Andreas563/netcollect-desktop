@@ -1,0 +1,270 @@
+#STPCOLLECT vendor=extreme
+#STPCOLLECT hostname=SW-EXT-01
+#STPCOLLECT target=10.10.0.33
+#STPCOLLECT collected=2026-12-18T14:10:36+01:00
+#STPCOLLECT pctime=2026-12-18T14:10:36+01:00
+#STPCOLLECT unsaved=yes
+
+* SW-EXT-01.1 # show switch
+
+SysName:          SW-EXT-01
+SysLocation:      Building C
+SysContact:       it@example.com
+System MAC:       02:00:00:00:00:33
+System Type:      X450G2-48t-10G4
+
+SysHealth check:  Enabled (Normal)
+Recovery Mode:    All
+System Watchdog:  Enabled
+
+Current Time:     Fri Dec 18 14:10:35 2026
+Timezone:         [Auto DST Enabled] GMT Offset: 60 minutes, name is CET.
+Boot Time:        Mon Nov 30 08:00:12 2026
+Boot Count:       41
+Next Reboot:      None scheduled
+System UpTime:    18 days 6 hours 10 minutes 23 seconds
+
+Current State:    OPERATIONAL
+Image Selected:   secondary
+Image Booted:     secondary
+Primary ver:      30.7.1.1
+Secondary ver:    31.7.2.28
+
+Config Selected:  primary.cfg
+Config Booted:    primary.cfg
+
+* SW-EXT-01.2 # show version
+Switch      : 800552-00-10 1520N-41234 Rev 10.0 BootROM: 1.0.2.1    IMG: 31.7.2.28
+X450G2-48t-10G4-FC-1 :
+
+Image   : ExtremeXOS version 31.7.2.28 by release-manager
+          on Tue Aug 8 10:12:44 EDT 2023
+BootROM : 1.0.2.1
+
+* SW-EXT-01.3 # show configuration
+#
+# Module devmgr configuration.
+#
+configure snmp sysName "SW-EXT-01"
+configure snmp sysLocation "Building C"
+configure snmp sysContact "it@example.com"
+configure timezone name CET 60 autodst name CEST 60 begins every last sunday march at 2 0 ends every last sunday october at 3 0
+configure sys-recovery-level switch reset
+
+#
+# Module vlan configuration.
+#
+configure vlan default delete ports all
+configure vr VR-Default delete ports 1-52
+configure vr VR-Default add ports 1-52
+configure vlan default delete ports 1-5,49-50
+create vlan "MGMT"
+configure vlan MGMT tag 99
+create vlan "USERS"
+configure vlan USERS tag 10
+create vlan "VOICE" tag 30
+disable port 48
+configure ports 1 display-string "Desk-1"
+configure ports 49 description-string "Uplink SW-JUN-01"
+enable sharing 51 grouping 51-52 algorithm address-based L2 lacp
+configure vlan MGMT add ports 49-51 tagged
+configure vlan USERS add ports 49-51 tagged
+configure vlan USERS add ports 1-5 untagged
+configure vlan VOICE add ports 1-5,49 tagged
+configure vlan MGMT ipaddress 10.10.0.33 255.255.255.0
+configure vlan USERS ipaddress 10.20.10.2 255.255.255.0
+enable ipforwarding vlan MGMT
+
+#
+# Module rtmgr configuration.
+#
+configure iproute add default 10.10.0.1
+
+#
+# Module stp configuration.
+#
+configure mstp region SITE1
+configure stpd s0 mode mstp cist
+configure stpd s0 priority 12288
+configure stpd s0 ports link-type edge 1-4 edge-safeguard enable
+configure stpd s0 ports link-type edge 5
+configure stpd s0 ports restricted-role enable 50
+create stpd s1
+configure stpd s1 mode mstp msti 1
+configure stpd s1 add vlan USERS ports all
+enable stpd s0
+enable stpd s1
+
+#
+# Module aaa configuration.
+#
+create account user "viewer" encrypted "$5$examplehash"
+configure radius mgmt-access primary server 10.10.0.8 1812 client-ip 10.10.0.33 vr VR-Default
+configure radius mgmt-access primary shared-secret encrypted "#$examplesecret"
+configure snmpv3 add community "examplecommunity" name "examplecommunity" user "v1v2c_ro"
+configure sntp-client primary 10.10.0.5 vr VR-Default
+enable sntp-client
+configure syslog add 10.10.0.7:514 vr VR-Default local0
+disable telnet
+enable ssh2
+
+* SW-EXT-01.4 # show stpd
+MSTP Global Configuration:
+MSTP Region Name       : SITE1
+MSTP Format Identifier : 0
+MSTP Revision Level    : 3
+Common and Internal Spanning Tree (CIST) : s0
+Total Number of MST Instances (MSTI)     : 1
+
+Name             Tag  Flags  Ports Bridge ID        Designated Root  Rt Port Rt Cost
+s0               0000 EMI---- 9     30000200000000033 10000200000000001 49      3000
+s1               0010 EMI---- 7     80000200000000033 80000200000000033 ------- 0
+
+Total number of STPDs: 2      STP Flush Method: VLAN and Port
+
+* SW-EXT-01.5 # show stpd s0
+Stpd: s0                Stp: ENABLED            Number of Ports: 9
+Description: This Domain is Used for CIST
+Rapid Root Failover: Disabled
+Operational Mode: MSTP                          Default Binding Mode: 802.1D
+MSTI Instance:  CIST
+802.1Q Tag: (none)
+Ports: 1,2,3,4,5,49,50,51
+Participating Vlans: Default,MGMT
+Auto-bind Vlans: Default
+Bridge Priority            : 12288              Bridge Priority Mode: 802.1t
+BridgeID                   : 30:00:02:00:00:00:00:33
+Designated root            : 10:00:02:00:00:00:00:01
+CIST Root                  : 10:00:02:00:00:00:00:01
+CIST Regional Root         : 30:00:02:00:00:00:00:33
+External RootPathCost      : 3000       Internal RootPathCost: 0
+RootPathCost: 3000      Root Port: 49
+MaxAge: 20s     HelloTime: 2s   ForwardDelay: 15s
+CfgBrMaxAge: 20s        CfgBrHelloTime: 2s      CfgBrForwardDelay: 15s
+Topology Change Time           : 35s            Hold time        : 1s
+Topology Change Detected       : FALSE          Topology Change  : FALSE
+Number of Topology Changes     : 12
+Time Since Last Topology Change: 7300s
+Topology Change initiated locally on Port 50
+
+* SW-EXT-01.6 # show stpd s0 ports
+Port     Mode   State      Cost  Flags     Priority Port ID Designated Bridge
+1        802.1D FORWARDING 20000 eDee-w-G-- 128      8001    30:00:02:00:00:00:00:33
+2        802.1D DISABLED   20000 e------G-- 128      8002    00:00:00:00:00:00:00:00
+49       802.1D FORWARDING 2000  eRapam---- 128      8031    40:00:02:00:00:00:00:31
+50       802.1D FORWARDING 2000  eDapam--r- 128      8032    30:00:02:00:00:00:00:33
+51       802.1D BLOCKING   1000  eAapam---- 128      8033    10:00:02:00:00:00:00:01
+
+Total Ports: 5
+
+* SW-EXT-01.7 # show stpd s1
+Stpd: s1                Stp: ENABLED            Number of Ports: 7
+Operational Mode: MSTP                          Default Binding Mode: 802.1D
+MSTI Instance:  1
+802.1Q Tag: 10
+Participating Vlans: USERS
+BridgeID                   : 80:00:02:00:00:00:00:33
+Designated root            : 80:00:02:00:00:00:00:33
+RootPathCost: 0         Root Port: ----
+Number of Topology Changes     : 2
+Time Since Last Topology Change: 9000s
+
+* SW-EXT-01.8 # show stpd s1 ports
+Port     Mode   State      Cost  Flags     Priority Port ID Designated Bridge
+1        802.1D FORWARDING 20000 eDee-w---- 128      8001    80:00:02:00:00:00:00:33
+
+* SW-EXT-01.9 # show lldp neighbors detailed
+
+-----------------------------------------------------------------------------
+LLDP Port 49 detected 1 neighbor
+  Neighbor: 02:00:00:00:00:31/521, age 11 seconds
+    - Chassis ID type: MAC address (4)
+      Chassis ID     : 02:00:00:00:00:31
+    - Port ID type: locally assigned (7)
+      Port ID     : 521
+    - Time To Live: 120 seconds
+    - Port Description: "xe-0/2/1"
+    - System Name: "SW-JUN-01"
+    - System Description: "Juniper Networks, Inc. ex3400-48p Ethernet Switch, \
+                          kernel JUNOS 21.4R3-S4.9"
+    - System Capabilities : "Bridge, Router"
+      Enabled Capabilities: "Bridge, Router"
+    - Management Address Subtype: IPv4 (1)
+      Management Address        : 10.10.0.31
+-----------------------------------------------------------------------------
+LLDP Port 1 detected 1 neighbor
+  Neighbor: 02:00:00:00:00:b1/02:00:00:00:00:b1, age 3 seconds
+    - Chassis ID type: MAC address (4)
+      Chassis ID     : 02:00:00:00:00:b1
+    - System Name: "PHONE-1"
+      Enabled Capabilities: "Bridge, Telephone"
+
+* SW-EXT-01.10 # show edp ports all
+Port  Neighbor                Neighbor-ID               Remote  Age  Num
+                                                        Port         Vlans
+=============================================================================
+50    SW-EXT-02               00:00:02:00:00:00:00:38   1:24    23   4
+=============================================================================
+
+* SW-EXT-01.11 # show ports no-refresh
+Port Summary
+Port     Display              VLAN Name           Port  Link  Speed  Duplex
+#        String               (or # VLANs)        State State Actual Actual
+================================================================================
+1        Desk-1               (0002)              E     A     1000   FULL
+2                             (0002)              E     R
+6                             Default             E     A     100    HALF
+48                            Default             D     R
+49                            (0003)              E     A     10G    FULL
+50                            (0002)              E     A     10G    FULL
+================================================================================
+      > indicates Port Display Name truncated past 8 characters
+
+* SW-EXT-01.12 # show ports statistics no-refresh
+Port Statistics
+Port      Link    Tx Pkt     Tx Byte      Rx Pkt     Rx Byte     Rx Pkt     Rx Pkt     Tx Pkt     Tx Pkt
+          State   Count      Count        Count      Count       Bcast      Mcast      Bcast      Mcast
+================================================================================
+1         A       1000       640000       2000       1280000     5          6          7          8
+49        A       900000     99000000     800000     88000000    0          0          0          0
+
+* SW-EXT-01.13 # show ports rxerrors no-refresh
+Port Rx Error monitor
+Port      Link    Rx        Rx        Rx        Rx         Rx        Rx        Rx
+          State   Crc       Over      Under     Frag       Jabber    Align     Lost
+================================================================================
+1         A       1500      0         0         2          0         0         9
+49        A       0         0         0         0          0         0         0
+
+* SW-EXT-01.14 # show ports txerrors no-refresh
+Port      Link    Tx         Tx        Tx         Tx        Tx        Tx
+          State   Coll       Late coll Deferred   Errors    Lost      Parity
+================================================================================
+1         A       0          0         0          0         0         0
+
+* SW-EXT-01.15 # show ports transceiver information
+Port     Temp    TxPower  RxPower  TxBiasCurrent  Voltage-Aux1
+         (Celcius) (dBm)   (dBm)    (mA)           (Volts)
+================================================================================
+49       34.10   -2.30    -4.10    6.50           3.30
+50       31.00   -2.20    -inf     6.10           3.31
+
+* SW-EXT-01.16 # show iproute
+Ori  Destination        Gateway         Mtr  Flags         VLAN       Duration
+#s   Default Route      10.10.0.1       1    UG---S-um--f- MGMT       18d:6h:10m:1s
+#d   10.10.0.0/24       10.10.0.33      1    U------um--f- MGMT       18d:6h:10m:1s
+#d   10.20.10.0/24      10.20.10.2      1    U------um--f- USERS      18d:6h:10m:1s
+
+Origin(Ori): (b) BlackHole, (be) EBGP, (bi) IBGP
+
+* SW-EXT-01.17 # show stacking
+Stack Topology is a Ring
+This node is not in an Active Topology
+Node MAC Address    Slot  Stack State  Role     Flags
+------------------  ----  -----------  -------  ---
+*02:00:00:00:00:33  -     Disabled     Master   ---
+
+* SW-EXT-01.18 # show sntp-client
+SNTP client is enabled
+SNTP time is valid
+Primary server: 10.10.0.5

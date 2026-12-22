@@ -9,7 +9,7 @@ static CSI: Lazy<Regex> = Lazy::new(|| Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").
 static ESC2: Lazy<Regex> = Lazy::new(|| Regex::new(r"\x1b[()][0-9A-Za-z]|\x1b[=>78DEHMNOZc]").unwrap());
 static CRLF: Lazy<Regex> = Lazy::new(|| Regex::new(r"\r+\n").unwrap());
 static PAGER: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?im)^[ \t]*(-+ ?more ?-+.*|<-+ more -+>.*|press any key to continue.*)$").unwrap()
+    Regex::new(r"(?im)^[ \t]*(-+ ?more ?-+.*|<-+ more -+>.*|press any key to continue.*|press <space> to continue.*)$").unwrap()
 });
 
 pub fn clean(s: &str) -> String {
