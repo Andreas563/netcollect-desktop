@@ -297,7 +297,8 @@ function bindTopo() {
     if (n) {
       const sw = swById(n.dataset.node);
       const many = ui.multi.has(sw.id) && ui.multi.size > 1;
-      if (!many) { ui.multi.clear(); ui.sel = { type: 'sw', id: sw.id }; drawTopo(); renderPanel(); }
+      // only the menu: the panel opens with a left click. A right click beside the marked devices unmarks them
+      if (!many && ui.multi.size) { ui.multi.clear(); if (ui.sel?.type === 'multi') ui.sel = null; drawTopo(); renderPanel(); }
       const grpItems = many ? [{ key: 'grp', label: `Group these ${ui.multi.size} devices…`, fn: () => groupDialog(multiList()) }] : [];
       if (ui.multi.size === 2) grpItems.push({ key: 'merge', label: 'Merge these 2 devices (same switch)…', fn: async () => {
         const [x, y] = multiList(); const keep = x.data && !y.data ? x : y.data && !x.data ? y : x, dup = keep === x ? y : x;
@@ -310,9 +311,9 @@ function bindTopo() {
       const rsMany = many ? multiList().filter(resetStatsOk) : [];
       showCtx(e.clientX, e.clientY, [...tagItems, ...(many ? [{ key: 'bedit', label: 'Edit selected…', fn: () => bulkEditDialog(multiList()) }, ...(multiList().some(fwOk) ? [{ key: 'bfw', label: `Update firmware on ${multiList().filter(fwOk).length} switch(es)…`, fn: () => fwDialog(multiList()) }] : []), ...(rsMany.length ? [{ key: 'brs', label: `Reset statistics on ${rsMany.length} switch${rsMany.length > 1 ? 'es' : ''}…`, fn: () => resetStatsReview(rsMany) }] : []), { key: 'bdel', label: `Remove ${ui.multi.size} devices…`, cls: 'danger', fn: () => deleteDevices(multiList().map(x => x.id)) }] : deviceActions(sw))], many ? `${ui.multi.size} devices` : sw.hostname);
     }
-    else { const l = P.links.find(x => x.id === lk.dataset.link); ui.sel = { type: 'link', id: l.id }; drawTopo(); renderPanel();
+    else { const l = P.links.find(x => x.id === lk.dataset.link);
       showCtx(e.clientX, e.clientY, [{ key: 'edit', label: 'Edit ports / label', fn: () => linkDialog(l.a.sw, l.b.sw, l) }, { key: 'str', label: 'Straighten', fn: () => { l.bend = null; save(); drawTopo(); } },
-        { key: 'del', label: 'Delete cable', cls: 'danger', fn: () => { P.links = P.links.filter(x => x !== l); ui.sel = null; save(); drawTopo(); renderPanel(); } }], 'Cable'); }
+        { key: 'del', label: 'Delete cable', cls: 'danger', fn: () => { P.links = P.links.filter(x => x !== l); if (ui.sel?.id === l.id) ui.sel = null; save(); drawTopo(); renderPanel(); } }], 'Cable'); }
    };
   svg.addEventListener('dblclick', e => {
     const h = e.target.closest('[data-handle]');
