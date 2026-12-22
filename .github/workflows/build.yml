@@ -87,6 +87,20 @@ jobs:
           python tools/gen_oui.py web/oui-data.js @files
           if ($LASTEXITCODE) { exit 1 }
 
+      # Front panels of new switch models: every version ships the newest list of the CC0 device type library. It is only
+      # data and is checked by the generator and the tests; if anything is wrong the committed copy is used instead.
+      - name: Switch front panels (device type library)
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          cp web/faceplates-data.js "$RUNNER_TEMP/faceplates.js"
+          if python tools/gen_faceplates.py web/faceplates-data.js > "$RUNNER_TEMP/faceplates.txt" && node web/test-faceplate.js; then
+            { echo '### Switch front panels'; echo '```'; cat "$RUNNER_TEMP/faceplates.txt"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            cp "$RUNNER_TEMP/faceplates.js" web/faceplates-data.js
+            echo "::warning::The switch front panels could not be refreshed - this build uses the committed list."
+          fi
+
       - name: Backend unit tests + compatibility with NETCOLLECT 3.x vault data
         shell: pwsh
         timeout-minutes: 15

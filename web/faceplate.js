@@ -347,9 +347,9 @@ function fpSvg(F, state, opt = {}) {
   const room = Math.min(...F.ports.map(p => p.x)), label = F.title && F.title.length * 6.9 < room - 16 ? `<text x="10" y="${F.h / 2 + 4}" font-size="11" font-weight="700" fill="${dark ? '#e3e7ea' : '#3a4249'}">${FP_ESC(F.title)}</text>` : '';
   return `<rect x=".6" y=".6" width="${F.w - 1.2}" height="${F.h - 1.2}" rx="3" fill="${F.body}" stroke="${dark ? '#8a949c' : '#59636b'}" stroke-width="1.2"/>${label}${bay}${back}` +
     (sets.down ? `<path d="${sets.down}" fill="${FP_COL.down}"/>` : '') + (sets.off ? `<path d="${sets.off}" fill="${FP_COL.off}"/>` : '') +
-    // the glow is two wide translucent outlines: cheap to draw for hundreds of switches, unlike a blur filter
-    (sets.link ? `<path d="${sets.link}" fill="none" stroke="${FP_COL.link}" stroke-opacity=".45" stroke-width="3.4" stroke-linejoin="round"/><path d="${sets.link}" fill="${FP_COL.link}" stroke="#7fe0a6" stroke-width=".9"/>` : '') +
-    (sets.up ? `<path d="${sets.up}" fill="none" stroke="${FP_COL.up}" stroke-opacity=".22" stroke-width="6.5" stroke-linejoin="round"/><path d="${sets.up}" fill="none" stroke="${FP_COL.up}" stroke-opacity=".5" stroke-width="2.8" stroke-linejoin="round"/><path d="${sets.up}" fill="${FP_COL.up}"/>` : '') + det;
+    // the glow is translucent outlines, unlike a blur filter cheap to draw for hundreds of switches; one path each in the small view
+    (sets.link ? (opt.detail ? `<path d="${sets.link}" fill="none" stroke="${FP_COL.link}" stroke-opacity=".45" stroke-width="3.4" stroke-linejoin="round"/>` : '') + `<path d="${sets.link}" fill="${FP_COL.link}" stroke="#7fe0a6" stroke-width=".9"/>` : '') +
+    (sets.up ? (opt.detail ? `<path d="${sets.up}" fill="none" stroke="${FP_COL.up}" stroke-opacity=".22" stroke-width="6.5" stroke-linejoin="round"/>` : '') + `<path d="${sets.up}" fill="${FP_COL.up}" stroke="${FP_COL.up}" stroke-opacity=".45" stroke-width="${opt.detail ? 2.8 : 4.4}" stroke-linejoin="round"/>` : '') + det;
 }
 
 /* ---------- from the project (browser only) ---------- */
@@ -405,6 +405,11 @@ function fpState(S) {
     state.net = net; return state;
   });
 }
+/** the drawing of a panel, kept until a port changes: dragging redraws the topology many times a second */
+function fpSmall(F, st) {
+  const key = F.ports.map(p => st(p)[0] + st(p)[1]).join(''); if (F.sKey !== key) { F.sKey = key; F.sSvg = fpSvg(F, st); }
+  return F.sSvg;
+}
 const fpHidden = S => !fpOn() || schemOn() || !fpOf(S).length;
 /** space the panels take inside a device box: [width, height] */
 function fpBox(S) {
@@ -414,10 +419,11 @@ function fpBox(S) {
 /** the panels inside a device box in the drawing; W = width of the box, y = top edge */
 function fpNodeSvg(S, W, y, th) {
   if (fpHidden(S)) return ''; const l = fpOf(S), st = fpState(S), num = l.length > 1 ? 12 : 0; let o = '';
+  const lite = drag && drag.sw !== S && siteSw().length > 80;   // large sites: keep dragging smooth
   for (const F of l.slice(0, FP_NODE_MAX)) {
     const x = (W - F.w * FP_SCALE + num) / 2;
     if (num) o += `<text x="${(x - 8).toFixed(1)}" y="${(y + F.h * FP_SCALE / 2 + 3.5).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="${th.sub}">${FP_ESC(F.member)}</text>`;
-    o += `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(${FP_SCALE})">${fpSvg(F, st)}</g>`; y += F.h * FP_SCALE + 3;
+    o += `<g transform="translate(${x.toFixed(1)},${y.toFixed(1)}) scale(${FP_SCALE})">${lite ? `<rect width="${F.w}" height="${F.h}" rx="3" fill="${F.body}"/>` : fpSmall(F, st)}</g>`; y += F.h * FP_SCALE + 3;
   }
   if (l.length > FP_NODE_MAX) o += `<text x="${W / 2}" y="${(y + 8).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="${th.sub}">+ ${l.length - FP_NODE_MAX} more – select the device to see all</text>`;
   return `<g class="fp">${o}</g>`;
@@ -441,11 +447,17 @@ function fpPanelHtml(S, big) {
   return `<div class="fpbox${big ? ' big' : ''}">${svg}<div class="fpleg">${fpLegend()}<span class="muted">${n.up + n.link} active${n.link ? `, ${n.link} of them to other network devices` : ''}</span>${big ? '' : '<button class="btn sm" data-fpbig title="Show the front panel larger">Enlarge</button>'}</div>${gen ? `<div class="muted fpgen">Generic panel: ${S.model ? 'this model is not in the library' : 'the model is not known'}, so the placement of the ports is a guess.</div>` : ''}${S.data ? '' : '<div class="muted fpgen">Not collected yet: only ports with a known cable are lit.</div>'}</div>`;
 }
 function fpBind(el, S) { const b = $('[data-fpbig]', el); if (b) b.onclick = () => modal({ title: `${S.hostname || S.ip || ''} – front panel`, width: Math.min(1500, innerWidth - 60), body: fpPanelHtml(S, true) }); }
-/** panels make device boxes larger: move devices apart once when they appear, keeping the arrangement */
+/** panels make device boxes larger: move devices apart once when they appear, keeping the arrangement.
+    A site with a map or groups is not stretched, there only boxes that would overlap move */
 function fpMakeRoom(s = site()) {
   if (schemOn() || !fpOn()) return; const sws = siteSw(s.id), n = sws.filter(S => !fpHidden(S)).length, key = layoutMode(s) + '|' + n;
   if (!n || s.fpRoom === key) return; const clean = !layoutDirty(s); s.fpRoom = key;
-  resolveOverlaps(sws, 10); if (clean) snapLayout(s); save();
+  if (!s.fpWide && !s.bg && !sws.some(S => S.group)) {   // first time: stretch the drawing, so the port names between two boxes keep their room
+    const mid = a => a.sort((x, y) => x - y)[a.length >> 1], [w, h] = [0, 1].map(i => mid(sws.filter(S => !fpHidden(S)).map(S => fpBox(S)[i])));
+    const fx = (w + 80) / (w + 30), fy = (h + 150) / 150, cx = sws.reduce((a, S) => a + S.x, 0) / sws.length, top = Math.min(...sws.map(S => S.y));
+    for (const S of sws) { S.x = Math.round(cx + (S.x - cx) * fx); S.y = Math.round(top + (S.y - top) * fy); }
+  }
+  s.fpWide = true; resolveOverlaps(sws, 10); if (clean) snapLayout(s); save();
 }
 
 if (typeof module !== 'undefined') module.exports = { fpBuild, fpFind, fpKey, fpConn, fpSvg, fpTemplate, fpLayout, fpRule, FP_DATA };

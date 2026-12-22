@@ -1017,6 +1017,7 @@ function tidyInner(all, mode, before, t0) {
   // access points are satellites: the heavy steps run on switches / firewalls / routers only, then each switch's
   // APs are laid out as a compact grid under it and move with it (hundreds of APs stay fast)
   const sws = all.filter(d => d.kind !== 'ap');
+  const st = P.sites.find(x => x.id === sws[0]?.siteId); if (st && mode !== 'schematic' && fpOn()) st.fpWide = true;   // arranged with room for the front panels
   if (mode !== 'schematic') { try { untangle(sws, mode); } catch (e) { console.error(e); } }
   keepPairsTogether(sws); keepGroupsTogether(sws, before || {});
   if (mode === 'schematic') { resolveOverlaps(sws); placeAps(all); return performance.now() - t0; }
