@@ -38,6 +38,12 @@ static NOISE: Lazy<Vec<Regex>> = Lazy::new(|| {
         r"(?i)^--more--",
         r"^\s*\^\s*$",
         r"(?i)^(end|exit)$",
+        // Cisco Small Business: checksum of the configuration
+        r"(?i)^ssd-control-end\s",
+        // Junos commit time and "{master:0}", Extreme VOSS time stamp
+        r"(?i)^##\s*last (commit|changed):",
+        r"^\{(master|backup|linecard|primary|secondary)[\w:]*\}(\[.*\])?$",
+        r"(?i)^#\s*(mon|tue|wed|thu|fri|sat|sun)\s.*\d{4}",
     ]
     .iter()
     .map(|p| Regex::new(p).unwrap())

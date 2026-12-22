@@ -46,6 +46,7 @@ const sugQ = s => `"${String(s).replace(/"/g, '')}"`;
 /** the same per-port settings on many ports. spec: { cisco:[], arubacx:[], fortinet:[], aruba: list => [] } */
 function sugPortCfg(v, ports, spec) {
   if (!ports.length) return [];
+  if (XCLI[v]) return spec.x ? XCLI[v][spec.x]?.(ports, spec.proto) || [] : [];
   if (v === 'aruba') return spec.aruba ? spec.aruba(ports.join(',')) : ports.flatMap(p => [`interface ${p}`, ...(spec.arubaIf || []).map(l => ' ' + l), 'exit']);
   if (v === 'fortinet') return ['config switch interface', ...ports.flatMap(p => [`    edit ${sugQ(p)}`, ...(spec.fortinet || []).map(l => '        ' + l), '    next']), 'end'];
   if (v === 'cisco') return ports.flatMap(p => [`interface ${p}`, ...(spec.cisco || []).map(l => ' ' + l)]);
@@ -57,6 +58,7 @@ function sugPortCfg(v, ports, spec) {
 const sugCwGen = sw => /^5\./.test(String(sw?.data?.version || '').trim()) ? 5 : 7;
 /** per-port different settings: rows [{port, cisco:[], arubacx:[], arubaIf:[], fortinet:[]}] */
 function sugPortRows(v, rows) {
+  if (XCLI[v]) return rows.flatMap(r => XCLI[v].desc(r.port, r.want));
   if (v === 'fortinet') return ['config switch interface', ...rows.flatMap(r => [`    edit ${sugQ(r.port)}`, ...(r.fortinet || []).map(l => '        ' + l), '    next']), 'end'];
   if (v === 'aruba') return rows.flatMap(r => (r.arubaG || [`interface ${r.port}`, ...(r.arubaIf || []).map(l => ' ' + l), 'exit']));
   if (v === 'cisco') return rows.flatMap(r => [`interface ${r.port}`, ...(r.cisco || []).map(l => ' ' + l)]);
@@ -73,6 +75,7 @@ function sugFortiGateCli(sw, rows) {
 }
 function sugWrap(v, lines) {
   if (!lines.length) return '';
+  if (XCLI[v]) return XCLI[v].wrap(lines);
   if (v === 'cisco' || v === 'arubacx') return ['configure terminal', ...lines, 'end'].join('\n');
   if (v === 'aruba') return ['configure', ...lines, 'exit'].join('\n');
   if (v === 'comware') return ['system-view', ...lines, 'return'].join('\n');
@@ -83,11 +86,13 @@ function sugClockSet(v, d = new Date()) {
   const p = n => String(n).padStart(2, '0'); const hms = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
   const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
   const ymd = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  if (XCLI[v]) return XCLI[v].clock?.(d.getFullYear(), p(d.getMonth() + 1), p(d.getDate()), p(d.getHours()), p(d.getMinutes()), p(d.getSeconds()), mon) || [];
   return { cisco: [`clock set ${hms} ${d.getDate()} ${mon} ${d.getFullYear()}`], aruba: [`time ${hms} ${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()}`],
     arubacx: [`clock datetime ${ymd} ${hms}`], comware: [`clock datetime ${hms} ${p(d.getMonth() + 1)}/${p(d.getDate())}/${d.getFullYear()}`], fortinet: [`execute date ${ymd}`, `execute time ${hms}`] }[v] || [];
 }
 function sugNtpLines(v, servers, gen = 7) {
   const s = servers.length ? servers : ['<ntp-server-ip>'];
+  if (XCLI[v]) return XCLI[v].ntp(s);
   if (v === 'cisco') return s.map(x => `ntp server ${x}`);
   if (v === 'aruba') return ['timesync ntp', 'ntp unicast', ...s.map(x => `ntp server ${x} iburst`), 'ntp enable'];
   if (v === 'arubacx') return [...s.map(x => `ntp server ${x} iburst`), 'ntp enable'];
@@ -108,7 +113,7 @@ function sugUplinks(sw) {
   for (const [k, p] of Object.entries(ports)) if (p.lag && (s.has(lagKey(p.lag)) || s.has(lagKey(p.lag.replace(/^lag/i, 'po'))))) s.add(k);
   return s;
 }
-const SUG_VIRT = /^(vlan|lag|trk|po|port-channel|loopback|lo\d|mgmt|tunnel|nve|null|internal|__)/i;
+const SUG_VIRT = /^(ae\d|irb|mlt|vlan|lag|trk|po|port-channel|loopback|lo\d|mgmt|tunnel|nve|null|internal|__)/i;
 /** ports that face hosts: access ports from the running-config, not uplinks, not LAG members, not shut */
 function sugAccessPorts(sw, up = sugUplinks(sw)) {
   return Object.entries(sw.data?.ports || {}).filter(([k, p]) => !SUG_VIRT.test(k) && !up.has(k) && !p.lag && !p.shutdown &&
@@ -133,7 +138,9 @@ function sugSiteCtx(sid = site().id) {
 /* ---------- best-practice checks for one switch ---------- */
 function sugBestPractice(sw, ctx) {
   const out = []; const d = sw.data; if (!d) return out;
-  const v = sw.vendor; const txt = sugCfg(sw); const hasCfg = !!txt; const ci = d.cfgInfo || {};
+  const v = sw.vendor; const txt = sugCfg(sw); const X = XCLI[v], nxos = typeof pushOs === 'function' && pushOs(sw) === 'nxos';
+  const proto = /^(rstp|mstp|vstp)$/.test(d.stpMode || '') ? d.stpMode : 'rstp';   // Junos: the settings sit under the protocol that runs
+  const hasCfg = !!txt; const ci = d.cfgInfo || {};
   const has = re => re.test(txt);
   const add = (lvl, cat, key, title, why, o = {}) => out.push({ id: `${sw.id}:${key}`, lvl, cat, title, why, ...o });
   const up = sugUplinks(sw); const acc = sugAccessPorts(sw, up);
@@ -141,18 +148,18 @@ function sugBestPractice(sw, ctx) {
   const fortiRows = (ports, set, fg) => ports.map(p => ({ port: p, fortinet: set, fg }));
 
   // ---- spanning tree: edge ports + BPDU guard on host ports
-  const ciscoEdgeDef = v === 'cisco' && has(/^spanning-tree portfast (edge )?default/m), ciscoGuardDef = v === 'cisco' && has(/^spanning-tree portfast (edge )?bpduguard default/m);
+  const ciscoEdgeDef = v === 'cisco' && has(/^spanning-tree (portfast (edge )?|port type edge )default/m), ciscoGuardDef = v === 'cisco' && has(/^spanning-tree (portfast|port type)( edge)? bpduguard default/m);
   const stpHost = hostPortsNotEdge(sw).map(p => p.key);
   const notEdge = [...new Set([...acc.filter(p => !p.edge && !ciscoEdgeDef).map(p => p.key), ...stpHost])].filter(k => !up.has(k));
   if (notEdge.length) {
     const ps = notEdge.map(pname);
     add('rec', 'Spanning tree', 'edge', `${ps.length} host port(s) are not edge ports`, 'Every link up/down on a host port without edge / portfast causes a topology change and a MAC flush on the whole network. Edge ports with BPDU guard go straight to forwarding and shut down if a switch is plugged in.',
-      { ports: ps, lines: sugPortCfg(v, ps, { cisco: ['spanning-tree portfast', 'spanning-tree bpduguard enable'], arubacx: ['spanning-tree port-type admin-edge', 'spanning-tree bpdu-guard'], comware: ['stp edged-port', 'stp port bpdu-protection enable'], aruba: l => [`spanning-tree ${l} admin-edge-port`, `spanning-tree ${l} bpdu-protection`], fortinet: ['set edge-port enabled', 'set stp-bpdu-guard enabled'] }),
+      { ports: ps, lines: sugPortCfg(v, ps, { x: 'edge', proto, cisco: [nxos ? 'spanning-tree port type edge' : 'spanning-tree portfast', 'spanning-tree bpduguard enable'], arubacx: ['spanning-tree port-type admin-edge', 'spanning-tree bpdu-guard'], comware: ['stp edged-port', 'stp port bpdu-protection enable'], aruba: l => [`spanning-tree ${l} admin-edge-port`, `spanning-tree ${l} bpdu-protection`], fortinet: ['set edge-port enabled', 'set stp-bpdu-guard enabled'] }),
         fg: fortiRows(ps, [], ['set edge-port enable', 'set stp-bpdu-guard enabled']) });
   }
   const edgeNoGuard = ciscoGuardDef ? [] : acc.filter(p => (p.edge || ciscoEdgeDef) && !p.bpduGuard && !notEdge.includes(p.key)).map(p => p.port);
   if (edgeNoGuard.length) add('rec', 'Spanning tree', 'bpduguard', `${edgeNoGuard.length} edge port(s) without BPDU guard`, 'An edge port that receives a BPDU silently turns into a normal STP port. BPDU guard shuts the port instead, so a switch plugged in by mistake cannot start a loop.',
-    { ports: edgeNoGuard, lines: v === 'cisco' ? ['spanning-tree portfast edge bpduguard default'] : sugPortCfg(v, edgeNoGuard, { arubacx: ['spanning-tree bpdu-guard'], comware: ['stp port bpdu-protection enable'], aruba: l => [`spanning-tree ${l} bpdu-protection`], fortinet: ['set stp-bpdu-guard enabled'] }),
+    { ports: edgeNoGuard, lines: v === 'cisco' ? [nxos ? 'spanning-tree port type edge bpduguard default' : 'spanning-tree portfast edge bpduguard default'] : sugPortCfg(v, edgeNoGuard, { x: 'guard', proto, arubacx: ['spanning-tree bpdu-guard'], comware: ['stp port bpdu-protection enable'], aruba: l => [`spanning-tree ${l} bpdu-protection`], fortinet: ['set stp-bpdu-guard enabled'] }),
       fg: fortiRows(edgeNoGuard, [], ['set stp-bpdu-guard enabled']) });
   // BPDU guard recovery: an err-disabled port comes back by itself after 5 minutes
   if (hasCfg && (acc.length || edgeNoGuard.length)) {
@@ -171,7 +178,7 @@ function sugBestPractice(sw, ctx) {
       if (p && !p.rootGuard) down.push(pname(k));
     }
     if (down.length) add('rec', 'Spanning tree', 'rootguard', `Root guard on ${down.length} downlink(s) to access switches`, `${sw.hostname} is ${dep === 0 ? 'the root bridge' : 'next to the root'}. Root guard on its downlinks stops a switch further out from taking over the root role (wrong priority, a lab switch, a misconfigured new switch).`,
-      { ports: down, lines: sugPortCfg(v, down, { cisco: ['spanning-tree guard root'], arubacx: ['spanning-tree root-guard'], comware: ['stp root-protection'], aruba: l => [`spanning-tree ${l} root-guard`], fortinet: ['set stp-root-guard enabled'] }), fg: fortiRows(down, [], ['set stp-root-guard enabled']) });
+      { ports: down, lines: sugPortCfg(v, down, { x: 'root', proto, cisco: ['spanning-tree guard root'], arubacx: ['spanning-tree root-guard'], comware: ['stp root-protection'], aruba: l => [`spanning-tree ${l} root-guard`], fortinet: ['set stp-root-guard enabled'] }), fg: fortiRows(down, [], ['set stp-root-guard enabled']) });
   }
 
   // ---- DHCP snooping with the uplinks trusted
@@ -208,7 +215,7 @@ function sugBestPractice(sw, ctx) {
     { exec: () => sugClockSet(v), clock: true });
   else if (dr?.warn) add('nice', 'Time / NTP', 'clock', `Clock is ${fmtSec(dr.sec).trim()} off`, 'Small drift. With NTP working it corrects itself; without NTP, set the clock once.', { exec: () => sugClockSet(v), clock: true });
   if (dr?.bad && dr.hours) add('urgent', 'Time / NTP', 'tz', 'Clock is whole hours off - time zone missing', 'The difference is whole hours, so the time zone or summer-time rule is probably missing or wrong.',
-    { lines: { cisco: ['clock timezone CET 1 0', 'clock summer-time CEST recurring last Sun Mar 2:00 last Sun Oct 3:00'], aruba: ['time timezone 60', 'time daylight-time-rule western-europe'], arubacx: ['clock timezone europe/copenhagen'], comware: sugCwGen(sw) === 5 ? ['clock timezone CET add 01:00:00'] : ['clock timezone CET add 01:00:00', 'clock summer-time CEST 02:00:00 March last Sunday 03:00:00 October last Sunday 01:00:00'], fortinet: ['config system global', '    set timezone <timezone-id>', 'end'] }[v] });
+    { lines: { cisco: ['clock timezone CET 1 0', 'clock summer-time CEST recurring last Sun Mar 2:00 last Sun Oct 3:00'], aruba: ['time timezone 60', 'time daylight-time-rule western-europe'], arubacx: ['clock timezone europe/copenhagen'], comware: sugCwGen(sw) === 5 ? ['clock timezone CET add 01:00:00'] : ['clock timezone CET add 01:00:00', 'clock summer-time CEST 02:00:00 March last Sunday 03:00:00 October last Sunday 01:00:00'], fortinet: ['config system global', '    set timezone <timezone-id>', 'end'] }[v] || X?.tz || [] });
   else if (hasCfg && v === 'cisco' && !ci.timezone && !has(/^clock timezone/m)) add('nice', 'Time / NTP', 'tz', 'Set the time zone', 'Logs are in UTC without a time zone, which makes them harder to compare with other systems.', { lines: ['clock timezone CET 1 0', 'clock summer-time CEST recurring last Sun Mar 2:00 last Sun Oct 3:00'] });
 
   // ---- RADIUS / 802.1X
@@ -227,7 +234,7 @@ function sugBestPractice(sw, ctx) {
         aruba: [...rLines(ctx.radius), 'aaa authentication port-access eap-radius', `aaa port-access authenticator ${ps.join(',')}`, 'aaa port-access authenticator active', `aaa port-access mac-based ${ps.join(',')}`],
         arubacx: [...rLines(ctx.radius), 'aaa authentication port-access dot1x authenticator', '    enable', '    exit', 'aaa authentication port-access mac-auth', '    enable', '    exit', ...sugPortCfg('arubacx', ps, { arubacx: ['aaa authentication port-access dot1x authenticator', '    enable', '    exit', 'aaa authentication port-access mac-auth', '    enable', '    exit'] })],
         fortinet: [...rLines(ctx.radius), 'config switch interface', ...ps.flatMap(p => [`    edit ${sugQ(p)}`, '        config port-security', '            set port-security-mode 802.1X-mac-based', '            set mac-auth-bypass enable', '        end', '    next']), 'end'],
-        comware: [...rLines(ctx.radius), 'domain NAC', ' authentication lan-access radius-scheme NAC', ' authorization lan-access radius-scheme NAC', ' accounting lan-access radius-scheme NAC', ' quit', 'dot1x', 'mac-authentication', 'mac-authentication domain NAC', ...sugPortCfg('comware', ps, { comware: ['dot1x', 'dot1x mandatory-domain NAC', 'mac-authentication'] })] }[v];
+        comware: [...rLines(ctx.radius), 'domain NAC', ' authentication lan-access radius-scheme NAC', ' authorization lan-access radius-scheme NAC', ' accounting lan-access radius-scheme NAC', ' quit', 'dot1x', 'mac-authentication', 'mac-authentication domain NAC', ...sugPortCfg('comware', ps, { comware: ['dot1x', 'dot1x mandatory-domain NAC', 'mac-authentication'] })] }[v] || [];
       add('nice', '802.1X / RADIUS', 'dot1x', `Port access control (802.1X + MAB) on ${ps.length} access port(s)`, 'Today anyone who plugs into an access port is on the network. 802.1X (with MAC authentication for printers, cameras and phones) checks the device against RADIUS first. Roll it out on a few ports first, with the RADIUS policies ready - a mistake locks users out.', { lines: L, ports: ps, heavy: true });
     }
   }
@@ -241,7 +248,7 @@ function sugBestPractice(sw, ctx) {
     }
     if (rows.length) {
       const differ = rows.filter(r => r.mine);
-      const L = rows.flatMap(r => ({ cisco: [`vlan ${r.vid}`, ` name ${r.want.replace(/\s+/g, '_')}`], aruba: [`vlan ${r.vid} name ${sugQ(r.want)}`], arubacx: [`vlan ${r.vid}`, `    name ${r.want.replace(/\s+/g, '_')}`, '    exit'], comware: [`vlan ${r.vid}`, ` name ${r.want}`, ' quit'], fortinet: ['config switch vlan', `    edit ${r.vid}`, `        set description ${sugQ(r.want)}`, '    next', 'end'] }[v] || []));
+      const L = rows.flatMap(r => ({ cisco: [`vlan ${r.vid}`, ` name ${r.want.replace(/\s+/g, '_')}`], aruba: [`vlan ${r.vid} name ${sugQ(r.want)}`], arubacx: [`vlan ${r.vid}`, `    name ${r.want.replace(/\s+/g, '_')}`, '    exit'], comware: [`vlan ${r.vid}`, ` name ${r.want}`, ' quit'], fortinet: ['config switch vlan', `    edit ${r.vid}`, `        set description ${sugQ(r.want)}`, '    next', 'end'] }[v] || X?.vlan(r.vid, r.want, d.vlanDefs[r.vid]) || []));
       add(differ.length ? 'rec' : 'nice', 'VLANs', 'vlannames', `${rows.length} VLAN name(s) differ from the other switches`, 'The same VLAN should have the same name on every switch, so documentation, monitoring and troubleshooting match. The name used by most switches is suggested.' + (v === 'cisco' && d.vtpMode === 'client' ? ' This switch is a VTP client: rename the VLANs on the VTP server instead.' : ''),
         { list: rows.map(r => `VLAN ${String(r.vid).padEnd(5)} ${r.mine ? `"${r.mine}"` : '(no name)'}  →  "${r.want}"`).join('\n'), lines: v === 'cisco' && d.vtpMode === 'client' ? [] : L });
     }
@@ -267,22 +274,24 @@ function sugBestPractice(sw, ctx) {
     const comm = txt.match(/^\s*snmp-server community\s+"?(public|private)"?/mi) || (v === 'comware' && txt.match(/^\s*snmp-agent community\s+(?:read|write)\s+(?:simple\s+)?(public|private)\b/mi));
     if (comm) add('urgent', 'Security', 'snmp', `SNMP community "${comm[1]}" is configured`, 'The default communities are the first thing a scanner tries; with "private" anyone on the network can change the switch. Use SNMPv3, or at least a long, unique community with an ACL.',
       { lines: { cisco: [`no snmp-server community ${comm[1]}`], aruba: [`no snmp-server community "${comm[1]}"`], arubacx: [`no snmp-server community ${comm[1]}`], comware: [`undo snmp-agent community ${comm[1]}`] }[v] || [], warn: 'Add the new SNMP credentials in your monitoring system first, or monitoring stops.' });
-    if (ci.telnet === true) add('rec', 'Security', 'telnet', 'Telnet is enabled', 'Telnet sends usernames and passwords unencrypted. Use SSH only.', { lines: { cisco: ['line vty 0 15', ' transport input ssh'], aruba: ['no telnet-server'], arubacx: ['no telnet server'], comware: ['undo telnet server enable'] }[v] || [], warn: 'Check that SSH works to this switch before you remove telnet.' });
+    if (ci.telnet === true) add('rec', 'Security', 'telnet', 'Telnet is enabled', 'Telnet sends usernames and passwords unencrypted. Use SSH only.', { lines: { cisco: ['line vty 0 15', ' transport input ssh'], aruba: ['no telnet-server'], arubacx: ['no telnet server'], comware: ['undo telnet server enable'] }[v] || X?.telnet || [], warn: 'Check that SSH works to this switch before you remove telnet.' });
     if (v === 'cisco' && has(/^ip http server/m)) add('rec', 'Security', 'http', 'Unencrypted web management (ip http server) is on', 'The HTTP server sends logins in clear text. Turn it off (HTTPS can stay).', { lines: ['no ip http server'] });
     if (v === 'aruba' && !has(/^no web-management/m) && !has(/web-management ssl/m)) add('nice', 'Security', 'http', 'Web management over plain HTTP', 'Use HTTPS only, or switch web management off if nobody uses it.', { lines: ['no web-management plaintext'], warn: 'Needs a certificate for HTTPS first (crypto pki enroll-self-signed …), or the web UI is gone.' });
     if (v === 'cisco' && !has(/^ip ssh version 2/m)) add('nice', 'Security', 'sshv2', 'SSH version 1 may still be allowed', 'Older IOS allows SSHv1, which has known weaknesses. Allow version 2 only (newer IOS-XE does this by default).', { lines: ['ip ssh version 2'] });
     if (v === 'cisco' && !has(/^service password-encryption/m)) add('rec', 'Security', 'pwenc', 'Passwords are stored in clear text in the config', '"service password-encryption" hides type 7 passwords in the configuration (shown in backups and on screen).', { lines: ['service password-encryption'] });
     if (!(ci.syslog || []).length) add('rec', 'Management', 'syslog', 'No syslog server', `Logs stay on the switch and are lost at a reboot.${ctx.syslog.length ? ` Other switches log to ${ctx.syslog.join(', ')}.` : ''}`,
-      { lines: (ctx.syslog.length ? ctx.syslog : ['<syslog-ip>']).flatMap(ip => ({ cisco: [`logging host ${ip}`], aruba: [`logging ${ip}`], arubacx: [`logging ${ip}`], comware: [`info-center loghost ${ip}`], fortinet: ['config log syslogd setting', '    set status enable', `    set server "${ip}"`, 'end'] }[v] || [])) });
+      { lines: X ? X.syslog(ctx.syslog.length ? ctx.syslog : ['<syslog-ip>']) : (ctx.syslog.length ? ctx.syslog : ['<syslog-ip>']).flatMap(ip => ({ cisco: [`logging host ${ip}`], aruba: [`logging ${ip}`], arubacx: [`logging ${ip}`], comware: [`info-center loghost ${ip}`], fortinet: ['config log syslogd setting', '    set status enable', `    set server "${ip}"`, 'end'] }[v] || [])) });
     if (!ci.banner && ['cisco', 'aruba', 'comware'].includes(v)) add('nice', 'Management', 'banner', 'No login banner', 'A short "authorised access only" banner is a legal requirement in many places before you can act on unauthorised access.',
       { lines: { cisco: ['banner login #Authorised access only. Activity is logged.#'], aruba: ['banner motd "Authorised access only. Activity is logged."'], comware: ['header motd %Authorised access only. Activity is logged.%'], arubacx: [] }[v] || [] });
     if (!d.location && !sw.location) add('nice', 'Management', 'location', 'No location set', 'A location (building / room / rack) helps when the switch is found in monitoring or LLDP of a neighbour.',
-      { lines: { cisco: ['snmp-server location <building / room / rack>'], aruba: ['snmp-server location "<building / room / rack>"'], arubacx: ['snmp-server system-location <building / room / rack>'], comware: ['snmp-agent sys-info location <building / room / rack>'], fortinet: ['config system snmp sysinfo', '    set location "<building / room / rack>"', 'end'] }[v] || [] });
+      { lines: { cisco: ['snmp-server location <building / room / rack>'], aruba: ['snmp-server location "<building / room / rack>"'], arubacx: ['snmp-server system-location <building / room / rack>'], comware: ['snmp-agent sys-info location <building / room / rack>'], fortinet: ['config system snmp sysinfo', '    set location "<building / room / rack>"', 'end'] }[v] || X?.location || [] });
     if (v === 'cisco' && ['server', 'client'].includes(d.vtpMode)) add('rec', 'VLANs', 'vtp', `VTP ${d.vtpMode} mode`, 'A switch with a higher VTP revision can wipe the VLANs of the whole domain. Transparent mode keeps the VLANs local to each switch (NETCOLLECT pushes VLANs per switch).',
       { lines: ['vtp mode transparent'], warn: d.vtpMode === 'server' ? 'Change the clients first, or they lose the VLANs this server sends them.' : '' });
-    if (ci.lldp === false) add('rec', 'Management', 'lldp', 'LLDP is disabled', 'Without LLDP neighbours cannot be seen - NETCOLLECT cannot draw the cables and descriptions cannot be checked.', { lines: { cisco: ['lldp run'], aruba: ['lldp run'], arubacx: ['lldp'], comware: [sugCwGen(sw) === 5 ? 'lldp enable' : 'lldp global enable'] }[v] || [] });
+    if (ci.lldp === false) add('rec', 'Management', 'lldp', 'LLDP is disabled', 'Without LLDP neighbours cannot be seen - NETCOLLECT cannot draw the cables and descriptions cannot be checked.', { lines: { cisco: ['lldp run'], aruba: ['lldp run'], arubacx: ['lldp'], comware: [sugCwGen(sw) === 5 ? 'lldp enable' : 'lldp global enable'] }[v] || X?.lldp || [] });
   }
   if (typeof cfgState === 'function' && cfgState(sw) === 'diff') add('urgent', 'Management', 'unsaved', 'Running-config is not saved', 'The running-config differs from the startup-config. A reboot or power cut loses those changes. Review the difference on the device panel, then save (Push changes also saves after every push).', { exec: () => [saveCmd(sw)], save: true });
+  // NX-OS: these checks look for, and answer with, IOS commands that Nexus switches do not have
+  if (nxos) return out.filter(x => !/:(dhcpsnoop|dhcptrust|radius2?|authctl|aaanew|dot1x|http|sshv2|pwenc|errdis|telnet|banner|lldp)$/.test(x.id));
   return out;
 }
 
@@ -343,7 +352,7 @@ function sugLocked(sw) {
   if (sugFortiManaged(sw)) return 'Managed by a FortiGate - make the change on the FortiGate';
   if (!sw.data) return 'Not collected yet';
   if (typeof APP !== 'undefined' && !APP) return 'The install wizard needs the NETCOLLECT Desktop app - copy the commands';
-  if (typeof chgOk === 'function' && !chgOk(sw)) return sw.vendor === 'fortinet' ? (sw.data?.fortiManaged ? 'This FortiSwitch is managed by a FortiGate - make the change on the FortiGate' : 'Collect this FortiSwitch first') : 'The install wizard is not available for this device';
+  if (typeof chgOk === 'function' && !chgOk(sw)) return sw.vendor === 'fortinet' ? (sw.data?.fortiManaged ? 'This FortiSwitch is managed by a FortiGate - make the change on the FortiGate' : 'Collect this FortiSwitch first') : XCLI[sw.vendor] ? `NETCOLLECT only reads ${VENDORS[sw.vendor]} switches - copy the commands and run them on the switch yourself` : 'The install wizard is not available for this device';
   return '';
 }
 /** the commands of a suggestion: lines (config mode, go to the wizard) and exec (run by hand, once) */

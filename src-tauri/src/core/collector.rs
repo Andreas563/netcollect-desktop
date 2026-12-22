@@ -119,7 +119,26 @@ fn trunc(s: &str, n: usize) -> String { util::trunc(s, n) }
 pub(crate) fn is_prompt(line: &str) -> bool {
     let l = line.trim();
     l.chars().count() > 1 && l.chars().count() < 100 && !l.starts_with('#')
-        && (re!(r"^[A-Za-z0-9_.\-()/:@ ]+[#>]$").is_match(l) || is_comware_prompt(l))
+        && (re!(r"^[A-Za-z0-9_.\-()/:@ ]+[#>]$").is_match(l) || is_comware_prompt(l) || is_exos_prompt(l))
+}
+/// Extreme EXOS: "X450.12 # ", "* X450.12 # " (unsaved changes), "Slot-1 STACK.3 > ". The number counts the commands.
+pub(crate) fn is_exos_prompt(line: &str) -> bool { EXOS.is_match(line.trim()) }
+static EXOS: Lazy<Regex> = Lazy::new(|| rx(r"^(?:([*!])\s*)?(?:\([\w -]+\)\s*)?(?:Slot-\d+\s+)?([A-Za-z0-9][A-Za-z0-9_.\-]*)\.\d+ ([#>])$"));
+/// Juniper Junos operational mode: "user@SW1>", "user@SW1-re0>" ("#" would be its configuration mode)
+pub(crate) fn is_junos_prompt(line: &str) -> bool { re!(r"^[A-Za-z0-9_.\-]+@[A-Za-z0-9_.\-]+>$").is_match(line.trim()) }
+/// a UNIX shell instead of a switch CLI (Junos gives one to "root"): nothing is ever sent to it
+fn is_shell_prompt(line: &str) -> bool { re!(r"^(?:root@[^\s#>]*\s*[%#]|root@\S*:\S*\s*[%#]|%)$").is_match(line.trim()) }
+/// Extreme Fabric Engine / VOSS: "VSP-8284:1>" / "VSP-8284:1#"
+fn is_voss_prompt(line: &str) -> bool { re!(r"^[A-Za-z0-9_.\-]+:\d+[#>]$").is_match(line.trim()) }
+/// what stays the same in the prompt from one command to the next (EXOS counts the commands and marks unsaved changes)
+fn prompt_key(p: &str) -> String {
+    match EXOS.captures(p.trim()) { Some(m) => format!("{}.n {}", &m[2], &m[3]), None => ws(p.trim()) }
+}
+/// Which Cisco (or look-alike) operating system "show version" shows: Nexus, or Small Business, or "" for IOS / IOS-XE
+fn cisco_os(ver: &str) -> &'static str {
+    if re!(r"(?i)nx-?os|nexus operating system").is_match(ver) { "nxos" }
+    else if re!(r"(?im)^\s*(active-image\s*:|sw version\s+\d)").is_match(ver) { "smb" }
+    else { "" }
 }
 /// H3C / HPE Comware user view: "<SW1>" (system view is "[SW1]", interface view "[SW1-GigabitEthernet1/0/1]")
 pub(crate) fn is_comware_prompt(line: &str) -> bool { re!(r"^<[A-Za-z0-9][A-Za-z0-9_.\-()/:@ ]{0,95}>$").is_match(line.trim()) }
@@ -129,6 +148,7 @@ pub(crate) fn prompt_host(prompt: &str) -> String {
     let p = prompt.trim();
     if let Some(m) = re!(r"^<([^<>]+)>$").captures(p) { return m[1].trim().to_string(); }
     if let Some(m) = re!(r"^\[([^\[\]]+)\]$").captures(p) { return m[1].trim().to_string(); }
+    if is_junos_prompt(p) { return p.trim_end_matches('>').rsplit('@').next().unwrap_or("").to_string(); }
     re!(r"\s*(\([^)]*\))?\s*[#>]\s*$").replace(p, "").trim().to_string()
 }
 /// any prompt of `hosts` (an escaped name, or an alternation of escaped names) in exec or configuration mode:
@@ -272,18 +292,38 @@ impl Collector {
         let lw = Instant::now();
         self.login()?;
         let login_ms = lw.elapsed().as_millis();
+        // prompts that settle the vendor whatever the list says
+        if is_junos_prompt(&self.prompt) { self.vendor = "juniper".into(); }
+        else if self.vendor == "juniper" { self.vendor.clear(); }
+        // EXOS and Fabric Engine share the vendor name and MAC addresses: only a matching prompt keeps the guess
+        if self.vendor == "extreme" && !is_exos_prompt(&self.prompt) || self.vendor == "voss" && !is_voss_prompt(&self.prompt) { self.vendor.clear(); }
         let mut hostname = prompt_host(&self.prompt);
         if hostname.is_empty() { hostname = ip.clone(); }
         self.item.lock().unwrap().insert("hostname".into(), json!(hostname));
         // "<name>" is Comware's user view - there is no "enable" (the user role decides what can be read)
         let comware = is_comware_prompt(&self.prompt);
         if comware { self.vendor = "comware".into(); }
-        if self.prompt.trim_end().ends_with('>') && !comware && self.vendor != "fortinet" { self.enable()?; }
+        // no "enable" on Junos and EXOS either: what can be read depends on the account
+        let no_enable = comware || self.vendor == "juniper" || self.vendor == "fortinet" || is_exos_prompt(&self.prompt);
+        if self.prompt.trim_end().ends_with('>') && !no_enable { self.enable()?; }
         if guard::commands(&self.vendor).is_none() {
             self.status("detecting", "show version");
             self.vendor = self.detect()?;
         }
+        // "cisco" is three systems: IOS / IOS-XE, NX-OS (other command names) and Small Business (another CLI altogether)
+        let (mut os, mut version_out) = ("", None);
+        if self.vendor == "cisco" {
+            let v = self.run_cmd("show version", 60000)?;
+            os = cisco_os(&v);
+            if os == "smb" { self.vendor = "ciscosb".into(); } else { version_out = Some(v); }
+        }
         let vendor = self.vendor.clone();
+        if vendor == "extreme" || vendor == "voss" {
+            if let Some(m) = EXOS.captures(self.prompt.trim()) { hostname = m[2].to_string(); }
+            else { hostname = re!(r":\d+$").replace(&hostname, "").into_owned(); }
+            self.host = hostname.clone();
+            self.item.lock().unwrap().insert("hostname".into(), json!(hostname));
+        }
         self.item.lock().unwrap().insert("vendor".into(), json!(vendor));
         self.job.add_log(&format!("{ip} {hostname} \u{203a} logged in {} ({vendor}, {} s){}",
             if self.telnet { format!("with telnet{}", if self.user_prompts > 0 { format!(" as {user}") } else { " (password only)".into() }) } else { format!("as {user}") },
@@ -294,8 +334,11 @@ impl Collector {
         let mut sb = format!(
             "#STPCOLLECT vendor={vendor}\n#STPCOLLECT hostname={hostname}\n#STPCOLLECT target={ip}\n#STPCOLLECT site={}\n#STPCOLLECT collected={}\n#STPCOLLECT tool=NETCOLLECT Desktop {} (read-only){}\n\n",
             self.job.site_name, util::now_s(), crate::VERSION, if self.telnet { "\n#STPCOLLECT via=telnet" } else { "" });
+        // EXOS shows unsaved changes as "*" in the prompt
+        if vendor == "extreme" { sb.insert_str(sb.len() - 1, &format!("#STPCOLLECT unsaved={}\n", if self.prompt.trim().starts_with('*') { "yes" } else { "no" })); }
         let mut failed: Option<String> = None;
-        let mut todo: Vec<String> = guard::commands(&vendor).unwrap().iter().map(|x| x.to_string()).collect();
+        let list = if os == "nxos" { guard::NXOS_COMMANDS } else { guard::commands(&vendor).unwrap() };
+        let mut todo: Vec<String> = list.iter().map(|x| x.to_string()).collect();
         let mut timing = String::new();
         let mut i = 0;
         while i < todo.len() {
@@ -304,11 +347,12 @@ impl Collector {
             let cw = Instant::now();
             let who = format!("{ip} {hostname}");
             let sent = chrono::Local::now();
-            match self.run_cmd(&c, 150000) {
+            let done = if c == "show version" { version_out.take() } else { None };   // already read to tell the system
+            match done.map(Ok).unwrap_or_else(|| self.run_cmd(&c, 150000)) {
                 Ok(o) => {
                     sb.push_str(&format!("{} {c}\n{o}\n", self.prompt.trim_end()));
                     // clock check: remember this PC's time half-way through the command, to compare with the device clock
-                    if c == "show clock" || c == "show time" || c == "get system status" || c == "display clock" {
+                    if c == "show clock" || c == "show time" || c == "get system status" || c == "display clock" || c == "show system uptime" || c == "show switch" {
                         let mid = sent + chrono::Duration::milliseconds((cw.elapsed().as_millis() / 2) as i64);
                         sb.push_str(&format!("#STPCOLLECT pctime={}\n", mid.format("%Y-%m-%dT%H:%M:%S%:z")));
                     }
@@ -333,6 +377,19 @@ impl Collector {
                         }
                         for (k, ch) in ports.chunks(24).enumerate() { todo.insert(i + 1 + k, format!("show lldp info remote-device {}", ch.join(","))); }
                     }
+                    // names from the switch's own output go into these commands: plain characters only, and the read-only guard
+                    // is asked first (a refused command would end the collect)
+                    let mut extra: Vec<String> = vec![];
+                    // Junos: details (management address, port description) of the ports that have neighbours
+                    if vendor == "juniper" && c == "show lldp neighbors" {
+                        for m in re!(r"(?m)^((?:ge|xe|et|mge|me|em|fxp)-?\d[\d/:]*)(?:\.\d+)?\s").captures_iter(&o) { extra.push(format!("show lldp neighbors interface {}", &m[1])); }
+                    }
+                    // EXOS: every spanning-tree domain ("s0   0000   ..." / "s1 ...") with its ports
+                    if vendor == "extreme" && c == "show stpd" {
+                        for m in re!(r"(?m)^\s*([A-Za-z][A-Za-z0-9_\-]{0,31})\s+(?:\d{1,4}|\(none\)|none|-+)\s+[A-Z\-]{2,12}\s+\d+\b").captures_iter(&o) { extra.push(format!("show stpd {}", &m[1])); extra.push(format!("show stpd {} ports", &m[1])); }
+                    }
+                    let mut at = i + 1;
+                    for e in extra.into_iter().take(128) { if guard::is_allowed(&e) && !todo.contains(&e) { todo.insert(at, e); at += 1; } }
                     // ProVision: counters (bytes, FCS, drops) per port that is up
                     if vendor == "aruba" && c == "show interfaces brief" {
                         let mut up: Vec<String> = vec![];
@@ -360,8 +417,8 @@ impl Collector {
         self.item.lock().unwrap().insert("file".into(), json!(file.display().to_string()));
         self.job.d.lock().unwrap().outputs.push(json!({ "ip": ip, "hostname": hostname, "file": fname, "text": text }));
         // still at '>' after enable: the switch refused the privileged commands (running-config and others) - not a complete collect
-        if failed.is_none() && self.prompt.trim_end().ends_with('>') && !is_comware_prompt(&self.prompt) && vendor != "fortinet" {
-            failed = Some("not in privileged mode - the enable password is wrong or missing, so the running-config and other output are missing".into());
+        if failed.is_none() && self.prompt.trim_end().ends_with('>') && !is_comware_prompt(&self.prompt) && vendor != "fortinet" && vendor != "juniper" {
+            failed = Some(if vendor == "extreme" { "this login is a user-level EXOS account ('>' prompt): the configuration is missing - use an administrator account" } else { "not in privileged mode - the enable password is wrong or missing, so the running-config and other output are missing" }.into());
         }
         match failed {
             Some(f) => {
@@ -454,6 +511,9 @@ impl Collector {
                 return Err(CErr::Failed("the switch asks for a new admin password (first login) - log in once by hand and set it".into()));
             }
             let tail = vt::last_line(&fresh);
+            if authed && is_shell_prompt(&tail) {
+                return Err(CErr::Failed("this login opens a UNIX shell, not the switch CLI (Junos does this for root) - use a normal, preferably read-only, user".into()));
+            }
             if re!(r"(?i)pass(word|code)[^:\n]*:\s*$").is_match(&tail) {
                 if secrets >= 2 { return Err(CErr::Failed("authentication failed - password asked again".into())); }
                 self.status("authenticating", "");
@@ -592,7 +652,14 @@ impl Collector {
 
     fn detect(&mut self) -> R<String> {
         if is_comware_prompt(&self.prompt) { return Ok("comware".into()); }
-        let o = self.run_cmd("show version", 40000)?.to_lowercase();
+        if is_voss_prompt(&self.prompt) {
+            let o = self.run_cmd("show sys-info", 40000)?.to_lowercase();
+            if re!(r"\bvsp\b|vsp-|voss|fabric ?engine|extreme networks").is_match(&o) { return Ok("voss".into()); }
+        }
+        let raw = self.run_cmd("show version", 40000)?;
+        let o = raw.to_lowercase();
+        if re!(r"extremexos|\bexos\b|switch engine").is_match(&o) { return Ok("extreme".into()); }
+        if cisco_os(&raw) == "smb" { return Ok("ciscosb".into()); }
         // Comware has no "show": "% Unrecognized command found at '^' position."
         if re!(r"comware|\bh3c\b|unrecognized command found at").is_match(&o) {
             let d = self.run_cmd("display version", 40000)?.to_lowercase();
@@ -611,11 +678,11 @@ impl Collector {
         self.check_cancel()?;
         let start = self.s().len();
         self.s().send_command(cmd).map_err(CErr::Failed)?; // read-only guard is enforced inside
-        let p = ws(self.prompt.trim());
+        let p = prompt_key(&self.prompt);
         let mut pager_from = start;
         let mut w = Instant::now();
         let mut seen: Option<usize> = None;
-        let more = re!(r"(?i)-+ ?more ?-+|<-+ more -+>|press any key");
+        let more = re!(r"(?i)-+ ?more ?-+|<-+ more -+>|press any key|press <space> to continue");
         loop {
             self.check_cancel()?;
             std::thread::sleep(Duration::from_millis(25));
@@ -628,7 +695,7 @@ impl Collector {
             seen = Some(now_len);
             let tail_raw = self.s().text_from(start.max(now_len.saturating_sub(400)));
             let tail_clean = vt::last_line(&vt::clean(&tail_raw));
-            let maybe_done = ws(&tail_clean) == p || more.is_match(&tail_clean);
+            let maybe_done = prompt_key(&tail_clean) == p || more.is_match(&tail_clean);
             if !maybe_done {
                 if w.elapsed().as_millis() > timeout_ms { return Err(CErr::Failed(format!("timeout waiting for '{cmd}'"))); }
                 continue;
@@ -645,7 +712,7 @@ impl Collector {
             let lines: Vec<&str> = t.split('\n').map(str::trim_end).collect();
             let last_idx = lines.iter().rposition(|l| !l.trim().is_empty());
             if let Some(li) = last_idx {
-                if li > 0 && ws(lines[li].trim()) == p {
+                if li > 0 && prompt_key(lines[li]) == p {
                     let body = lines[1..li].join("\n");
                     return Ok(format!("{}\n", vt::strip_pager(&body).trim_end_matches('\n')));
                 }
@@ -809,6 +876,23 @@ mod tests {
         for p in ["<SW-5940-2>", "[SW-5940-2]", "SW-5940-2#"] { assert!(!r.is_match(p), "{p}"); }
         assert!(in_config("[SW1-vlan10]") && in_config("SW1(config)#") && !in_config("<SW1>") && !in_config("SW1#"));
         assert_eq!(end_cmd("comware"), "return");
+    }
+    #[test]
+    fn new_vendor_prompts() {
+        assert!(is_prompt("admin@EX3400-1>") && is_junos_prompt("admin@EX3400-1> "));
+        assert_eq!(prompt_host("admin@EX3400-1>"), "EX3400-1");
+        assert!(!is_junos_prompt("admin@EX3400-1#"), "Junos configuration mode is not accepted");
+        for p in ["root@EX1:RE:0%", "root@EX1%", "root@:~ #", "root@EX1:~ #", "%"] { assert!(is_shell_prompt(p), "{p}"); }
+        for p in ["SW1#", "admin@EX1>", "FS-1 #", "X450.1 #", "root@EX1>"] { assert!(!is_shell_prompt(p), "{p}"); }
+        for p in ["X450G2-48p.1 #", "* X450G2-48p.12 #", "Slot-1 STACK.3 #", "* Slot-1 STACK.3 >"] { assert!(is_prompt(p) && is_exos_prompt(p), "{p}"); }
+        assert_eq!(prompt_key("X450.1 #"), prompt_key("* X450.27 # "));
+        assert_ne!(prompt_key("X450.1 #"), prompt_key("X460.1 #"));
+        assert_ne!(prompt_key("SW1#"), prompt_key("SW2#"));
+        assert!(is_prompt("VSP-8284:1>") && is_voss_prompt("VSP-8284:1#") && !is_voss_prompt("SW1#"));
+        assert_eq!(cisco_os("Cisco Nexus Operating System (NX-OS) Software"), "nxos");
+        assert_eq!(cisco_os("Active-image: flash://system/images/image1.bin\n  Version: 3.1.0.57"), "smb");
+        assert_eq!(cisco_os("SW version    1.4.8.6 ( date  02-Jul-2017 time  17:22:14 )"), "smb");
+        assert_eq!(cisco_os("Cisco IOS Software\nSwitch Ports Model   SW Version   SW Image\n*    1 28 WS-C2960X  15.2(4)E7"), "");
     }
     #[test]
     fn fortiswitch_prompt() {

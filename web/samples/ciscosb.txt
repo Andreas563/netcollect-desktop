@@ -1,0 +1,179 @@
+#STPCOLLECT vendor=ciscosb
+#STPCOLLECT hostname=SW-SMB-01
+#STPCOLLECT target=10.10.0.35
+#STPCOLLECT collected=2026-12-18T14:10:36+01:00
+#STPCOLLECT pctime=2026-12-18T14:10:36+01:00
+
+SW-SMB-01#show version
+Active-image: flash://system/images/image_tesla_hybrid_2.5.9.16_release_cisco_signed.bin
+  Version: 2.5.9.16
+  MD5 Digest: 00112233445566778899aabbccddeeff
+  Date: 25-Jan-2023
+  Time: 14:00:00
+Inactive-image: flash://system/images/image1.bin
+  Version: 2.4.0.94
+
+SW-SMB-01#show system
+System Description:                       SG350-28 28-Port Gigabit Managed Switch
+System Up Time (days,hour:min:sec):       12,03:04:05
+System Contact:                           it@example.com
+System Name:                              SW-SMB-01
+System Location:                          Building E
+System MAC Address:                       02:00:00:00:00:35
+System Object ID:                         1.3.6.1.4.1.9.6.1.95.28.1
+
+SW-SMB-01#show running-config
+config-file-header
+SW-SMB-01
+v2.5.9.16 / RTESLA2.5_930_364_286
+CLI v1.0
+file SSD indicator encrypted
+@
+ssd-control-start
+ssd config
+ssd file passphrase control unrestricted
+no ssd file integrity control
+ssd-control-end cb0a3fdb1f3a1af4e4430033719968c0
+!
+vlan database
+vlan 10,20,99
+exit
+hostname SW-SMB-01
+username netops password encrypted examplehash privilege 15
+ip ssh server
+snmp-server location "Building E"
+clock timezone CET +1
+clock source sntp
+sntp server 10.10.0.5 poll
+logging host 10.10.0.7
+!
+interface vlan 10
+ name USERS
+!
+interface vlan 99
+ name MGMT
+ ip address 10.10.0.35 255.255.255.0
+!
+interface GigabitEthernet1
+ description "Desk 1"
+ spanning-tree portfast
+ spanning-tree bpduguard enable
+ switchport access vlan 10
+!
+interface GigabitEthernet2
+ shutdown
+!
+interface GigabitEthernet27
+ description "to SW-VSP-01"
+ spanning-tree guard root
+ switchport mode trunk
+ switchport trunk native vlan 99
+ switchport trunk allowed vlan 10,20,99
+!
+interface GigabitEthernet28
+ switchport mode general
+ switchport general allowed vlan add 10,20 tagged
+ switchport general allowed vlan add 99 untagged
+ switchport general pvid 99
+!
+exit
+ip default-gateway 10.10.0.1
+
+SW-SMB-01#show startup-config
+config-file-header
+SW-SMB-01
+v2.5.9.16 / RTESLA2.5_930_364_286
+CLI v1.0
+file SSD indicator encrypted
+@
+ssd-control-start
+ssd config
+ssd file passphrase control unrestricted
+no ssd file integrity control
+ssd-control-end cb0a3fdb1f3a1af4e4430033719968c0
+!
+vlan database
+vlan 10,99
+exit
+hostname SW-SMB-01
+
+SW-SMB-01#show spanning-tree
+
+Spanning tree enabled mode RSTP
+Default port cost method:  long
+Loopback guard:   Disabled
+
+  Root ID    Priority    4096
+             Address     02:00:00:00:00:01
+             Cost        20000
+             Port        gi28
+             Hello Time  2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Bridge ID  Priority    32768
+             Address     02:00:00:00:00:35
+             Hello Time  2 sec  Max Age 20 sec  Forward Delay 15 sec
+
+  Number of topology changes 5 last change occurred 01d02h03m ago
+  Times:  hold 1, topology change 35, notification 2
+
+Interfaces
+  Name     State   Prio.Nbr   Cost    Sts   Role PortFast       Type
+--------- -------- --------- -------- ------ ---- -------- -----------------
+   gi1    enabled   128.1    20000    Frw   Desg    Yes      P2P (RSTP)
+   gi2    enabled   128.2    2000000  Dsbl  Dsbl    No       -
+   gi27   enabled   128.27   20000    Blk   Altn    No       P2P (RSTP)
+   gi28   enabled   128.28   20000    Frw   Root    No       P2P (RSTP)
+   Po1    enabled   128.1000 20000    Dsbl  Dsbl    No       -
+
+SW-SMB-01#show lldp neighbors
+System capability legend:
+B - Bridge; R - Router; W - Wlan Access Point; T - telephone;
+D - DOCSIS Cable Device; H - Host; r - Repeater;
+
+  Port        Device ID          Port ID          System Name       Capabilities  TTL
+--------- ----------------- ------------------ ----------------- ------------ -----
+gi1       02:00:00:00:00:b2 port1              PHONE-2           B, T          120
+gi27      02:00:00:00:00:34 1/46               SW-VSP-01         B, R          118
+gi28      02:00:00:00:00:01 1/1/9              SW-CORE-01        B, R          101
+
+SW-SMB-01#show cdp neighbors detail
+---------------------------------------------
+Device-ID: SW-CORE-01
+Advertisement version: 2
+Platform: Aruba JL719A
+Capabilities: Router Switch
+Interface: gi28, Port ID (outgoing port): 1/1/9
+Holdtime: 157
+Address:
+        IP 10.10.0.1
+
+SW-SMB-01#show interfaces status
+                                             Flow Link          Back   Mdix
+Port     Type         Duplex  Speed Neg      ctrl State       Pressure Mode
+-------- ------------ ------  ----- -------- ---- ----------- -------- -------
+gi1      1G-Copper    Full    1000  Enabled  Off  Up          Disabled On
+gi2      1G-Copper      --      --     --     --  Down           --     --
+gi27     1G-Combo-F   Full    1000  Enabled  Off  Up          Disabled Off
+gi28     1G-Combo-C   Half    100   Enabled  Off  Up          Disabled On
+
+                                          Flow    Link
+Ch       Type    Duplex  Speed  Neg      control  State
+-------- ------- ------  -----  -------- -------  -----------
+Po1         --     --      --      --       --    Not Present
+
+SW-SMB-01#show ip route
+Maximum Parallel Paths: 1 (1 after reset)
+IP Forwarding: disabled
+Codes: > - best, C - connected, S - static
+
+S   0.0.0.0/0 [1/4] via 10.10.0.1, 00:07:43, vlan 99
+C   10.10.0.0/24 is directly connected, vlan 99
+
+SW-SMB-01#show clock
+14:10:35 CET(UTC+1)  Dec 18 2026
+Time source is sntp
+Time from Browser is disabled
+
+SW-SMB-01#show sntp status
+Clock is synchronized, stratum 3, reference is 10.10.0.5, unicast
+Unicast servers:

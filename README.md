@@ -2,7 +2,7 @@
 
 <h1 align="center">NETCOLLECT Desktop</h1>
 
-<p align="center">Read-only network collector and topology viewer for Cisco, Aruba ProVision, Aruba AOS-CX, H3C / HPE Comware and FortiSwitch – as a Tauri desktop app.<br>
+<p align="center">Read-only network collector and topology viewer for Cisco (IOS / IOS-XE, NX-OS, Small Business), Aruba ProVision, Aruba AOS-CX, H3C / HPE Comware, Juniper, Extreme and FortiSwitch – as a Tauri desktop app.<br>
 Spanning tree, LLDP, interfaces, Layer 3, running/startup-config, time/NTP and reachability. Everything stays on your PC.</p>
 
 ---
@@ -20,6 +20,20 @@ NETCOLLECT 3.x (the C# + Edge version in the `netcollect` repository) is kept as
 | Downloads / exports | browser download | native **Save as** dialog |
 | Tray, start with Windows, single instance | yes | yes |
 | Installer | Inno Setup | NSIS (per user, no admin rights) and MSI |
+
+## Supported switches
+
+| System | Collect, topology, suggestions | Change from the app |
+|---|---|---|
+| Cisco IOS / IOS-XE, Aruba ProVision, Aruba AOS-CX, H3C / HPE Comware 5 and 7, FortiSwitch (standalone) | yes | yes |
+| Cisco NX-OS (Nexus) | yes | VLANs and ports, no timed rollback, no firmware |
+| Cisco Small Business (SG / SF / SX, CBS, Catalyst 1200 / 1300) | yes | no, read-only |
+| Juniper Junos (EX, QFX) | yes | no, read-only |
+| Extreme EXOS / Switch Engine | yes | no, read-only |
+| Extreme Fabric Engine / VOSS (VSP) | yes | no, read-only |
+
+Read-only is enforced in the program (`CHANGE_VENDORS` in `guard.rs`), not only on the page. For these switches the Suggestions page shows the commands as text to run by hand. Use a login with read-only rights where the switch has one (Junos: class `read-only` cannot show the configuration, so use a class with the `view` and `view-configuration` permissions).
+Not supported: Cisco IOS-XR and Meraki, Extreme ERS / BOSS, EOS and SLX. The NX-OS, Junos, EXOS, VOSS and Small Business readers are tested with synthetic output (`web/samples`), so a release that words something differently can leave a field empty.
 
 ## How it works
 
@@ -67,7 +81,7 @@ Before the installer runs, the program checks:
 - `update-manifest.sig` is a valid Ed25519 signature of the release's `update-manifest.txt` by the update key whose public half (`src-tauri/update-key.pub`) is built into the program. Unsigned or wrongly signed releases are refused, so a release that someone else manages to put on GitHub is not installed;
 - the manifest names the same version as the release tag, that version is newer than the running one (no downgrades), and the installer's size and SHA-256 match it.
 
-Versions up to 4.2.14 were built without the key: they check everything except the signature.
+Versions up to 4.3.0 were built without the key: they check everything except the signature.
 
 This repository is public, so no GitHub login is needed on the PCs. A token in *Settings → Updates* is only useful when many PCs behind one internet address hit GitHub's rate limit; it is stored encrypted with Windows DPAPI and only sent to `api.github.com` for this repository.
 

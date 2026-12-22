@@ -841,7 +841,7 @@ let ALL_INS = [];
 document.addEventListener('click', e => { const b = e.target.closest('[data-fix]'); if (b) { e.preventDefault(); e.stopPropagation(); fixDialog(ALL_INS[+b.dataset.fix]); } });
 /* ---------- Suggested fix: CLI the engineer can run by hand ----------
    NETCOLLECT never changes a switch - these commands are only shown and copied. */
-const VNAME = { cisco: 'Cisco IOS / IOS-XE', aruba: 'Aruba ProVision', arubacx: 'Aruba AOS-CX', fortinet: 'FortiSwitch', comware: 'H3C / HPE Comware' };
+const VNAME = { cisco: 'Cisco IOS / IOS-XE', aruba: 'Aruba ProVision', arubacx: 'Aruba AOS-CX', fortinet: 'FortiSwitch', comware: 'H3C / HPE Comware', ciscosb: 'Cisco Small Business', juniper: 'Juniper Junos', extreme: 'Extreme EXOS / Switch Engine', voss: 'Extreme Fabric Engine / VOSS' };
 function ntpCli(v, ip = '<ntp-server-ip>') {
   return {
     cisco: `configure terminal\n ntp server ${ip}\n clock timezone CET 1 0\n clock summer-time CEST recurring last Sun Mar 2:00 last Sun Oct 3:00\nend\nshow ntp status\nshow clock`,
@@ -849,7 +849,7 @@ function ntpCli(v, ip = '<ntp-server-ip>') {
     arubacx: `configure terminal\n ntp server ${ip} iburst\n ntp enable\n clock timezone europe/copenhagen\nexit\nshow ntp status\nshow clock`,
     comware: `system-view\n ntp-service enable   ! Comware 5: not needed\n ntp-service unicast-server ${ip}\n clock timezone CET add 01:00:00\n clock summer-time CEST 02:00:00 March last Sunday 03:00:00 October last Sunday 01:00:00\nreturn\ndisplay ntp-service status\ndisplay clock`,
     fortinet: `config system ntp\n    set ntpsync enable\n    set type custom\n    config ntpserver\n        edit 1\n            set server "${ip}"\n        next\n    end\nend`,
-  }[v] || '';
+  }[v] || xcli(v, 'ntp', [ip]);
 }
 function portsList(v, ports) { return ports.join(v === 'aruba' ? ',' : ' '); }
 function suggestedFix(x) {
@@ -869,15 +869,15 @@ function suggestedFix(x) {
       comware: `system-view\n${ps.map(p => `interface ${p}\n undo stp port bpdu-filter\n stp port bpdu-protection enable\n quit`).join('\n')}\nreturn` }[v]);
   } else if (/interface\(s\) need attention/.test(t) && sw) {
     const rows = x.ifRows || [];
-    const look = rows.map(r => ({ cisco: `show interfaces ${r.port}\nshow interfaces ${r.port} transceiver detail`, aruba: `show interfaces ${r.port}\nshow interfaces transceivers ${r.port} detail`, arubacx: `show interface ${r.port}\nshow interface ${r.port} transceiver detail`, comware: `display interface ${r.port}\ndisplay transceiver diagnosis interface ${r.port}`, fortinet: `diagnose switch physical-ports summary ${r.port}` }[v])).join('\n');
+    const look = rows.map(r => ({ cisco: `show interfaces ${r.port}\nshow interfaces ${r.port} transceiver detail`, aruba: `show interfaces ${r.port}\nshow interfaces transceivers ${r.port} detail`, arubacx: `show interface ${r.port}\nshow interface ${r.port} transceiver detail`, comware: `display interface ${r.port}\ndisplay transceiver diagnosis interface ${r.port}`, fortinet: `diagnose switch physical-ports summary ${r.port}` }[v] || (XCLI[v]?.look(r.port) || []).join('\n'))).join('\n');
     const dup = rows.filter(r => r.flags.some(f => /duplex|late collision/i.test(f.t)));
     let fix = '! 1. Look at the counters again - are they still increasing?\n' + look;
-    fix += `\n\n! 2. Reset the counters, wait a day, and check again (optional)\n${{ cisco: rows.map(r => `clear counters ${r.port}`).join('\n'), aruba: 'clear statistics ' + portsList('aruba', rows.map(r => r.port)), arubacx: rows.map(r => `clear interface ${r.port} statistics`).join('\n'), comware: rows.map(r => `reset counters interface ${r.port}`).join('\n'), fortinet: '! FortiSwitch: counters reset on reboot' }[v]}`;
-    if (dup.length) fix += `\n\n! 3. Duplex problems: set both ends to auto (or the same fixed speed/duplex)\n${{ cisco: dup.map(r => `interface ${r.port}\n speed auto\n duplex auto`).join('\n'), aruba: `configure\n${dup.map(r => ` interface ${r.port} speed-duplex auto`).join('\n')}`, arubacx: dup.map(r => `interface ${r.port}\n no speed`).join('\n'), comware: `system-view\n${dup.map(r => `interface ${r.port}\n speed auto\n duplex auto\n quit`).join('\n')}\nreturn`, fortinet: dup.map(r => `config switch physical-port\n    edit "${r.port}"\n        set speed auto\n    next\nend`).join('\n') }[v]}`;
+    fix += `\n\n! 2. Reset the counters, wait a day, and check again (optional)\n${{ cisco: rows.map(r => `clear counters ${r.port}`).join('\n'), aruba: 'clear statistics ' + portsList('aruba', rows.map(r => r.port)), arubacx: rows.map(r => `clear interface ${r.port} statistics`).join('\n'), comware: rows.map(r => `reset counters interface ${r.port}`).join('\n'), fortinet: '! FortiSwitch: counters reset on reboot' }[v] || (XCLI[v]?.clear ? [...new Set(rows.map(r => XCLI[v].clear(r.port)))].join('\n') : '! no command known for this vendor')}`;
+    if (dup.length && !XCLI[v]) fix += `\n\n! 3. Duplex problems: set both ends to auto (or the same fixed speed/duplex)\n${{ cisco: dup.map(r => `interface ${r.port}\n speed auto\n duplex auto`).join('\n'), aruba: `configure\n${dup.map(r => ` interface ${r.port} speed-duplex auto`).join('\n')}`, arubacx: dup.map(r => `interface ${r.port}\n no speed`).join('\n'), comware: `system-view\n${dup.map(r => `interface ${r.port}\n speed auto\n duplex auto\n quit`).join('\n')}\nreturn`, fortinet: dup.map(r => `config switch physical-port\n    edit "${r.port}"\n        set speed auto\n    next\nend`).join('\n') }[v]}`;
     add(v, fix, 'CRC/input errors are usually physical: patch cable, wall outlet, SFP or fibre cleanliness. Replace the cable first.');
   } else if (/High topology-change count|Recent topology change|Topology-change trail/i.test(t)) {
     const r = sw || rootInfo().sw;
-    add(r?.vendor || v, { cisco: 'show spanning-tree detail | include ieee|occurr|from|is exec\nshow spanning-tree mst detail', aruba: 'show spanning-tree detail\nshow spanning-tree topo-change-history', arubacx: 'show spanning-tree mst detail\nshow spanning-tree summary port', comware: 'display stp tc\ndisplay stp history', fortinet: 'diagnose stp instance list' }[r?.vendor || v],
+    add(r?.vendor || v, { cisco: 'show spanning-tree detail | include ieee|occurr|from|is exec\nshow spanning-tree mst detail', aruba: 'show spanning-tree detail\nshow spanning-tree topo-change-history', arubacx: 'show spanning-tree mst detail\nshow spanning-tree summary port', comware: 'display stp tc\ndisplay stp history', fortinet: 'diagnose stp instance list' }[r?.vendor || v] || XCLI[r?.vendor || v]?.tc,
       'Follow the port where the last change came from to the switch behind it. Host and AP ports should be edge ports (admin-edge-port / portfast) with BPDU guard.');
   } else if (/MST region mismatch/i.test(t)) {
     const R = rootInfo().sw, reg = R?.data?.region || {};
@@ -891,7 +891,7 @@ function suggestedFix(x) {
   } else if (/no ping reply/i.test(t)) {
     // no suggested fix: the device did not answer ping - nothing to change on a switch
   } else if (/blocking port\(s\)/i.test(t) && sw) {
-    add(v, { cisco: 'show spanning-tree blockedports\nshow spanning-tree mst detail', aruba: 'show spanning-tree detail', arubacx: 'show spanning-tree mst detail', comware: 'display stp brief\ndisplay stp', fortinet: 'diagnose stp instance list' }[v], 'Blocking ports are normal on redundant links. Check that the blocked port is the one you expect (backup uplink).');
+    add(v, { cisco: 'show spanning-tree blockedports\nshow spanning-tree mst detail', aruba: 'show spanning-tree detail', arubacx: 'show spanning-tree mst detail', comware: 'display stp brief\ndisplay stp', fortinet: 'diagnose stp instance list' }[v] || XCLI[v]?.tc, 'Blocking ports are normal on redundant links. Check that the blocked port is the one you expect (backup uplink).');
   }
   return out;
 }

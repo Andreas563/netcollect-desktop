@@ -4,8 +4,8 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => newUuid();   // every site, device and cable gets a UUID
 const { normPort, normMac, shortName, isIp } = Parser;
-const VENDORS = { cisco: 'Cisco', aruba: 'Aruba (ProVision)', arubacx: 'Aruba AOS-CX', fortinet: 'FortiSwitch', comware: 'H3C / HPE Comware', unknown: 'Unknown' };
-const VCOLOR = { cisco: '#1ba0d7', aruba: '#ff8300', arubacx: '#01a982', fortinet: '#d0453f', comware: '#7b5cd6', unknown: '#6b7785', '': '#6b7785' };
+const VENDORS = { cisco: 'Cisco', aruba: 'Aruba (ProVision)', arubacx: 'Aruba AOS-CX', fortinet: 'FortiSwitch', comware: 'H3C / HPE Comware', ciscosb: 'Cisco Small Business', juniper: 'Juniper Junos', extreme: 'Extreme EXOS', voss: 'Extreme Fabric Engine', unknown: 'Unknown' };
+const VCOLOR = { cisco: '#1ba0d7', aruba: '#ff8300', arubacx: '#01a982', fortinet: '#d0453f', comware: '#7b5cd6', ciscosb: '#5f8fb8', juniper: '#5f8a1f', extreme: '#b0489c', voss: '#8a5a9e', unknown: '#6b7785', '': '#6b7785' };
 const ROLES = ['core', 'distribution', 'access', 'other'];
 const STORE = 'stp-topology-project-v1';
 const APP = window.__APP__ || null;   // set when served by STP-Topology.exe
@@ -164,7 +164,10 @@ function inst(sw, id = curInst()) {
   return I[id] || null;
 }
 /** the LAG / trunk a physical port belongs to (Trk10, lag20 …), or '' */
-function lagOf(sw, port) { return sw?.data?.ports?.[normPort(port)]?.lag || sw?.data?.ifs?.[normPort(port)]?.lag || ''; }
+function lagOf(sw, port) {
+  const l = sw?.data?.ports?.[normPort(port)]?.lag || sw?.data?.ifs?.[normPort(port)]?.lag || '';
+  return /^cisco/.test(sw?.vendor || '') ? l.replace(/^lag(?=\d)/, 'Po') : l;   // Cisco: spanning tree lists the channel as Po1
+}
 /** STP runs on the trunk, not on its member ports: a cable on port 49 of Trk10 has the STP state of Trk10 */
 function stpPort(sw, port, id) { const I = inst(sw, id); if (!I) return null; const k = normPort(port); if (I.ports[k]) return I.ports[k]; const lg = lagOf(sw, port); return lg ? I.ports[normPort(lg)] || null : null; }
 function lldpOn(sw, port) { return (sw.data?.lldp || []).find(n => n.key === normPort(port)) || null; }
@@ -245,6 +248,8 @@ function upsertLink(sid, aId, aPort, bId, bPort, src) {
 }
 function relink(sid = site().id) {
   FS_IDX = fsIndex(sid); MAC_MEMO = new WeakMap();
+  // a switch that was collected or imported after a neighbour reported it is no longer unknown
+  for (let i = PENDING.length - 1; i >= 0; i--) { const x = PENDING[i], mac = x.sid === sid && normMac(x.chassis); if (mac && siteSw(sid).some(s => s.data && swMacs(s).has(mac))) PENDING.splice(i, 1); }
   try { return relinkInner(sid); } finally { FS_IDX = null; MAC_MEMO = null; for (const x of siteSw(sid)) delete x._apN; }
 }
 function relinkInner(sid) {
@@ -478,7 +483,7 @@ function importHostsCsv(text) {
     const name = r.hostname || r.name || r.sysname || ip;
     let sw = siteSw(sid).find(s => s.ip === ip) || siteSw(sid).find(s => shortName(s.hostname) === shortName(name));
     if (sw && sw.ipManual && sw.ip && sw.ip !== ip) continue;   // you set this device's IP by hand – a scan of its old address does not change it
-    let v = (r.vendor || '').toLowerCase(); if (/^(h3c|hpe? comware|comware\d?)$/.test(v)) v = 'comware';
+    let v = (r.vendor || '').toLowerCase(); if (/^(h3c|hpe? comware|comware\d?)$/.test(v)) v = 'comware'; else v = { junos: 'juniper', exos: 'extreme', 'switch engine': 'extreme', 'fabric engine': 'voss', vsp: 'voss', nxos: 'cisco', 'nx-os': 'cisco', nexus: 'cisco', 'cisco small business': 'ciscosb', 'cisco business': 'ciscosb', cbs: 'ciscosb' }[v] || v;
     if (sw) { sw.ip = ip; if (v && (!sw.vendor || sw.vendor === 'unknown')) sw.vendor = v; if (sw.hostname === sw.ip && name !== ip) sw.hostname = name; if (r.mac && !sw.mac) sw.mac = r.mac; if (sw.stub && r.vendor) sw.stub = false; updated++; }
     else {
       const n = siteSw(sid).length; const pos = freeSpot(sid, 120 + (n % 6) * 220, 120 + Math.floor(n / 6) * 140);
@@ -586,7 +591,7 @@ function fixEdge(vendor, ports) {
     case 'cisco': return ps.map(p => `interface ${p}\n spanning-tree portfast\n spanning-tree bpduguard enable`).join('\n');
     case 'fortinet': return 'config switch interface\n' + ps.map(p => `    edit "${p}"\n        set edge-port enabled\n        set stp-bpdu-guard enabled\n    next`).join('\n') + '\nend';
     case 'comware': return 'system-view\n' + ps.map(p => `interface ${p}\n stp edged-port\n stp port bpdu-protection enable\n quit`).join('\n') + '\nreturn';
-    default: return '';
+    default: return xcli(vendor, 'edge', ps);
   }
 }
 function fixBpduGuard(vendor, ports) {
@@ -597,7 +602,7 @@ function fixBpduGuard(vendor, ports) {
     case 'cisco': return 'spanning-tree portfast edge bpduguard default   ! or per port: spanning-tree bpduguard enable';
     case 'fortinet': return 'config switch interface\n' + ps.map(p => `    edit "${p}"\n        set stp-bpdu-guard enabled\n    next`).join('\n') + '\nend';
     case 'comware': return 'stp bpdu-protection   ! system view: every edge port; or per port: stp port bpdu-protection enable';
-    default: return '';
+    default: return xcli(vendor, 'guard', ps);
   }
 }
 function fixPriority(vendor, prio, instId = 'MST0') {
@@ -608,7 +613,7 @@ function fixPriority(vendor, prio, instId = 'MST0') {
     case 'cisco': return /^VLAN/.test(instId) ? `spanning-tree vlan ${n} priority ${prio}` : `spanning-tree mst ${n} priority ${prio}`;
     case 'fortinet': return `config switch stp instance\n    edit "${n}"\n        set priority ${prio}\n    next\nend`;
     case 'comware': return /^VLAN/.test(instId) ? `stp vlan ${n} priority ${prio}` : `stp instance ${n} priority ${prio}`;
-    default: return `priority ${prio}`;
+    default: return xcli(vendor, 'prio', prio, n, /^VLAN/.test(instId)) || `priority ${prio}`;
   }
 }
 
@@ -681,7 +686,7 @@ function analyze(sid = site().id, id = curInst()) {
   // running-config not saved
   { const us = siteSw(sid).filter(s => typeof cfgState === 'function' && cfgState(s) === 'diff');
     if (us.length) add('crit', `${us.length} switch(es) with unsaved configuration`, 'The running-config (active, in memory) differs from the startup-config (used after a reboot). The changes are lost if the switch restarts. Check the differences on the device panel, then save on the switch – NETCOLLECT itself never writes anything.',
-      { who: us.map(s => s.id), list: us.map(s => `${s.hostname}: ${s.data.cfgDiff.nRun} new / ${s.data.cfgDiff.nStart} removed line(s)`).join('\n'), fix: us.map(s => `! ${s.hostname}\n${saveCmd(s)}`).join('\n') });
+      { who: us.map(s => s.id), list: us.map(s => s.data.cfgDiff.flag ? `${s.hostname}: the prompt shows "*" (unsaved changes)` : `${s.hostname}: ${s.data.cfgDiff.nRun} new / ${s.data.cfgDiff.nStart} removed line(s)`).join('\n'), fix: us.map(s => `! ${s.hostname}\n${saveCmd(s)}`).join('\n') });
   }
   // layer 3
   { const L3 = l3Model();
@@ -704,7 +709,7 @@ function analyze(sid = site().id, id = curInst()) {
         { who: minority.map(x => x.id), list: SM.modes.filter(m => m !== 'off').map(m => `${m.padEnd(12)} ${SM.by[m].map(x => x.hostname).join(', ')}`).join('\n'),
           fix: [...new Set(minority.map(x => x.vendor))].map(v => fixStpMode(v, SM.main) ? `! ${VENDORS[v] || v}: ${minority.filter(x => x.vendor === v).map(x => x.hostname).join(', ')}\n${fixStpMode(v, SM.main)}` : '').filter(Boolean).join('\n\n') });
     }
-    for (const x of SM.by.off || []) add('crit', `${x.hostname}: spanning tree is switched off`, 'Nothing prevents a loop on this switch. A single wrong patch cable can take down the network.', { who: [x.id], fix: { arubacx: 'configure terminal\nspanning-tree\nend', aruba: 'configure\nspanning-tree\nexit', cisco: 'configure terminal\nspanning-tree mode ' + (SM.main === 'MSTP' ? 'mst' : 'rapid-pvst') + '\nend', comware: 'system-view\nstp global enable   ! Comware 5: stp enable\nreturn' }[x.vendor] || '' });
+    for (const x of SM.by.off || []) add('crit', `${x.hostname}: spanning tree is switched off`, 'Nothing prevents a loop on this switch. A single wrong patch cable can take down the network.', { who: [x.id], fix: { arubacx: 'configure terminal\nspanning-tree\nend', aruba: 'configure\nspanning-tree\nexit', cisco: 'configure terminal\nspanning-tree mode ' + (SM.main === 'MSTP' ? 'mst' : 'rapid-pvst') + '\nend', comware: 'system-view\nstp global enable   ! Comware 5: stp enable\nreturn' }[x.vendor] || xcli(x.vendor, 'stpOn') });
     const slow = [...(SM.by.STP || []), ...(SM.by['PVST+'] || [])];
     if (slow.length) add('warn', `${slow.length} switch(es) run classic 802.1D timers (${[...new Set(slow.map(x => stpModeOf(x).mode))].join(', ')})`, 'Classic STP / PVST+ needs 30–50 s to converge after a change and slows down its rapid neighbours on the same links. Use MSTP or Rapid-PVST+.', { who: slow.map(x => x.id), list: slow.map(x => x.hostname).join('\n') });
   }

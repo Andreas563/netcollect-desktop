@@ -2,7 +2,7 @@
 const fs = require('fs'), path = require('path'), assert = require('assert'), vm = require('vm');
 const ctx = { normPort: p => String(p).toLowerCase(), console };
 vm.createContext(ctx);
-vm.runInContext(fs.readFileSync(path.join(__dirname, 'suggest.js'), 'utf8'), ctx);
+for (const f of ['xcli.js', 'suggest.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, f), 'utf8'), ctx);
 const r = s => JSON.parse(JSON.stringify(vm.runInContext(s, ctx)) ?? 'null');
 const d = new Date(2026, 11, 15, 17, 5, 9);
 ctx.d = d;

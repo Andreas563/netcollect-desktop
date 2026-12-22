@@ -348,7 +348,7 @@ function fixRootGuard(vendor, ports) {
     case 'cisco': return 'configure terminal\n' + ps.map(p => `interface ${p}\n spanning-tree guard root\n exit`).join('\n') + '\nend';
     case 'fortinet': return 'config switch interface\n' + ps.map(p => `    edit "${p}"\n        set stp-root-guard enabled\n    next`).join('\n') + '\nend';
     case 'comware': return 'system-view\n' + ps.map(p => `interface ${p}\n stp root-protection\n quit`).join('\n') + '\nreturn';
-    default: return '';
+    default: return xcli(vendor, 'root', ps);
   }
 }
 function fixTcnGuard(vendor, ports) {

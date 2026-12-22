@@ -190,4 +190,34 @@ function campus(net, extra = {}) {
     pv: new Sim({ vendor: 'aruba', ...base('pv'), vlans: vl, trunks: [{ port: '25', vlans: [10, 20], nb: nb('core', 'Gi1/0/3') }] }),
   };
 }
-module.exports = { Sim, campus, clone };
+/** A read-only switch that answers with the output in web/samples/<file>.txt, for the vendors NETCOLLECT never changes. It keeps
+    each system's habits: prompt, paging command, and Extreme EXOS' pager and command counter. Everything else is an error. */
+class Replay extends Sim {
+  constructor(o) {
+    super({ vlans: {}, trunks: [], mac: '', ...o }); this.cmds = new Map(); let cur = null;
+    for (const l of require('fs').readFileSync(require('path').join(process.env.NC_SAMPLES || __dirname + '/../../web/samples', o.file + '.txt'), 'utf8').split('\n')) {
+      const m = l.match(/^(?:\* )?(?:\w+@)?([\w-]+)(?:[.:]\d+)?\s?[#>]\s*(show .+)$/);
+      if (m) { this.hostname = m[1]; this.cmds.set(m[2], cur = []); } else if (!/^\{master:\d\}$/.test(l)) cur?.push(l);
+    }
+  }
+  shell(ch) {
+    const v = this.vendor, h = this.hostname, page = { juniper: 'set cli screen-length 0', ciscosb: 'terminal datadump', voss: 'terminal more disable', cisco: 'terminal length 0' }[v];
+    let n = 1, buf = '', more = null, paged = true;
+    const raw = t => ch.write(t.replace(/\n/g, '\r\n'));
+    const prompt = () => raw({ juniper: `\n{master:0}\nadmin@${h}> `, extreme: `* ${h}.${n++} # `, voss: `${h}:1#`, ciscosb: `${h}#`, cisco: `${h}# ` }[v]);
+    const show = l => { if (paged && l.length > 20) { more = l.slice(20); raw(l.slice(0, 20).join('\n') + '\n' + (v === 'extreme' ? 'Press <SPACE> to continue or <Q> to quit:' : v === 'juniper' ? '---(more)---' : '--More--')); } else { raw(l.join('\n') + '\n'); prompt(); } };
+    if (v === 'extreme') raw('\nExtremeXOS\nCopyright (C) Extreme Networks. All rights reserved.\n\n'); prompt();
+    ch.on('data', d => { for (const c of d.toString()) {
+      if (more) { const l = more; more = null; raw('\r\x1b[K'); if (c === ' ') show(l); else prompt(); continue; }
+      if (c !== '\r') { buf += c; raw(c); continue; }
+      const cmd = buf.trim(); buf = ''; raw('\n'); if (!cmd) { prompt(); continue; }
+      this.log.push(cmd);
+      if (/^(exit|quit|logout)$/.test(cmd)) { ch.exit(0); ch.end(); return; }
+      if (cmd === page) { paged = false; if (v === 'juniper') raw('Screen length set to 0\n'); prompt(); continue; }
+      if (cmd === 'set cli screen-width 0' && v === 'juniper') { raw('Screen width set to 0\n'); prompt(); continue; }
+      const out = this.cmds.get(cmd); if (out) { show(out); continue; }
+      raw({ juniper: '        ^\nsyntax error, expecting <command>.\n', extreme: '%% Invalid input detected at \'^\' marker.\n', ciscosb: '% Unrecognized command\n' }[v] || "                 ^\n% Invalid input detected at '^' marker.\n"); prompt();
+    } });
+  }
+}
+module.exports = { Sim, Replay, campus, clone };
