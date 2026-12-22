@@ -506,6 +506,10 @@ document.addEventListener('keydown', e => {
 $('#fileProject').onchange = e => { const f = e.target.files[0]; if (f) openProjectFile(f); e.target.value = ''; };
 $('#fileBg').onchange = e => { const f = e.target.files[0]; if (f) loadBgFile(f); e.target.value = ''; };
 $('#fileLogs').onchange = e => { const fs = [...e.target.files]; if (fs.length) handleFiles(fs); e.target.value = ''; };
+// A pinch (Ctrl + wheel) or Ctrl + / - / 0 never zooms the whole program window; the topology zooms its drawing itself (onWheel).
+// The desktop window must let the pinch through to the page for that (zoom_hotkeys_enabled in main.rs).
+window.addEventListener('wheel', e => { if (e.ctrlKey) e.preventDefault(); }, { passive: false, capture: true });
+window.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && !e.altKey && (['+', '-', '=', '_', '0'].includes(e.key) || ['NumpadAdd', 'NumpadSubtract', 'Numpad0'].includes(e.code))) e.preventDefault(); }, true);
 window.addEventListener('resize', () => { if (ui.tab === 'topology') drawTopo(); });
 // drop files anywhere on the page
 document.addEventListener('dragover', e => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
