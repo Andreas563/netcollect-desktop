@@ -17,7 +17,7 @@ const same = (a, b, what) => { for (const k of Object.keys(a)) if (a[k] !== b[k]
 
 test('same numbers and reports after other pages, another site and a restart', async () => {
   const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
-  const badge = () => p.evaluate(() => document.querySelector('#nav [data-tab=switches]').innerText.replace(/\s+/g, ' ')); const first = await badge();
+  const badge = () => p.evaluate(() => (document.querySelector('#nav [data-tab=switches]').innerText + JSON.stringify(sugCounts())).replace(/\s+/g, ' ')); const first = await badge();
   const a = await snapshot(p, shut); assert.strictEqual(await badge(), first, 'the badge changed by looking around'); same(a, await snapshot(p, shut), 'second look');
   await p.evaluate(() => { const s = newSite('Other'); P.sites.push(s); P.activeSiteId = s.id; render(); }); await sleep(300); await shut(); await p.evaluate(() => { P.activeSiteId = P.sites[0].id; render(); }); same(a, await snapshot(p, shut), 'after another site');
   await p.evaluate(() => { P.sites = P.sites.filter(s => s.name !== 'Other'); save(true); }); await sleep(1500); await p.reload(); await sleep(1200); await shut(); assert.strictEqual(await badge(), first, 'the badge after a restart'); same(a, await snapshot(p, shut), 'after a restart'); await end();
@@ -44,6 +44,38 @@ test('topology: a right click opens only the menu, a left click opens the panel'
   await p.evaluate(ids => { selectIds(ids.slice(0, 2)); drawTopo(); renderPanel(); fit(); }, ids); await sleep(300);
   await click(node(0), 'right'); assert.deepStrictEqual(await state(), { menu: true, panel: true, sel: 'multi', multi: 2 }, 'marked devices stay marked'); await p.evaluate(() => hideCtx());
   await click(node(2), 'right'); assert.deepStrictEqual(await state(), { menu: true, panel: false, sel: null, multi: 0 }, 'right click beside the marked devices'); await end();
+});
+
+test('the suggestions number is shown under Devices only, not in the menu', async () => {
+  const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
+  const n = await p.evaluate(() => { const c = sugCounts(); return { want: String(c.urgent || c.rec), devices: String(siteSw().length) }; }); assert(+n.want > 0, 'the samples give suggestions');
+  const badges = sel => p.evaluate(sel => [...document.querySelectorAll(sel + ' .badge')].map(x => x.textContent), sel);
+  for (const t of ['topology', 'switches', 'insights', 'stp']) { await p.evaluate(t => go(t), t); await sleep(200); assert.deepStrictEqual(await badges('#nav [data-tab=switches]'), [n.devices], 'menu on ' + t); }
+  await p.click('#nav [data-tab=switches]'); await sleep(200); assert.deepStrictEqual(await badges('.subnav [data-tab=insights]'), [n.want]); await end();
+});
+test('back: to the same device, place and site, with the button, the mouse and the keyboard', async () => {
+  const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
+  const ids = await p.evaluate(() => { ui.pingWin = false; go('topology'); fit(); return siteSw().filter(s => s.data && !s.stub).map(s => s.id); }); await sleep(300); await shut();
+  const at = () => p.evaluate(() => [ui.tab, ui.tab === 'topology' ? ui.sel?.id || null : null]), pick = id => p.evaluate(id => { ui.sel = { type: 'sw', id }; drawTopo(); renderPanel(); }, id);
+  const mouse = b => p.evaluate(b => { for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'auxclick']) document.querySelector('#main').firstElementChild.dispatchEvent(new (t.startsWith('p') ? PointerEvent : MouseEvent)(t, { button: b, bubbles: true, cancelable: true })); }, b);
+  assert(await p.isDisabled('#navBack'), 'nowhere to go back to at the start');
+  // topology panel -> install wizard -> back, with the panel as it was
+  await pick(ids[0]); await p.click('[data-ptoggle=details]'); await p.click('[data-ptoggle=ifaces]'); await p.evaluate(() => { document.querySelector('#panel').scrollTop = 120; }); await sleep(100); const y = await p.evaluate(() => document.querySelector('#panel').scrollTop); assert(y > 0);
+  await p.evaluate(() => go('push')); assert.match(await p.getAttribute('#navBack', 'title'), new RegExp('^Back to ' + await p.evaluate(id => swById(id).hostname, ids[0])));
+  await p.click('#navBack'); await sleep(200); assert.deepStrictEqual(await at(), ['topology', ids[0]]); assert.strictEqual(await p.evaluate(() => document.querySelector('#panel').scrollTop), y, 'the panel is where it was');
+  await p.keyboard.press('Alt+ArrowRight'); assert.deepStrictEqual(await at(), ['push', null]); await p.keyboard.press('Alt+ArrowLeft'); assert.deepStrictEqual(await at(), ['topology', ids[0]]);
+  // another device is a step of its own; closing the panel is not
+  await pick(ids[1]); await p.evaluate(() => { ui.sel = null; drawTopo(); renderPanel(); }); await pick(ids[2]);
+  await mouse(3); assert.deepStrictEqual(await at(), ['topology', ids[1]]); await mouse(3); assert.deepStrictEqual(await at(), ['topology', ids[0]]); await mouse(4); assert.deepStrictEqual(await at(), ['topology', ids[1]]);
+  // an opened card on Devices, scrolled down
+  const last = ids[ids.length - 1]; await p.evaluate(id => { ui.devView = 'cards'; (ui.devOpen ||= new Set()).add(id); go('switches'); document.querySelector(`[data-dc="${id}"]`).scrollIntoView(); }, last); await sleep(200);
+  const top = () => p.evaluate(id => Math.round(document.querySelector(`[data-dc="${id}"]`).getBoundingClientRect().top), last), was = await top(); await p.evaluate(() => go('push')); await sleep(200); await p.click('#navBack'); await sleep(500); assert.deepStrictEqual(await at(), ['switches', null]); assert(Math.abs(await top() - was) < 3, `card at ${await top()}, was at ${was}`);
+  // an open dialog stays; nothing moves behind it
+  await p.evaluate(() => { modal({ title: 'T', body: 'x' }); }); await p.keyboard.press('Alt+ArrowLeft'); await mouse(3); assert.deepStrictEqual(await at(), ['switches', null]); await p.evaluate(() => document.querySelector('.modal-bg').remove());
+  // another site, and a device that was deleted meanwhile
+  await p.evaluate(() => { const s = newSite('Other'); P.sites.push(s); P.activeSiteId = s.id; siteChanged(); render(); CRED.pw = 'x'; }); await p.keyboard.press('Alt+ArrowLeft'); assert.deepStrictEqual(await p.evaluate(() => [P.activeSiteId === P.sites[0].id, ui.tab, CRED.pw]), [true, 'switches', ''], 'the other site\'s password is forgotten');
+  await p.evaluate(id => { P.switches = P.switches.filter(s => s.id !== id); P.links = P.links.filter(l => l.a.sw !== id && l.b.sw !== id); go('stp'); }, ids[1]); await p.keyboard.press('Alt+ArrowLeft'); await p.keyboard.press('Alt+ArrowLeft'); assert.deepStrictEqual(await at(), ['topology', null]); await p.keyboard.press('Alt+ArrowLeft'); assert.deepStrictEqual(await at(), ['topology', ids[0]]);
+  await end();
 });
 
 /** the four simulated switches collected by the program and drawn in the page */
