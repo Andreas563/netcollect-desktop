@@ -85,7 +85,7 @@ Before the installer runs, the program checks:
 
 **No GitHub login on the PCs.** This repository is public, source code included, so the program reads its releases without a login. A read-only token in *Settings → Updates* is optional and only helps when many PCs behind one internet address hit GitHub's rate limit; it is stored encrypted with Windows DPAPI and only sent to `api.github.com` for this repository.
 
-If this repository cannot be read, the program tries `Andreas563/netcollect-desktop-releases`. CI only copies releases there when the secret `RELEASES_REPO_TOKEN` is set. It is not set, and the copy is not needed while this repository is public.
+If this repository cannot be read, the program tries `Andreas563/netcollect-desktop-releases`. It is not in use while this repository is public.
 
 A copy installed from the MSI or the portable zip cannot replace itself: the button downloads the verified Setup and opens its folder.
 
@@ -135,7 +135,7 @@ npm ci
 npx tauri build        # builds the page, the program and the installers
 ```
 
-The installers end up in `src-tauri\target\release\bundle\nsis` and `...\msi`. `npx tauri dev` runs it without installing. Every push to `main` is built by GitHub Actions (`.github/workflows/build.yml`) and published as a release for the version in `VERSION`.
+The installers end up in `src-tauri\target\release\bundle\nsis` and `...\msi`. `npx tauri dev` runs it without installing. Every push to `main` is built and tested by GitHub Actions (`.github/workflows/build.yml`); when `VERSION` is new, it is published as a release. A published version is never replaced: a fix needs a new version.
 
 To release a new version, change it in `VERSION`, `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (CI checks that they agree).
 

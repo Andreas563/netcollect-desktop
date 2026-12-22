@@ -3,12 +3,12 @@ name: build
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
+# actions are pinned to commits: a moved tag cannot change what builds a release
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # the real program (nc-devserver + the built page) against simulated Cisco, AOS-CX, Comware and ArubaOS-Switch switches:
@@ -16,12 +16,14 @@ jobs:
   e2e:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
       - name: End-to-end tests against simulated switches
@@ -29,21 +31,26 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.gate.outputs.version }}
+      publish: ${{ steps.gate.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
 
@@ -144,52 +151,46 @@ jobs:
           python tools/update_sign.py manifest dist $env:VERSION
           if ($LASTEXITCODE) { exit 1 }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: NETCOLLECT-Desktop-${{ env.VERSION }}
           path: dist/*
           retention-days: 30
 
-      # every push to main publishes (or refreshes) the release for the version in VERSION
-      - name: Release v${{ env.VERSION }}
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ env.VERSION }}
-          name: NETCOLLECT Desktop ${{ env.VERSION }}
-          target_commitish: ${{ github.sha }}
-          files: dist/*
-          generate_release_notes: true
-
-      # Copy the release to the public, releases-only repository, so the in-app Update works without a
-      # GitHub login while this repository stays private. Needs the secret RELEASES_REPO_TOKEN: a fine-grained
-      # token for only Andreas563/netcollect-desktop-releases with Contents: Read and write. Skipped without it.
-      - name: Check for the releases repository token
-        id: mirror
+      # A version is published once and its files are never replaced: pushes that keep VERSION stop here.
+      - name: New version to publish?
+        id: gate
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        shell: pwsh
+        shell: bash
         env:
-          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:RELEASES_REPO_TOKEN)) { "on=" | Out-File -Append $env:GITHUB_OUTPUT; Write-Host "No RELEASES_REPO_TOKEN - not copied to the public releases repository." }
-          else {
-            "on=1" | Out-File -Append $env:GITHUB_OUTPUT
-            "NETCOLLECT Desktop $env:VERSION`n`n$(git log -1 --format=%B)" | Set-Content release-notes.md -Encoding utf8
-          }
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if out=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" 2>&1); then
+            echo "::notice::v$VERSION is already published - nothing to release."
+          elif grep -q 'HTTP 404' <<<"$out"; then
+            echo "publish=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Cannot read the releases: $out"; exit 1
+          fi
 
-      - name: Copy release v${{ env.VERSION }} to the public releases repository
-        if: steps.mirror.outputs.on == '1'
-        uses: softprops/action-gh-release@v2
+  # The only job that may write to the repository. It runs no build and no third-party actions.
+  publish:
+    needs: [e2e, windows]
+    if: needs.windows.outputs.publish == '1'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.windows.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          repository: Andreas563/netcollect-desktop-releases
-          token: ${{ secrets.RELEASES_REPO_TOKEN }}
-          tag_name: v${{ env.VERSION }}
-          name: NETCOLLECT Desktop ${{ env.VERSION }}
-          body_path: release-notes.md
-          make_latest: true
-          files: |
-            dist/NETCOLLECT-Desktop-Setup-${{ env.VERSION }}.exe
-            dist/update-manifest.txt
-            dist/update-manifest.sig
-            dist/SHA256SUMS.txt
-          fail_on_unmatched_files: false
+          name: NETCOLLECT-Desktop-${{ env.VERSION }}
+          path: release
+
+      # gh uploads to a draft first, so the PCs never see a half-finished release; it stops if the version exists
+      - name: Release v${{ env.VERSION }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$VERSION" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "NETCOLLECT Desktop $VERSION" --generate-notes
