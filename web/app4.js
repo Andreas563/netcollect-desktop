@@ -617,7 +617,7 @@ function renderCollectWithImport(pg) {
   c.innerHTML = `<h3 style="margin-top:0">Import files</h3>
     <p class="muted" style="margin-top:0;font-size:12.5px">Add switch output collected another way (.txt / .log, e.g. from SecureCRT – one or more switches per file), or open a saved project (.json). You can also drop files anywhere on this window.</p>
     <div class="row" style="gap:8px"><button class="btn" id="impFiles">📄 Choose output files…</button><button class="btn" id="impProj">📁 Open project file…</button></div>`;
-  pg.appendChild(c);
+  $('#schedCard').before(c);   // importing is used more often than the schedule
   $('#impFiles').onclick = () => $('#fileLogs').click();
   $('#impProj').onclick = () => $('#fileProject').click();
 }
