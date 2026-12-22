@@ -36,18 +36,16 @@ function devFixBtn(s, what, ctx) {
   if (sugQueued(s, it)) return ` <a href="#" class="badge ok" data-devfixgo title="Waiting in the install wizard – open it to push">✓ in wizard</a>`;
   return ` <button class="btn sm fixmini" data-devfix="${s.id}|${what}" title="${esc(what === 'cfg' ? 'Save the running-config – adds it to the install wizard' : it.title + ' – adds the fix to the install wizard')}">fix</button>`;
 }
-function renderSwitches(pg) {
-  const id = curInst(); const R = rootInfo();
-  let sctx = null; const ctx = () => (sctx ||= sugSiteCtx(site().id));
-  const rows = siteSw().filter(s => !ui.filter || (s.hostname + ' ' + s.ip + ' ' + s.model).toLowerCase().includes(ui.filter.toLowerCase()));
-  const cols = [
-    { k: '_x', h: `<input type="checkbox" id="swAll" title="Select all shown" ${rows.length && rows.every(r => ui.multi.has(r.id)) ? 'checked' : ''}>`, v: () => '', html: s => `<input type="checkbox" data-pick="${s.id}" ${ui.multi.has(s.id) ? 'checked' : ''}>` },
+/** the fields of a device: the table columns and opened cards on the Devices page, and the device window on the topology.
+    win: the device window, where the running-config is only in the right-click menu */
+function devCols(ctx, win) {
+  const id = curInst(), R = rootInfo();
+  return [
     { k: 'h', h: 'Hostname', v: s => s.hostname, html: s => { const p = pendGet(s, 'hostname', '', 'value'); return `<input type="text" data-id="${s.id}" data-f="hostname" value="${esc(p ? p.to : s.hostname)}"${lockAttr(s, 'hostname')}${p ? ` class="pendv" title="pending on the switch: ${esc(s.hostname)} → ${esc(p.to)}"` : ''}>`; } },
     { k: 'ip', h: 'Mgmt IP', v: s => s.ip, sv: s => (s.ip || '').split('.').map(x => x.padStart(3, '0')).join('.'), html: s => { const p = pendGet(s, 'ip', '', 'value'); return `<input type="text" data-id="${s.id}" data-f="ip" value="${esc(p ? p.to : s.ip || '')}" placeholder="–" style="font-family:var(--mono)"${lockAttr(s, 'ip')}${p ? ` class="pendv" title="pending on the switch: ${esc(s.ip)} → ${esc(p.to)}"` : ''}>`; } },
     { k: 'v', h: 'Vendor', v: s => s.vendor, html: s => s.data && !s.stub ? `<span title="Read from the switch – collect again to update">${esc(VENDORS[s.vendor] || s.vendor || '–')}</span>` : `<select data-id="${s.id}" data-f="vendor">${Object.entries(VENDORS).map(([k, v]) => `<option value="${k}" ${s.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}<option value="" ${!s.vendor ? 'selected' : ''}>–</option></select>` },
     { k: 'm', h: 'Model', v: s => s.model, html: s => s.data && !s.stub && s.model ? `<span class="mono" title="Read from the switch – collect again to update">${esc(s.model)}</span>` : `<input type="text" data-id="${s.id}" data-f="model" value="${esc(s.model || '')}">` },
     { k: 'mn', h: 'Model name', v: s => modelName(s) },
-    { k: 'r', h: 'Role', v: s => s.role, html: s => `<select data-id="${s.id}" data-f="role">${ROLES.map(r => `<option ${s.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select>` },
     { k: 'ty', h: 'Type', v: s => s.kind || 'switch', html: s => `<select data-id="${s.id}" data-f="kind">${[['switch', 'Switch'], ['router', 'Router/GW'], ['firewall', 'Firewall'], ['ap', 'Access point']].map(([k, l]) => `<option value="${k}" ${(s.kind || 'switch') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` },
     ...(APP ? [{ k: 'lg', h: 'Login', v: s => credFor(s.ip)?.user || '', html: s => s.ip ? `<a href="#" data-login="${s.id}">${loginLabel(s)}</a>` : '' }] : []),
     { k: 'sn', h: 'Serial', v: s => devSerial(s), html: s => `<span class="mono">${esc(devSerial(s))}</span>` },
@@ -60,30 +58,60 @@ function renderSwitches(pg) {
     { k: 'ck', h: 'Clock deviation', v: s => s.data?.time?.driftSec ?? null, html: s => { const d = driftInfo(s); return !d ? '' : `<span class="nowrap"><span class="flag ${d.bad ? 'crit' : d.warn ? 'warn' : 'ok'}">${d.bad ? '⚑ ' : ''}${d.sec > 0 ? '+' : d.sec < 0 ? '−' : '±'}${fmtSec(d.sec).trim()}</span>${devFixBtn(s, 'clock', ctx)}</span>`; } },
     { k: 'ntp', h: 'NTP', v: s => s.data?.time?.ntp?.synced, html: s => { const n = s.data?.time?.ntp; if (!n) return ''; return !n.servers?.length ? '<span class="flag warn">none</span>' : n.synced === true ? '<span class="flag ok">synced</span>' : n.synced === false ? '<span class="flag warn">not synced</span>' : '<span class="dim">configured</span>'; } },
     { k: 'cf', h: 'Config', v: s => ({ diff: 0, unknown: 1, same: 2, '': 3 })[cfgState(s)], html: s => { const st = cfgState(s); if (!st) return '';
-      return `${st === 'diff' ? '<a href="#" data-cfgdiff="' + s.id + '"><span class="flag crit" title="running-config ≠ startup-config: write memory">⚑ not saved</span></a>' + devFixBtn(s, 'cfg', ctx) : st === 'same' ? '<span class="flag ok">saved</span>' : '<span class="flag">not checked</span>'}${s.data?.cfgId ? ` <a href="#" data-cfgv="${s.id}" title="View running-config">view</a> · <a href="#" data-cfgd="${s.id}" title="Download running-config">⤓</a>` : ''}`; } },
+      return `${st === 'diff' ? '<a href="#" data-cfgdiff="' + s.id + '"><span class="flag crit" title="running-config ≠ startup-config: write memory">⚑ not saved</span></a>' + devFixBtn(s, 'cfg', ctx) : st === 'same' ? '<span class="flag ok">saved</span>' : '<span class="flag">not checked</span>'}${s.data?.cfgId && !win ? ` <a href="#" data-cfgv="${s.id}" title="View running-config">view</a> · <a href="#" data-cfgd="${s.id}" title="Download running-config">⤓</a>` : ''}`; } },
     { k: 'c', h: 'Collected', v: s => s.data?.collected || s.importedAt || '', html: s => esc((s.data?.collected || s.importedAt || '').slice(0, 16).replace('T', ' ')) },
+  ];
+}
+const NOTES_COL = { k: 'no', h: 'Notes', v: s => s.notes || '', html: s => `<input type="text" data-id="${s.id}" data-f="notes" value="${esc(s.notes || '')}" placeholder="–">` };
+const devField = (h, html, wide) => `<div class="df${wide ? ' w2' : ''}"><label>${h}</label><div>${html}</div></div>`;
+/** the fields and links made by devCols. o.redraw: draw the page or window again, o.renamed: a new name or IP was stored,
+    o.stored: another field was stored */
+function devFieldBind(root, o) {
+  $$('[data-f]', root).forEach(inp => inp.onchange = () => {
+    const s = swById(inp.dataset.id), f = inp.dataset.f; if (!s) return;
+    if (fieldLocked(s, f)) { toast(esc(devLocked(s)), { err: true }); return o.redraw(); }
+    if (f === 'hostname' || (f === 'ip' && chgIpOk(s))) { editHostOrIp(s, f, inp.value, o.renamed); return; }
+    if (f === 'ip') { if (!setIpByHand(s, inp.value)) { inp.value = s.ip || ''; return; } } else s[f] = inp.value.trim();
+    o.stored(s, f);
+  });
+  $$('[data-devfix]', root).forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); const [sid, what] = b.dataset.devfix.split('|'), s = swById(sid), it = devFixItem(s, what, o.ctx); if (it) sugAddDialog(s, [it], it.title); });
+  $$('[data-devfixgo]', root).forEach(a => a.onclick = e => { e.preventDefault(); e.stopPropagation(); wizSt().do.pending = true; go('push'); });
+  $$('a[data-cfgdiff]', root).forEach(a => a.onclick = e => { e.preventDefault(); showCfgDiff(swById(a.dataset.cfgdiff)); });
+  $$('[data-login]', root).forEach(a => a.onclick = e => { e.preventDefault(); loginDialog(swById(a.dataset.login), o.redraw); });
+}
+const devSubline = s => [s.ip, modelName(s) || s.model, VENDORS[s.vendor] || ''].filter(Boolean).map(esc).join(' · ') || 'no management IP yet';
+/** what needs to be seen first about a device: root, collected, not saved, clock, ping, pending changes */
+function devBadges(s, ctx) {
+  const np = s.data && !s.stub ? pendFor(s).length : 0, ping = APP && s.ip && PING[s.ip], d = driftInfo(s);
+  return `${rootInfo().sw?.id === s.id ? '<span class="badge warn">STP root</span>' : ''}${s.stub ? '<span class="badge">LLDP discovered</span>' : s.data ? '<span class="badge ok">collected</span>' : '<span class="badge info">manual</span>'}${fortiBadge(s) || ''}
+        ${cfgState(s) === 'diff' ? '<span class="flag crit" title="running-config ≠ startup-config: write memory">⚑ not saved</span>' + devFixBtn(s, 'cfg', ctx) : ''}${d?.bad ? '<span class="flag crit">clock off</span>' + devFixBtn(s, 'clock', ctx) : ''}
+        ${ping ? (ping.ms >= 0 ? `<span class="flag ok">${ping.ms} ms</span>` : '<span class="flag crit">no reply</span>') : ''}${np ? `<span class="badge warn" title="Interface changes waiting in the Install wizard">${np} pending</span>` : ''}`;
+}
+function renderSwitches(pg) {
+  const id = curInst(); const R = rootInfo();
+  let sctx = null; const ctx = () => (sctx ||= sugSiteCtx(site().id));
+  const rows = siteSw().filter(s => !ui.filter || (s.hostname + ' ' + s.ip + ' ' + s.model).toLowerCase().includes(ui.filter.toLowerCase()));
+  const cols = [
+    { k: '_x', h: `<input type="checkbox" id="swAll" title="Select all shown" ${rows.length && rows.every(r => ui.multi.has(r.id)) ? 'checked' : ''}>`, v: () => '', html: s => `<input type="checkbox" data-pick="${s.id}" ${ui.multi.has(s.id) ? 'checked' : ''}>` },
+    ...devCols(ctx),
     { k: 'a', h: '', v: () => '', html: s => `<span class="row-acts"><a href="#" class="ia" data-goto="${s.id}" title="Show on topology" aria-label="Show on topology">${icon('topology')}</a>${fwOk(s) ? `<a href="#" class="ia" data-fwup="${s.id}" title="Update switch firmware…" aria-label="Update switch firmware">⬆</a>` : ''}<a href="#" class="ia danger" data-del="${s.id}" title="Remove" aria-label="Remove">${icon('close')}</a></span>` },
   ];
   const view = ui.devView === 'table' ? 'table' : 'cards';
   const open = (ui.devOpen ||= new Set());
   const rr = () => renderSwitches(pg);
-  // the fields of an opened card: every table column except the tick box and the row actions, plus notes
-  const fieldCols = [...cols.filter(c => !['_x', 'a'].includes(c.k)), { k: 'no', h: 'Notes', v: s => s.notes || '', html: s => `<input type="text" data-id="${s.id}" data-f="notes" value="${esc(s.notes || '')}" placeholder="–">` }];
+  const fieldCols = [...devCols(ctx), NOTES_COL];
   const sortable = cols.filter(c => !['_x', 'a'].includes(c.k));
   const st = ui.sort.sw || {};
   const cardHead = s => {
-    const np = s.data && !s.stub ? pendFor(s).length : 0, cf = cfgState(s), pg1 = APP && s.ip && PING[s.ip], d = driftInfo(s);
     return `<input type="checkbox" data-pick="${s.id}" ${ui.multi.has(s.id) ? 'checked' : ''} title="Select (shift-click for a range)">
       <svg width="24" height="20" viewBox="0 0 28 28">${nodeIcon(s.kind || 'switch', VCOLOR[s.vendor || ''])}</svg>
-      <span class="dname"><a href="#" data-goto="${s.id}" title="Show on topology">${esc(s.hostname)}</a><small>${[s.ip, modelName(s) || s.model, VENDORS[s.vendor] || ''].filter(Boolean).map(esc).join(' · ') || 'no management IP yet'}</small></span>
-      <span class="cnt">${R.sw?.id === s.id ? '<span class="badge warn">STP root</span>' : ''}${s.stub ? '<span class="badge">LLDP discovered</span>' : s.data ? '<span class="badge ok">collected</span>' : '<span class="badge info">manual</span>'}${fortiBadge(s) || ''}
-        ${cf === 'diff' ? '<span class="flag crit" title="running-config ≠ startup-config: write memory">⚑ not saved</span>' + devFixBtn(s, 'cfg', ctx) : ''}${d?.bad ? '<span class="flag crit">clock off</span>' + devFixBtn(s, 'clock', ctx) : ''}
-        ${pg1 ? (pg1.ms >= 0 ? `<span class="flag ok">${pg1.ms} ms</span>` : '<span class="flag crit">no reply</span>') : ''}${np ? `<span class="badge warn" title="Interface changes waiting in the Install wizard">${np} pending</span>` : ''}
+      <span class="dname"><a href="#" data-goto="${s.id}" title="Show on topology">${esc(s.hostname)}</a><small>${devSubline(s)}</small></span>
+      <span class="cnt">${devBadges(s, ctx)}
         <span class="row-acts">${fwOk(s) ? `<a href="#" class="ia" data-fwup="${s.id}" title="Update switch firmware…" aria-label="Update switch firmware">⬆</a>` : ''}<a href="#" class="ia danger" data-del="${s.id}" title="Remove" aria-label="Remove">${icon('close')}</a></span></span>`;
   };
   const cardBody = s => `<div class="dacts"><button class="btn sm" data-goto="${s.id}">${icon('topology')}<span>Show on topology</span></button>${APP && s.ip ? `<button class="btn sm" data-col1="${s.id}">⟳ Collect now</button>` : ''}${fwOk(s) ? `<button class="btn sm" data-fwup="${s.id}">⬆ Update firmware…</button>` : ''}${APP && s.data && !s.stub ? `<button class="btn sm" data-hist1="${s.id}">${icon('history')}<span>Config history</span></button>` : ''}</div>
     <div class="dsec">Device</div>
-    <div class="dgrid">${fieldCols.map(c => { const h = c.html ? c.html(s) : esc(c.v(s) ?? ''); return `<div class="df"><label>${c.h}</label><div>${h === '' || h == null ? '<span class="dim">–</span>' : h}</div></div>`; }).join('')}</div>
+    <div class="dgrid">${fieldCols.map(c => { const h = c.html ? c.html(s) : esc(c.v(s) ?? ''); return devField(c.h, h === '' || h == null ? '<span class="dim">–</span>' : h); }).join('')}</div>
     <div class="dsec">Interfaces</div>
     ${s.data && !s.stub ? devIfaceHtml(s) : `<p class="muted" style="margin:0">${s.stub ? 'Seen via LLDP only – give it a management IP and collect it to see its interfaces.' : 'Collect this device to see and change its interfaces.'}</p>`}`;
   const cardsHtml = () => sortRows('sw', rows, cols).map(s => `<details class="igrp dcard" data-dc="${s.id}" ${open.has(s.id) ? 'open' : ''}><summary>${cardHead(s)}</summary><div class="ibody">${open.has(s.id) ? cardBody(s) : ''}</div></details>`).join('') || '<p class="muted">No devices match.</p>';
@@ -129,14 +157,10 @@ function renderSwitches(pg) {
   $$('[data-hist1]', pg).forEach(b => b.onclick = () => cfgHistDialog(swById(b.dataset.hist1)));
   devIfaceBind(pg, rr);
   $('#swFilter').oninput = e => { ui.filter = e.target.value; renderSwitches(pg); const f = $('#swFilter'); f.focus(); f.setSelectionRange(f.value.length, f.value.length); };
-  $$('[data-f]', pg).forEach(inp => inp.onchange = () => { const s = swById(inp.dataset.id); if (fieldLocked(s, inp.dataset.f)) { toast(esc(devLocked(s)), { err: true }); return renderSwitches(pg); } if (inp.dataset.f === 'hostname' || (inp.dataset.f === 'ip' && chgIpOk(s))) { editHostOrIp(s, inp.dataset.f, inp.value, () => { renderSwitches(pg); renderSites(); }); return; } if (inp.dataset.f === 'ip') { if (!setIpByHand(s, inp.value)) { inp.value = s.ip || ''; return; } } else s[inp.dataset.f] = inp.value.trim(); if (inp.dataset.f === 'ip' || inp.dataset.f === 'vendor') { if (s.stub && s.ip) { /* keep stub until collected */ } } save(); renderSites(); });
+  devFieldBind(pg, { ctx, redraw: rr, renamed: () => { rr(); renderSites(); }, stored: () => { save(); renderSites(); } });
   $$('[data-cfgv]', pg).forEach(a => a.onclick = e => { e.preventDefault(); showConfig(swById(a.dataset.cfgv)); });
   $$('[data-cfgd]', pg).forEach(a => a.onclick = e => { e.preventDefault(); downloadConfig(swById(a.dataset.cfgd)); });
-  $$('[data-devfix]', pg).forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); const [sid, what] = b.dataset.devfix.split('|'), s = swById(sid), it = devFixItem(s, what, ctx); if (it) sugAddDialog(s, [it], it.title); });
-  $$('[data-devfixgo]', pg).forEach(a => a.onclick = e => { e.preventDefault(); e.stopPropagation(); wizSt().do.pending = true; go('push'); });
-  $$('[data-cfgdiff]', pg).forEach(a => a.onclick = e => { e.preventDefault(); showCfgDiff(swById(a.dataset.cfgdiff)); });
   $$('[data-del]', pg).forEach(a => a.onclick = e => { e.preventDefault(); deleteSwitch(a.dataset.del).then(() => {}); });
-  $$('[data-login]', pg).forEach(a => a.onclick = e => { e.preventDefault(); loginDialog(swById(a.dataset.login), () => renderSwitches(pg)); });
   $('#bulkAdd').onclick = () => modal({ title: 'Paste switches', width: 640, body: `<p class="muted" style="margin-top:0">One per line: <code>hostname, ip, vendor</code> (vendor: cisco, ciscosb, aruba, arubacx, fortinet, comware, juniper, extreme, voss). Columns may also be separated by tabs or semicolons – pasting from Excel works.</p><textarea id="bulkTa" rows="12" placeholder="SW-CORE-01, 10.10.0.1, arubacx&#10;SW-ACC-01, 10.10.0.11, aruba"></textarea>`,
     buttons: [{ label: 'Cancel' }, { label: 'Add', cls: 'primary', onClick: bg => {
       const lines = $('#bulkTa', bg).value.split(/\n/).map(l => l.split(/[,;\t]/).map(x => x.trim())).filter(x => x[0]);
@@ -494,6 +518,7 @@ document.addEventListener('keydown', e => {
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && ['topology', 'switches'].includes(ui.tab)) { e.preventDefault(); selectIds(siteSw().map(s => s.id), false); if (ui.tab === 'topology') { drawTopo(); renderPanel(); } else renderMain(); return; }
   if (e.key === 'Escape' && ui.multi.size) { ui.sel = null; ui.multi.clear(); if (ui.tab === 'topology') { drawTopo(); renderPanel(); } else renderMain(); return; }
+  if (e.key === 'Escape' && ui.panelBig && ui.tab === 'topology') { setPanelBig(false); return; }
   if (e.key === 'Escape') { if (ui.linkMode || ui.bgEdit) { ui.linkMode = false; ui.linkFrom = null; ui.bgEdit = false; render(); } else if (ui.sel) { ui.sel = null; drawTopo(); renderPanel(); } }
   if ((e.key === 'Delete' || e.key === 'Backspace') && ui.sel && ui.tab === 'topology') {
     if (ui.sel.type === 'multi') deleteDevices(multiList().map(s => s.id));
