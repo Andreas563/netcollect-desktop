@@ -23,6 +23,20 @@ function stpSpeedMb(S, port) {
   return /g/.test(v) ? n * 1000 : /m/.test(v) || n >= 10 ? n : n * 1000;
 }
 const stpSpeedTxt = mb => mb == null ? '' : mb >= 1000 ? `${mb / 1000 >= 1 ? Math.round(mb / 100) / 10 : mb / 1000}G`.replace('.0G', 'G') : `${mb}M`;
+/** how a cable is drawn by its speed: from this many Mbit/s, line width, colour while forwarding (teal, slightly greener when slow and bluer when fast) */
+const CABLE_SPEED = [[100000, 7.6, '#5a8be6'], [40000, 6.6, '#4f93e0'], [25000, 5.6, '#4699d8'], [10000, 4.6, '#3f9fcf'], [2500, 3.3, '#3eabba'], [1000, 2.3, '#3fb6a8'], [100, 1.2, '#5dba90'], [0, 0.9, '#72bb80']];
+const CABLE_NOSPEED = { mb: null, w: 2.2, col: '#3fb6a8' };
+/** speed from the collected interface data of either end; without it the cable keeps the standard line */
+function cableSpeed(l) {
+  const mb = stpSpeedMb(swById(l.a.sw), l.a.port) || stpSpeedMb(swById(l.b.sw), l.b.port);
+  if (!mb) return CABLE_NOSPEED;
+  const [, w, col] = CABLE_SPEED.find(x => mb >= x[0]); return { mb, w, col };
+}
+/** the speeds that are in use on these cables, for the legend */
+function cableSpeedLegend(links, k = 1, col = '') {
+  const seen = new Map(); for (const l of links) { const c = cableSpeed(l); if (c.mb) seen.set(c.mb, c); }
+  return [...seen.values()].sort((a, b) => a.mb - b.mb).map(c => `<span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="${col || c.col}" stroke-width="${(c.w * k).toFixed(1)}"/></svg>${stpSpeedTxt(c.mb)}</span>`).join('');
+}
 function stpIdent(S) {
   if (!S.data || S.stub) return { key: 'unknown', label: 'Not collected' };
   const r = S.data.region || {}, proto = (S.data.stp?.protocol || '').toUpperCase();

@@ -82,7 +82,7 @@ function dioPanel(n) {
 /**
  * pages: [{ name, title, subtitle, nodes, links, groups, bg }]
  *   node:  { id, x, y, name, lines: [text], vendor, kind, l3, stub, root, sku, model, badge }
- *   link:  { id, a, b, aPort, bPort, aRole, bRole, state: fwd|blocked|down|none, label, via: [x, y] | null, width }
+ *   link:  { id, a, b, aPort, bPort, aRole, bRole, state: fwd|blocked|down|none, label, via: [x, y] | null, width, color (by speed) }
  *   group: { name, ids: [node ids], pair: bool }
  *   bg:    { img (data URL), x, y, w, h, opacity }
  * opts: { panels, ports, roles, legend, map }
@@ -147,7 +147,7 @@ function drawioXml(pages, opts = {}) {
     // ---- cables
     for (const l of pg.links) {
       if (!icon[l.a] || !icon[l.b]) continue;
-      const col = DIO_LINK[l.state] || DIO_LINK.none;
+      const col = l.color || DIO_LINK[l.state] || DIO_LINK.none;
       const dash = l.state === 'blocked' ? 'dashed=1;dashPattern=8 6;' : l.state === 'down' ? 'dashed=1;dashPattern=2 4;' : '';
       const id = nid('c');
       const pts = l.via ? `<Array as="points"><mxPoint x="${X(l.via[0] * DIO_K)}" y="${Y(l.via[1] * DIO_K)}"/></Array>` : '';
@@ -220,7 +220,7 @@ function dioPage(sid, o) {
     const down = [pa, pb].some(p => p && (p.state === 'Down' || p.role === 'Disabled'));
     const roles = !(endDev(A) || endDev(B));
     out.push({ id: l.id, a: A.id, b: B.id, aPort: l.a.port, bPort: l.b.port, aRole: roles ? letter(pa) : '', bRole: roles ? letter(pb) : '',
-      state: pa || pb ? (blocked ? 'blocked' : down ? 'down' : 'fwd') : 'none', label: l.label || l.media || '', via, width: l.src === 'l3' ? 1.5 : 2,
+      state: pa || pb ? (blocked ? 'blocked' : down ? 'down' : 'fwd') : 'none', label: l.label || l.media || '', via, width: l.src === 'l3' ? 1.5 : cableSpeed(l).w, color: (pa || pb) && !blocked && !down && cableSpeed(l).mb ? cableSpeed(l).col : null,
       tip: `${A.hostname} ${l.a.port || ''} ↔ ${B.hostname} ${l.b.port || ''}${pa ? `\n${A.hostname}: ${pa.role} / ${pa.state}` : ''}${pb ? `\n${B.hostname}: ${pb.role} / ${pb.state}` : ''}` });
   }
   const groups = [];

@@ -224,7 +224,7 @@ function renderTopology(m) {
           text{font-family:${TH().font}}
           .pl{font-family:Consolas,ui-monospace,monospace;font-size:10.5px;fill:${TH().pl};paint-order:stroke;stroke:${TH().plStroke};stroke-width:3px}
           .plp rect{fill:${TH().node};stroke:${TH().nodeStroke};stroke-width:1}.plp .pl{stroke:none;font-size:10px}
-          .lkg .ln{transition:stroke-width .1s}.lkg:hover .ln{stroke-width:3.4px}
+          .lkg .ln{transition:stroke-width .1s}.lkg:hover .ln{stroke-width:calc(var(--w) + 1.2px)}
         </style>
         <g id="vp"><defs><filter id="ndShadow" x="-20%" y="-20%" width="140%" height="160%"><feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#000" flood-opacity="${TH().canvas === '#f3f5f8' ? '.12' : '.35'}"/></filter></defs><g id="gbg"><image id="bgImg" preserveAspectRatio="none"/><rect id="bgEdge" fill="none" stroke="#3fb6a8" stroke-dasharray="8 6" stroke-width="2"/></g><g id="glinks"></g><g id="gend"></g><g id="gnodes"></g></g>
       </svg>
@@ -232,7 +232,7 @@ function renderTopology(m) {
       <div class="mapdock">
         <div class="minimap" id="minimap" ${setting('minimap', true) ? '' : 'hidden'}><svg id="mmSvg"><g id="mmContent"></g><rect id="mmView"/></svg></div>
         <div class="zoomctl">
-          <button id="zIn" title="Zoom in (mouse wheel)" aria-label="Zoom in">${icon('plus')}</button>
+          <button id="zIn" title="Zoom in (mouse wheel, or pinch on the touchpad)" aria-label="Zoom in">${icon('plus')}</button>
           <button id="zPct" title="Zoom to 100 %">100%</button>
           <button id="zOut" title="Zoom out" aria-label="Zoom out">${icon('minus')}</button>
           <button id="tbFit" title="Zoom to fit everything" aria-label="Fit">${icon('fit')}</button>
@@ -394,7 +394,9 @@ function onWheel(e) {
   e.preventDefault();
   const s = site(), v = s.view; const r = $('#svg').getBoundingClientRect();
   const mx = e.clientX - r.left, my = e.clientY - r.top;
-  const k = Math.min(4, Math.max(0.08, v.k * Math.exp(-e.deltaY * 0.0015)));
+  // a pinch on a touchpad arrives as Ctrl + wheel in small steps: follow the fingers; one step is never more than a notch of a mouse wheel
+  const step = e.ctrlKey ? Math.max(-0.15, Math.min(0.15, e.deltaY * 0.01)) : e.deltaY * 0.0015;
+  const k = Math.min(4, Math.max(0.08, v.k * Math.exp(-step)));
   v.x = mx - (mx - v.x) * k / v.k; v.y = my - (my - v.y) * k / v.k; v.k = k;
   applyView(); clearTimeout(onWheel.t); onWheel.t = setTimeout(save, 400);
 }
@@ -500,17 +502,20 @@ function drawTopo() {
     if (blocked && setting('hideBlocked', false)) continue;
     const down = [pa, pb].some(p => p && (p.state === 'Down' || p.role === 'Disabled'));
     const known = pa || pb;
-    let col = known ? (blocked ? '#e5574f' : down ? '#5f6f80' : '#3fb6a8') : '#6b7785';
-    let width = 2.2;
+    const sp = cableSpeed(l);
+    let col = known ? (blocked ? '#e5574f' : down ? '#5f6f80' : sp.col) : '#6b7785';
+    let width = sp.w;
     if (ui.colorBy === 'tc') { const t = Math.max(pa?.tcnRx || 0, pb?.tcnRx || 0, pa?.tcnTx || 0, pb?.tcnTx || 0); width = 1.5 + Math.min(7, Math.log10(1 + t) * 1.4); if (t > 0) col = tcColor(t); }
     // only blocked (dashed) and down (dotted) cables are not solid lines
-    const dash = blocked ? '7 6' : down ? '2 4' : '';
+    const wide = Math.max(0, width - 2.2);   // the round ends of a thick line fill the gaps, so the gaps grow with it
+    const dash = blocked ? `${7 + wide} ${6 + wide * 1.6}` : down ? `2 ${4 + wide * 1.6}` : '';
     const isSel = sel?.type === 'link' && sel.id === l.id;
     const d = `M${A.x},${A.y} Q${cx},${cy} ${B.x},${B.y}`;
     L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}">
       <path d="${d}" stroke="transparent" stroke-width="14" fill="none"/>
+      <title>${esc(A.hostname)} ${esc(l.a.port || '')} ↔ ${esc(B.hostname)} ${esc(l.b.port || '')}${sp.mb ? ' · ' + stpSpeedTxt(sp.mb) : ''}</title>
       ${isSel ? `<path d="${d}" stroke="#3fb6a8" stroke-opacity=".35" stroke-width="${width + 7}" fill="none"/>` : ''}
-      <path class="ln" d="${d}" stroke="${col}" stroke-width="${width}" fill="none" ${dash ? `stroke-dasharray="${dash}"` : ''} stroke-linecap="round"/>
+      <path class="ln" style="--w:${width.toFixed(1)}px" d="${d}" stroke="${col}" stroke-width="${width}" fill="none" ${dash ? `stroke-dasharray="${dash}"` : ''} stroke-linecap="round"/>
       ${l.label || l.media ? `<text x="${hx}" y="${hy - 9}" text-anchor="middle" class="pl" style="fill:#8a9aab">${esc(l.label || l.media)}</text>` : ''}
       <circle class="hdl" data-handle="${l.id}" cx="${hx}" cy="${hy}" r="6" fill="#0e1318" stroke="#3fb6a8" stroke-width="2" style="cursor:move"><title>Drag to bend the cable · double-click to straighten</title></circle>
     </g>`;
@@ -585,6 +590,7 @@ function drawTopo() {
     <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#e5574f" stroke-width="2.5" stroke-dasharray="6 4"/></svg>Blocking</span>
     <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#6b7785" stroke-width="2.2"/></svg>No STP data</span>
     <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#5f6f80" stroke-width="2" stroke-dasharray="2 4"/></svg>Down</span>
+    ${ui.colorBy === 'tc' ? '' : cableSpeedLegend(links)}
     ${badgeOn('bRoles') ? '<span><b style="color:#e3a83f">R</b> root port</span><span><b style="color:#3fb6a8">D</b> designated</span><span><b style="color:#e5574f">A</b> alternate</span>' : ''}
     <span class="dim">Instance ${esc(id)}${R.mac ? ' · root ' + esc(R.sw ? R.sw.hostname : R.mac) : ''}</span>`;
 }
@@ -872,6 +878,7 @@ function panelLink(el, l) {
     <div>LLDP</div><div>${n ? esc((n.sysName || n.chassis) + ' ' + (n.portId || '')) : '<span class="muted">nothing seen</span>'}</div></div></div>`; };
   el.innerHTML = `<div class="panel-inner"><button class="btn ghost sm x" onclick="ui.sel=null;drawTopo();renderPanel()">✕</button>
     <h2>Cable</h2><div class="muted" style="font-size:12px">${l.src === 'manual' ? 'Drawn by hand' : 'Discovered via LLDP'}${l.media ? ' · ' + esc(l.media) : ''}${l.label ? ' · ' + esc(l.label) : ''}</div>
+    <div class="kv" style="margin:8px 0 0"><div>Speed</div><div>${stpSpeedTxt(cableSpeed(l).mb) || '<span class="muted">not known – collect the interface status</span>'}</div></div>
     ${end(A, l.a)}${end(B, l.b)}
     <div class="sec row"><button class="btn sm" id="lEdit">Edit ports / label</button><button class="btn sm" id="lStraight">Straighten</button><button class="btn sm danger" id="lDel">Delete cable</button></div>
     <p class="muted" style="font-size:12px">Drag the round handle in the middle of a cable to route it around other devices.</p></div>`;
