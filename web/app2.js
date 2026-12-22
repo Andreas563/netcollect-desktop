@@ -905,7 +905,7 @@ function panelLink(el, l) {
 }
 
 /* ---------- interfaces ---------- */
-const SEVBG = { crit: '#3a1c1c', warn: '#33291a' };
+const SEVBG = { crit: 'color-mix(in srgb,var(--red) 18%,transparent)', warn: 'color-mix(in srgb,var(--amber) 15%,transparent)' };   // readable in light and dark themes
 function ifRowCells(o) {
   // zero / off values are left empty so the eye goes straight to problems; "no DOM" stays on SFP ports
   const opt = o.rxPower != null || o.txPower != null ? `${o.rxPower ?? '–'} / ${o.txPower ?? '–'}` : (o.fiber ? 'no DOM' : '');
