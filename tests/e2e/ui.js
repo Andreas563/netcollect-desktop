@@ -98,6 +98,20 @@ test('back: to the same device, place and site, with the button, the mouse and t
   await end();
 });
 
+test('the right-click menu of the browser opens in text fields only', async () => {
+  const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
+  await p.evaluate(() => { ui.pingWin = false; ui.sel = null; go('topology'); fit(); window.CM = []; window.addEventListener('contextmenu', e => CM.push([!!e.target.closest('#ctxMenu'), e.defaultPrevented])); }); await sleep(500); await shut();
+  const right = async (x, y) => { await p.evaluate(() => { CM.length = 0; }); await p.mouse.click(x, y, { button: 'right' }); await sleep(200); return p.evaluate(() => CM); };
+  const mid = async sel => { const b = await p.locator(sel).first().boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+  // low in the window our menu moves up and lies under the pointer; Windows sends contextmenu only then, so click there once more
+  const [x, y] = await p.evaluate(() => { const s = siteSw()[0], r = document.querySelector('#svg').getBoundingClientRect(), v = site().view; v.x = 300 - s.x * v.k; v.y = r.height - 60 - s.y * v.k; applyView(); document.querySelectorAll('#legend, #minimap').forEach(e => { e.hidden = true; }); return [r.left + 300, r.top + r.height - 60]; });
+  assert.deepStrictEqual(await right(x, y), [[false, true]], 'on a device'); assert(await p.evaluate(([x, y]) => !!document.elementFromPoint(x, y).closest('#ctxMenu'), [x, y]), 'the menu is under the pointer');
+  assert.deepStrictEqual(await right(x, y), [[true, true]], 'on our own menu'); await p.evaluate(() => hideCtx());
+  assert.deepStrictEqual(await right(...await mid('#nav [data-tab=switches]')), [[false, true]], 'on the page tabs');
+  await p.evaluate(() => { const i = document.createElement('input'); i.id = 'cmText'; i.style = 'position:fixed;left:400px;top:300px;z-index:9999'; document.body.append(i); });
+  assert.deepStrictEqual(await right(...await mid('#cmText')), [[false, false]], 'in a text field'); await end();
+});
+
 /** the four simulated switches collected by the program and drawn in the page */
 async function site(opt) {
   const o = await open(), { A, p, shut } = o, C = campus(`127.0.${++net}`, opt), l = Object.values(C); for (const s of l) await s.listen();
