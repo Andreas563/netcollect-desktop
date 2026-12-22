@@ -215,7 +215,7 @@ jobs:
 
       - name: Verify the signature with OpenSSL
         run: |
-          { printf '302a300506032b6570032100' | xxd -r -p; base64 -d src-tauri/update-key.pub; } > "$RUNNER_TEMP/pub.der"
+          { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; base64 -d src-tauri/update-key.pub; } > "$RUNNER_TEMP/pub.der"
           base64 -d release/update-manifest.sig > "$RUNNER_TEMP/sig"
           openssl pkeyutl -verify -pubin -keyform DER -inkey "$RUNNER_TEMP/pub.der" -rawin -in release/update-manifest.txt -sigfile "$RUNNER_TEMP/sig"
 

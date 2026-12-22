@@ -17,3 +17,4 @@ known_hosts
 *.pfx.base64.txt
 nc-update-key*
 /tests/e2e/node_modules/
+__pycache__/
