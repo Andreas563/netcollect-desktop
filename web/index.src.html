@@ -19,7 +19,7 @@
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:13px/1.45 var(--sans)}
 button,input,select,textarea{font:inherit;color:inherit}
 a{color:var(--accent)}
-#app{display:grid;grid-template-rows:auto auto 1fr;height:100vh}
+#app{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto 1fr;height:100vh}
 header{display:flex;align-items:center;gap:14px;padding:8px 14px;background:var(--panel);border-bottom:1px solid var(--border)}
 .brand{display:flex;align-items:center;gap:9px;font-weight:650;letter-spacing:.2px;white-space:nowrap}
 .brand svg{flex:none}
@@ -71,7 +71,7 @@ body.pingwin header,body.pingwin nav{display:none!important}body.pingwin #app{gr
 h2{font-size:17px;margin:0 0 4px;font-weight:650}
 h3{font-size:14px;margin:18px 0 8px;font-weight:650}
 p.lead{color:var(--muted);margin:0 0 16px;max-width:900px}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
 .card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px 16px}
 .card h3{margin-top:0}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -150,9 +150,11 @@ aside.panel.closed{width:0;border:none}
 .modal .mh{padding:14px 18px;border-bottom:1px solid var(--border);font-weight:650;font-size:15px}
 .modal .mb{padding:14px 18px}
 .modal .mf{padding:12px 18px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px}
-.form{display:grid;grid-template-columns:140px 1fr;gap:8px 12px;align-items:center}
+.form{display:grid;grid-template-columns:140px minmax(0,1fr);gap:8px 12px;align-items:center}
 .form input,.form select,.form textarea{width:100%}
 .form input[type=checkbox]{width:auto}
+.form label.chk,.grid2 label.chk{white-space:normal;min-width:0}
+.form label.chk input,.grid2 label.chk input{flex:none}
 .toast{position:fixed;bottom:18px;right:18px;background:var(--panel2);border:1px solid var(--border2);border-left:4px solid var(--accent);padding:10px 14px;border-radius:8px;z-index:60;max-width:420px;box-shadow:0 10px 30px rgba(0,0,0,.4)}
 .toast.err{border-left-color:var(--red)}
 .steps{counter-reset:s;margin:0;padding:0;list-style:none}
