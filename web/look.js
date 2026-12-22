@@ -425,7 +425,7 @@ function nodeSvg(S, o) {
   // stacks and MC-LAG members get a coloured frame and a header line so they stand out
   const frame = st ? '#4fb3e8' : mc ? '#b79cf0' : null;
   const head = st ? `STACK · ${st.count} members (${st.tech})` : mc ? `STACK · ${mc.type}${mc.role ? ' ' + mc.role : ''}` : '';
-  const hy = head ? 15 : 0;
+  const hy = head ? 15 : 0, fh = fpBox(S)[1];   // fh: height of the front panels at the bottom of the box
   return `<g class="nd" data-node="${S.id}" transform="translate(${x},${y})" style="cursor:${ui.linkMode ? 'crosshair' : 'pointer'}" ${findDim(S) ? 'opacity=".18"' : S.stub ? 'opacity=".85"' : ''}>
     <defs>${ic.defs}</defs>
     ${frame ? `<rect x="-4" y="${LABEL_Y - 4}" width="${W + 8}" height="${H - LABEL_Y + 8}" rx="10" fill="none" stroke="${frame}" stroke-width="2" opacity=".85"/>` : ''}
@@ -436,10 +436,11 @@ function nodeSvg(S, o) {
     <g transform="translate(${ix},0)">${iconSvg}</g>
     <text x="${W / 2}" y="${LABEL_Y + 18 + hy}" text-anchor="middle" font-size="12.5" font-weight="700" fill="${th.text}">${esc(lines[0])}</text>
     ${lines.slice(1).map((l, i) => `<text x="${W / 2}" y="${LABEL_Y + 33 + hy + i * 14}" text-anchor="middle" font-size="${i ? 10 : 10.5}" fill="${i ? th.sub2 : th.sub}">${esc(l)}</text>`).join('')}
+    ${fpNodeSvg(S, W, H - fh, th)}
     ${tagSvg}${rightSvg}
     ${bad.length ? `<g transform="translate(-8,${LABEL_Y - 9})"><rect width="${String(bad.length).length * 7 + 26}" height="17" rx="8.5" fill="${bad.some(q => q.sev === 'crit') ? '#e5574f' : '#c98a2b'}"/><text x="${(String(bad.length).length * 7 + 26) / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⚠ ${bad.length}</text><title>${bad.length} interface(s) need attention</title></g>` : ''}
-    ${badgeOn('bPing') && S.ip && PING[S.ip] ? `<circle cx="${W - 10}" cy="${H - 10}" r="4.5" fill="${PING[S.ip].ms >= 0 ? '#3fcf8e' : '#e5574f'}" stroke="${th.canvas}" stroke-width="1.5"><title>${PING[S.ip].ms >= 0 ? 'Ping ' + PING[S.ip].ms + ' ms' : 'No ping reply'} (${new Date(PING[S.ip].t).toLocaleTimeString()})</title></circle>` : ''}
-    ${dr?.bad ? `<g transform="translate(-8,${H - 9})"><rect width="58" height="17" rx="8.5" fill="#e5574f"/><text x="29" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⏱ CLOCK</text><title>Clock is ${fmtSec(dr.sec).trim()} off</title></g>` : ''}
+    ${badgeOn('bPing') && S.ip && PING[S.ip] ? `<circle cx="${W - 10}" cy="${H - 10 - fh}" r="4.5" fill="${PING[S.ip].ms >= 0 ? '#3fcf8e' : '#e5574f'}" stroke="${th.canvas}" stroke-width="1.5"><title>${PING[S.ip].ms >= 0 ? 'Ping ' + PING[S.ip].ms + ' ms' : 'No ping reply'} (${new Date(PING[S.ip].t).toLocaleTimeString()})</title></circle>` : ''}
+    ${dr?.bad ? `<g transform="translate(-8,${H - 9 - fh - (fh ? 9 : 0)})"><rect width="58" height="17" rx="8.5" fill="#e5574f"/><text x="29" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⏱ CLOCK</text><title>Clock is ${fmtSec(dr.sec).trim()} off</title></g>` : ''}
     <title>${esc(S.hostname)}${S.ip ? '\n' + esc(S.ip) : ''}${st ? `\nStack (${st.tech}): ${st.count} members` : ''}${mc ? `\nStack (${mc.type}${mc.role ? ' ' + mc.role : ''})${mcPeer(S) ? ' with ' + mcPeer(S).hostname : ''}` : ''}${I ? `\nRoot port: ${I.rootPort || (isRoot ? '(root)' : '–')}\nTC: ${fmtN(I.tcCount)}` : ''}</title>
   </g>`;
 }

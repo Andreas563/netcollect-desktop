@@ -188,6 +188,7 @@ function renderTopology(m) {
             <div class="tb-pop" id="tbShowPop" hidden>
               <div class="tb-pop-h">On the drawing</div>
               <label class="chk"><input type="checkbox" id="tbPorts" ${ui.showPorts ? 'checked' : ''}>Port names on cables</label>
+              <label class="chk" title="The front of each switch with its active ports lit. Not shown in the Schematic layout."><input type="checkbox" id="tbFp" ${fpOn() ? 'checked' : ''}>Switch front panels</label>
               <label class="chk" title="Add access points found via LLDP to the drawing"><input type="checkbox" id="tbAps" ${setting('showAPs', true) ? 'checked' : ''}>Access points</label>
               <label class="chk"><input type="checkbox" id="tbEnd" ${ui.showEnd ? 'checked' : ''}>Other endpoints (LLDP)</label>
               <label class="chk"><input type="checkbox" id="tbMini" ${setting('minimap', true) ? 'checked' : ''}>Overview map</label>
@@ -262,6 +263,7 @@ function bindTopo() {
   if ($('#tbCollectAll')) $('#tbCollectAll').onclick = () => collectAll();
   $('#tbColor').onchange = e => { ui.colorBy = e.target.value; P.settings ||= {}; P.settings.colorBy = ui.colorBy; save(); drawTopo(); };
   $('#tbPorts').onchange = e => { ui.showPorts = e.target.checked; P.settings ||= {}; P.settings.showPorts = ui.showPorts; save(); drawTopo(); };
+  $('#tbFp').onchange = e => { P.settings ||= {}; P.settings.faceplates = e.target.checked; fpMakeRoom(); save(); drawTopo(); renderPanel(); };
   $('#tbEnd').onchange = e => { ui.showEnd = e.target.checked; drawTopo(); };
   $('#tbAps').onchange = e => { setShowAPs(e.target.checked); drawTopo(); renderSites(); renderNav(); };
   $('#tbBg').onclick = () => $('#fileBg').click();
@@ -480,6 +482,7 @@ function drawTopo() {
   if (!$('#svg')) return;
   applyView(); drawBg();
   if (schemOn()) return drawSchematic();
+  if (!drag) fpMakeRoom();
   const id = curInst(); const sws = siteSw(); const links = allLinks(); const R = rootInfo();
   const sel = ui.sel;
   // ---- links
@@ -586,6 +589,7 @@ function drawTopo() {
     <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#6b7785" stroke-width="2.2"/></svg>No STP data</span>
     <span><svg width="26" height="8"><line x1="0" y1="4" x2="26" y2="4" stroke="#5f6f80" stroke-width="2" stroke-dasharray="2 4"/></svg>Down</span>
     ${badgeOn('bRoles') ? '<span><b style="color:#e3a83f">R</b> root port</span><span><b style="color:#3fb6a8">D</b> designated</span><span><b style="color:#e5574f">A</b> alternate</span>' : ''}
+    ${fpOn() && sws.some(S => fpOf(S).length) ? fpLegend(['up', 'link']).replace('>Active<', '>Active port<') : ''}
     <span class="dim">Instance ${esc(id)}${R.mac ? ' · root ' + esc(R.sw ? R.sw.hostname : R.mac) : ''}</span>`;
 }
 function bbox() {
@@ -807,8 +811,10 @@ function panelSwitch(el, sw) {
     </div>
     <h2><span class="picon"><svg width="26" height="22" viewBox="0 0 28 28">${nodeIcon(sw.kind || 'switch', (!sw.kind || sw.kind === 'switch') ? VCOLOR[sw.vendor || ''] : null)}</svg></span>${esc(sw.hostname)} ${isRoot ? '<span class="badge warn">ROOT</span>' : ''}${sw.stub ? '<span class="badge">not collected</span>' : ''}${sw.rogue ? '<span class="badge crit">UNKNOWN</span>' : ''}</h2>
     <div class="muted" style="font-size:12px;margin-bottom:8px">${esc(kindName)}${sw.ip ? ' · ' + esc(sw.ip) : ''}${sw.vendor && VENDORS[sw.vendor] ? ' · ' + esc(VENDORS[sw.vendor]) : ''}${sw.model ? ' · ' + esc(sw.model) : ''}${modelName(sw) && modelName(sw) !== sw.model ? ' (' + esc(modelName(sw)) + ')' : ''}</div>
+    ${fpPanelHtml(sw)}
     ${panelOrder().map(k => S[k] || '').join('')}
   </div>`;
+  fpBind(el, sw);
   const acts = deviceActions(sw);
   $$('[data-act]', el).forEach(b => b.onclick = () => acts[+b.dataset.act].fn());
   bindCfgPanel(el, sw);
