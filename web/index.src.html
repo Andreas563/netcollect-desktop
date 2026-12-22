@@ -130,7 +130,7 @@ svg#svg.panning{cursor:grabbing}
 .hint{position:absolute;left:50%;top:58px;transform:translateX(-50%);background:#1f3a3a;border:1px solid var(--accent);color:#bff0e9;padding:6px 12px;border-radius:8px;z-index:6;font-size:12.5px}
 .empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
 .empty .card{pointer-events:auto;max-width:520px;text-align:center}
-aside.panel{width:560px;background:var(--panel);border-left:1px solid var(--border);overflow:auto;position:relative}
+aside.panel{width:560px;max-width:calc(100vw - 300px);background:var(--panel);border-left:1px solid var(--border);overflow:auto;position:relative}
 aside.panel.closed{width:0;border:none}
 .panel-inner{padding:14px 16px 30px}
 .panel h2{display:flex;align-items:center;gap:9px;word-break:break-all;margin-top:2px}

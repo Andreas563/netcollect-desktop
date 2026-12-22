@@ -101,6 +101,17 @@ test('topology: the device window shows the card of the Devices page and can be 
   await p.evaluate(id => { (ui.devOpen ||= new Set()).add(id); ui.devView = 'cards'; go('switches'); }, id); await sleep(200); const card = await labels(`[data-dc="${id}"]`); assert(card.includes('Hostname') && !card.includes('Role')); assert(await p.locator(`[data-dc="${id}"] [data-cfgv]`).count(), 'the Devices page keeps its link'); await end();
 });
 
+test('topology: closing the device window gives the drawing its full width back, also after the window was dragged wider', async () => {
+  const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
+  await p.evaluate(() => { ui.pingWin = false; ui.sel = null; go('topology'); }); await sleep(300); await shut();
+  const w = () => p.evaluate(() => Math.round(document.querySelector('#cw').getBoundingClientRect().width)), map = () => p.evaluate(() => document.querySelector('#mmView').getAttribute('width'));
+  const pick = () => p.evaluate(() => { ui.sel = { type: 'sw', id: siteSw().find(s => s.data).id }; drawTopo(); renderPanel(); }), full = await w(), all = await map(); assert.strictEqual(full, 1440);
+  await pick(); const b = await p.locator('#panel .presize').boundingBox(); await p.mouse.move(b.x + 2, 500); await p.mouse.down(); await p.mouse.move(b.x - 150, 500); await p.mouse.up(); assert(Math.abs(await w() - (b.x - 152)) < 4, 'dragged wider');
+  for (const close of [() => p.click('#pClose'), () => p.keyboard.press('Escape'), async () => { await p.click('.dwh [data-pbig]'); await p.click('#pClose'); }]) { await p.evaluate(() => document.activeElement?.blur()); await close(); assert.strictEqual(await w(), full, 'grey area left: ' + close); assert.strictEqual(await map(), all, 'the overview map'); await pick(); assert(await w() < full - 600, 'the chosen width is kept'); }
+  // a width chosen on a large screen leaves room for the drawing on a small one
+  await p.evaluate(() => { P.settings.panelW = 1800; renderPanel(); }); assert(await w() >= 290, 'no room for the drawing: ' + await w()); await end();
+});
+
 test('the suggestions number is shown under Devices only, not in the menu', async () => {
   const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
   const n = await p.evaluate(() => { const c = sugCounts(); return { want: String(c.urgent || c.rec), devices: String(siteSw().length) }; }); assert(+n.want > 0, 'the samples give suggestions');
