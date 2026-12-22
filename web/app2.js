@@ -52,9 +52,8 @@ function renderSites() {
     `<button class="btn ghost sm" id="addSite" title="Add a site">${icon('plus')}<span>Site</span></button>`;
 }
 function renderNav() {
-  const sc = sugCounts(); const c = sc.urgent, w = sc.rec;
   const on = k => ui.tab === k || (k === 'switches' && isDevSub(ui.tab));
-  $('#nav').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${on(k) ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>${c || w ? ` <span class="badge ${c ? 'crit' : 'warn'}" title="Suggestions: ${c} urgent, ${w} recommended">${c || w}</span>` : ''}` : ''}</button>`).join('') +
+  $('#nav').innerHTML = backBtn() + TABS.map(([k, l]) => `<button data-tab="${k}" class="${on(k) ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>` : ''}</button>`).join('') +
     `<span class="spacer"></span>` + (APP ? jobPill() : '') +
     `<button class="btn ghost sm" id="siteSettings" title="Rename the site or project, notes, delete the site">${icon('site')}<span>Site settings</span></button>`;
   const sn = $('#main .subnav'); if (sn) sn.outerHTML = devSubnav();
@@ -68,11 +67,11 @@ function renderMain() {
   if (ui.tab === 'import') { ui.tab = 'collect'; ui.impOpen = true; }
   if (!TABS.some(t => t[0] === ui.tab) && !HIDDEN_TABS.includes(ui.tab) && !(APP && ui.tab === 'creds') && ui.tab !== 'settings') ui.tab = 'topology';
   if (ui.tab === 'push' && !APP) ui.tab = 'topology';
-  pendBadge();
+  pendBadge(); backNote();
   if (ui.tab === 'topology') { ui._viewTab = 'topology'; return renderTopology(m); }
-  const oldView = $('.view', m), same = oldView && ui._viewTab === ui.tab, keepY = same ? oldView.scrollTop : 0; ui._viewTab = ui.tab;
+  const oldView = $('.view', m), same = oldView && ui._viewTab === ui.tab, goBack = BACK.restore, keepY = goBack ? goBack.y : same ? oldView.scrollTop : 0; ui._viewTab = ui.tab;
   // inner scroll boxes (the switch list, the job log, tables) keep their position too
-  const inner = same ? $$('.tbl-wrap, #cLog', m).map(e => e.scrollTop) : [];
+  const inner = goBack ? goBack.inner : same ? $$('.tbl-wrap, #cLog', m).map(e => e.scrollTop) : [];
   m.innerHTML = `<div class="view">${isDevSub(ui.tab) ? devSubnav() : ''}<div class="page" id="page"></div></div>`;
   const pg = $('#page');
   if (keepY || inner.some(Boolean)) {
@@ -689,6 +688,7 @@ function loadBgFile(file) {
 
 /* ---------- side panel ---------- */
 function renderPanel() {
+  backNote();
   const el = $('#panel'); if (!el) return;
   const sel = ui.sel;
   if (!sel) { el.classList.add('closed'); el.innerHTML = ''; return; }
