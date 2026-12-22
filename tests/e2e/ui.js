@@ -100,7 +100,7 @@ test('back: to the same device, place and site, with the button, the mouse and t
 
 /** the four simulated switches collected by the program and drawn in the page */
 async function site(opt) {
-  const o = await open(), { A, p, shut } = o, C = campus(`127.0.${++net}`, opt), l = Object.values(C); for (const s of l) await s.listen();
+  const o = await open(), { A, p, shut } = o, C = campus(`127.0.${++net}`, opt), l = Object.values(C); opt?.prep?.(l); for (const s of l) await s.listen();
   const j = await A.job((await A.api('/api/collect', { siteId: 's', siteName: 'E2E', username: 'admin', password: 'Sim-pw-1', hosts: l.map(s => ({ ip: s.ip, hostname: '', vendor: '' })) })).id); assert(j.items.every(x => x.status === 'done'), JSON.stringify(j.items));
   await p.setInputFiles('#fileLogs', j.outputs.map(x => ({ name: x.file, mimeType: 'text/plain', buffer: Buffer.from(x.text) }))); await sleep(1500); await shut();
   await p.evaluate(ips => { for (const s of P.switches) s.ip ||= ips[s.hostname]; site().loginUser = 'admin'; CRED.pw = 'Sim-pw-1'; save(true); }, Object.fromEntries(l.map(s => [s.hostname, s.ip])));
@@ -120,6 +120,29 @@ test('install wizard: a VLAN on Cisco, AOS-CX, Comware and ArubaOS-Switch', asyn
   for (const s of o.l) { assert(all77(s.running) && all77(s.saved), s.hostname + '\n' + s.text()); assert(!s.timer && !s.rollbacks, s.hostname + ': rollback'); }
   const n = o.l.map(s => s.log.length), q = await o.p.evaluate(() => { const w = wizSt(); return P.switches.map(s => wizPlan(s, w, [{ id: 77, name: 'TEST77' }], [])).filter(x => x.vl?.cmds?.length && !x.vl.block.length).map(x => x.S.hostname); });
   assert.deepStrictEqual(q, [], 'the page knows that the VLAN is there now'); assert.deepStrictEqual(o.l.map(s => s.log.length), n); await o.done();
+});
+test('install wizard: the switch table stays inside its panel, the job log is folded until a run starts', async () => {
+  // long VLAN lists, as on a real access switch
+  const o = await site({ minute: 6000, prep: l => { for (const s of l) { for (let v = 101; v < 260; v += 2) { s.running.vlans.set(v, 'V' + v); for (const t of s.trunks) s.running.ports.get(t.port).vlans.add(v); } s.saved = clone(s.running); } } }), { p } = o;
+  await p.evaluate(() => { ui.pingWin = false; const w = wizSt(); Object.assign(w, { do: { pending: false, vlans: true, custom: false, stats: false, fw: false }, vlans: [{ id: '77', name: 'TEST77' }] }); go('push'); });
+  const fit = () => p.evaluate(() => { const b = document.querySelector('.pushtbl').parentElement, r = b.getBoundingClientRect(), out = [...b.querySelectorAll('th, td, button, input, .mono')].filter(e => e.getBoundingClientRect().right > r.right + 1).map(e => e.tagName + ' ' + e.textContent.trim().slice(0, 30)); return { out, scrolls: getComputedStyle(b).overflowX === 'auto', page: document.querySelector('#main .view').scrollWidth - document.querySelector('#main .view').clientWidth }; });
+  for (const width of [1920, 1440, 1200, 1024, 800]) { await p.setViewportSize({ width, height: 900 }); await p.evaluate(() => document.querySelector('.pbar').scrollIntoView()); await sleep(250); if (OUT) await p.screenshot({ path: `${OUT}/wizard-w${width}.png` }); assert.deepStrictEqual(await fit(), { out: [], scrolls: false, page: 0 }, 'window ' + width); }
+  assert(await p.evaluate(() => [...document.querySelectorAll('.wz-what .mono wbr')].length > 50 && [...document.querySelectorAll('.wz-what .mono')].every(e => getComputedStyle(e).overflowWrap === 'normal')), 'VLAN lists break after a comma, not inside a number');
+  // a column that was dragged too wide scrolls inside the panel instead of running out of it
+  await p.setViewportSize({ width: 1200, height: 900 }); await p.evaluate(() => { const t = document.querySelector('.pushtbl'); ((P.settings ||= {}).colW ||= {})[colKey(t)] = { 3: 1500 }; keepScroll(renderMain); }); await sleep(300);
+  const w = await fit(); assert(w.scrolls && w.page === 0, JSON.stringify(w)); await p.evaluate(() => { P.settings.colW = {}; keepScroll(renderMain); }); await sleep(300); assert.strictEqual((await fit()).scrolls, false);
+  // the count, the button, the ticks and what is reviewed are the same switches; a port tick does not select its switch
+  const names = () => p.evaluate(() => ({ ticked: [...document.querySelectorAll('[data-wzsel]:checked')].map(c => swById(c.dataset.wzsel).hostname), count: [...document.querySelectorAll('.pbar .muted')].pop().textContent, go: document.querySelector('#wzGo').textContent, off: document.querySelector('#wzGo').disabled }));
+  assert.deepStrictEqual(await names(), { ticked: [], count: '0 selected', go: 'Review and push 0 switches…', off: true });
+  for (const sel of [':checked', ':not(:checked)']) { await p.evaluate(sel => document.querySelector('[data-wzport]' + sel).click(), sel); await sleep(150); } assert.strictEqual((await names()).count, '0 selected', 'a port tick selected a switch');
+  await p.locator('[data-wzsel]').nth(1).check(); const one = await names(); assert.strictEqual(one.ticked.length, 1); assert.strictEqual(one.count, '1 selected'); assert.strictEqual(one.go, 'Review and push 1 switch…');
+  await p.click('#wzGo'); const review = await p.innerText('.modal-bg'); for (const s of o.l) assert.strictEqual(review.includes(s.hostname), s.hostname === one.ticked[0], s.hostname + ' in the review'); await p.locator('.modal-bg button', { hasText: 'Cancel' }).click();
+  // the job log: between 2 and 3, folded, opens with the run, and stays the way the user leaves it
+  const log = () => p.evaluate(() => { const b = document.querySelector('#wzLogBox'), y = e => e.getBoundingClientRect().top, h = t => [...document.querySelectorAll('.wz h3')].find(e => e.textContent.startsWith(t)); return { open: b.open, between: y(h('2 ·')) < y(b) && y(b) < y(h('3 ·')) }; });
+  assert.deepStrictEqual(await log(), { open: false, between: true }); const run = o.push(); await p.waitForFunction(() => wizRunning()); assert.deepStrictEqual(await log(), { open: true, between: true }, 'open during the run'); await sleep(600);
+  assert(await p.evaluate(() => document.querySelector('#wzLogBox').getBoundingClientRect().top >= document.querySelector('#main .view').getBoundingClientRect().top - 1), 'the log is in view'); if (OUT) await p.screenshot({ path: `${OUT}/wizard-log.png` });
+  await p.waitForFunction(() => document.querySelector('#wzLog').textContent.includes('connecting to')); const r = await run; assert.strictEqual(r.state, 'finished', r.log); assert.strictEqual((await log()).open, true, 'open after the run');
+  await p.click('#wzLogBox > summary'); await p.evaluate(() => keepScroll(renderMain)); assert.strictEqual((await log()).open, false, 'folded by the user'); await o.done();
 });
 test('install wizard: one switch refuses the trunk line - it rolls back, the others are done', async () => {
   const o = await site({ minute: 3000 }); o.C.cx.fault.refuse = /^vlan trunk allowed/; const before = o.C.cx.text(), r = await o.push({ continueOnFail: true });
