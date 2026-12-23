@@ -33,7 +33,7 @@ function download(name, content, type = 'text/plain') {
    click handlers: the page is served with a policy that runs only its own two script blocks (see page() in api.rs). */
 const DO = {
   go: t => go(t), ping: () => pingSite(true), addSwitch: () => addSwitchDialog(), demo: () => { loadDemo(); render(); }, importFiles: () => { ui.impOpen = true; go('collect'); },
-  closePanel: () => { ui.sel = null; drawTopo(); renderPanel(); }, drawio: () => drawioDialog(), netbox: () => netboxDialog(), logs: () => dataFilesDialog('logs'), backups: () => backupsDialog(), report: () => reportDialog(), cleanOld: () => cleanOldDialog(),
+  closePanel: () => { ui.sel = null; drawTopo(); renderPanel(); }, drawio: () => drawioDialog(), netbox: () => netboxDialog(), logs: () => dataFilesDialog('logs'), backups: () => backupsDialog(), report: () => reportDialog(), aireport: () => go('aireport'), cleanOld: () => cleanOldDialog(),
   open: what => api('/api/open', { what }), image: type => { ui.tab = 'topology'; render(); setTimeout(() => exportImage(type), 60); },
 };
 document.addEventListener('click', e => {
@@ -49,10 +49,10 @@ function showFile(name, content, note) {
 const safeName = s => String(s || 'site').replace(/[^\w\- .]+/g, '_').trim().replace(/\s+/g, '-');
 
 /* ---------- shell ---------- */
-const HIDDEN_TABS = ['ifaces', 'push', 'lldp', 'insights', 'baseline', 'history'];   // Interfaces from Devices, Push changes from the header button; LLDP, Suggestions, Baseline and Config history are sub-pages of Devices
+const HIDDEN_TABS = ['ifaces', 'push', 'lldp', 'insights', 'baseline', 'aireport', 'history'];   // Interfaces from Devices, Push changes from the header button; LLDP, Suggestions, Baseline, AI report and Config history are sub-pages of Devices
 const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['l3', 'Layer 3'], ...(APP ? [['ping', 'Ping']] : []), ['export', 'Export']];
 /** the pages under Devices, shown as a second row of tabs */
-const DEV_SUBS = () => [['switches', 'Inventory', 'switches'], ['lldp', 'LLDP neighbours', 'lldp'], ['insights', 'Suggestions', 'insights'], ['baseline', 'Baseline', 'baseline'], ...(APP ? [['history', 'Config history', 'history']] : [])];
+const DEV_SUBS = () => [['switches', 'Inventory', 'switches'], ['lldp', 'LLDP neighbours', 'lldp'], ['insights', 'Suggestions', 'insights'], ['baseline', 'Baseline', 'baseline'], ...(APP ? [['aireport', 'AI report', 'aireport'], ['history', 'Config history', 'history']] : [])];
 const isDevSub = t => DEV_SUBS().some(x => x[0] === t);
 function devSubnav() {
   const sc = sugCounts(), c = sc.urgent, w = sc.rec;
@@ -101,7 +101,7 @@ function renderMain() {
     let ro = null; try { ro = new ResizeObserver(back); ro.observe(pg); } catch (e) { }
     requestAnimationFrame(back); setTimeout(back, 120); setTimeout(back, 400); setTimeout(back, 1200); setTimeout(quit, 3000);
   }
-  ({ settings: renderSettings, creds: renderCreds, collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, l3: renderL3, push: renderPush, lldp: renderLldp, insights: renderSuggestions, baseline: renderBaseline, ping: renderPing, history: renderHistory, export: renderExport })[ui.tab](pg);
+  ({ settings: renderSettings, creds: renderCreds, collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, l3: renderL3, push: renderPush, lldp: renderLldp, insights: renderSuggestions, baseline: renderBaseline, aireport: renderAi, ping: renderPing, history: renderHistory, export: renderExport })[ui.tab](pg);
 }
 function go(tab, selId) {
   ui.tab = tab; if (selId) ui.sel = { type: 'sw', id: selId };

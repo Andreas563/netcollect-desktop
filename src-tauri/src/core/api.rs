@@ -259,6 +259,8 @@ fn route(method: &str, path: &str, q: &HashMap<String, String>, body: &[u8]) -> 
         // one-click update from the NETCOLLECT GitHub releases (see update.rs for what is checked)
         "/api/update" => { if method == "POST" { crate::update::save_settings(&b)?; } ok(crate::update::status()) }
         "/api/update/check" => ok(crate::update::check(util::b(&b, "auto"))?),
+        // AI report: shows what would be sent, sends it on request, never without a saved key (see ai.rs)
+        "/api/ai" => ok(crate::ai::api(&b)?),
         "/api/update/install" if method == "POST" => ok(crate::update::install()?),
         _ => Ok(Response::json(&json!({ "error": "unknown endpoint" }), 404)),
     }

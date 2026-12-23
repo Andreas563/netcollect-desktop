@@ -1,10 +1,10 @@
 [package]
 name = "netcollect-desktop"
-version = "4.8.0"
+version = "4.9.0"
 description = "NETCOLLECT Desktop - read-only network collector and topology viewer"
 authors = ["Andreas Westergaard Brun"]
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.94.1"
 default-run = "netcollect-desktop"
 
 [lib]
@@ -53,6 +53,9 @@ percent-encoding = "2"
 crossbeam-channel = "0.5"
 # one-click update: HTTPS to GitHub (Windows certificate store, so company TLS inspection works) and the release signature
 ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs", "proxy-from-env"] }
+# AI report: Anthropic's own client for the Claude API (async, so ai.rs runs it on a small runtime of its own)
+anthropic = { version = "0.5", default-features = false, features = ["rustls"] }
+tokio = { version = "1", features = ["rt", "time", "macros"] }
 ed25519-dalek = { version = "3", default-features = false }
 
 [target.'cfg(not(windows))'.dependencies]
