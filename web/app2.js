@@ -29,6 +29,18 @@ function download(name, content, type = 'text/plain') {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
 }
+/* Buttons and links in the page's HTML name what they do: data-do="name" or data-do="name:argument". They have no inline
+   click handlers: the page is served with a policy that runs only its own two script blocks (see page() in api.rs). */
+const DO = {
+  go: t => go(t), ping: () => pingSite(true), addSwitch: () => addSwitchDialog(), demo: () => { loadDemo(); render(); }, importFiles: () => { ui.impOpen = true; go('collect'); },
+  closePanel: () => { ui.sel = null; drawTopo(); renderPanel(); }, drawio: () => drawioDialog(), netbox: () => netboxDialog(), logs: () => dataFilesDialog('logs'), backups: () => backupsDialog(),
+  open: what => api('/api/open', { what }), image: type => { ui.tab = 'topology'; render(); setTimeout(() => exportImage(type), 60); },
+};
+document.addEventListener('click', e => {
+  const el = e.target.closest?.('[data-do]'); if (!el || el.disabled) return;
+  const [name, arg] = el.dataset.do.split(':'); if (!Object.hasOwn(DO, name)) return;
+  e.preventDefault(); DO[name](arg);
+});
 function showFile(name, content, note) {
   modal({ title: name, width: 860, body: `${note ? `<p class="muted" style="margin-top:0">${note}</p>` : ''}<textarea readonly rows="22" style="white-space:pre">${esc(content)}</textarea>`,
     buttons: [{ label: 'Copy', onClick: bg => { const ta = bg.querySelector('textarea'); ta.select(); navigator.clipboard?.writeText(content).catch(() => document.execCommand('copy')); toast('Copied to clipboard'); return false; } },
@@ -242,7 +254,7 @@ function renderTopology(m) {
       ${ui.linkMode ? `<div class="hint">${ui.linkFrom ? 'Now click the second switch' : 'Click the first switch for the new cable'} · Esc to cancel</div>` : ''}
       ${ui.bgEdit ? `<div class="hint">Drag to move the map <input type="range" id="tbBgScale" min="0.1" max="4" step="0.02" value="${(s.bg.scale || 1)}" title="Map scale" style="width:110px;vertical-align:middle"> scale <button class="btn sm primary" id="tbBgDone">Done</button></div>` : ''}
       ${!siteSw().length ? `<div class="empty"><div class="card"><h3>No devices in “${esc(s.name)}” yet</h3><p class="muted">${APP ? 'Collect from your switches: enter a login and a subnet on the Collect tab and the program finds the switches, reads them (read-only) and draws the topology.' : 'Import the files from the SecureCRT collector, import a scan CSV, or add switches by hand.'} You can also upload a site map first and place devices on it.</p>
-        <div class="row" style="justify-content:center">${APP ? `<button class="btn primary" onclick="go('collect')">Collect switches</button><button class="btn" onclick="ui.impOpen=true;go('collect')">Import files</button>` : `<button class="btn primary" onclick="go('collect')">Import files</button>`}<button class="btn" onclick="addSwitchDialog()">Add device</button><button class="btn" onclick="loadDemo();render()">Load demo site</button></div></div></div>` : ''}
+        <div class="row" style="justify-content:center">${APP ? `<button class="btn primary" data-do="go:collect">Collect switches</button><button class="btn" data-do="importFiles">Import files</button>` : `<button class="btn primary" data-do="go:collect">Import files</button>`}<button class="btn" data-do="addSwitch">Add device</button><button class="btn" data-do="demo">Load demo site</button></div></div></div>` : ''}
     </div>
     <aside class="panel ${ui.sel ? '' : 'closed'}" id="panel"></aside>
   </div>`;
@@ -769,7 +781,7 @@ function panelSwitch(el, sw) {
   let sctx = null; const ctx = () => (sctx ||= sugSiteCtx(sw.siteId));
   const S = {};
   S.findings = myIns.length ? secHtml('findings', 'findings', 'Suggestions', `<span class="badge ${myIns.some(x => x.sev === 'crit') ? 'crit' : myIns.some(x => x.sev === 'warn') ? 'warn' : 'info'}">${myIns.length}</span>`,
-    myIns.map(x => `<div class="ins ${x.sev}" style="padding:7px 10px;margin-bottom:6px"><div class="tt" style="font-size:12.5px">${esc(insTitle(x, sw))}</div>${insBody(x, 5)}${fixBtn(x, ALL_INS.indexOf(x))}</div>`).join('') + `<button class="btn sm" onclick="go('insights')">Open suggestions</button>`, true) : '';
+    myIns.map(x => `<div class="ins ${x.sev}" style="padding:7px 10px;margin-bottom:6px"><div class="tt" style="font-size:12.5px">${esc(insTitle(x, sw))}</div>${insBody(x, 5)}${fixBtn(x, ALL_INS.indexOf(x))}</div>`).join('') + `<button class="btn sm" data-do="go:insights">Open suggestions</button>`, true) : '';
   const cell = c => { const h = c.html ? c.html(sw) : esc(c.v(sw) ?? ''); return /<(input|select)/.test(h) || String(h ?? '').replace(/<[^>]*>/g, '').trim() ? devField(c.h, h) : ''; };   // nothing known: no empty field
   const site1 = devField('Site', `<select data-id="${sw.id}" data-f="siteId">${P.sites.map(s => `<option value="${s.id}" ${s.id === sw.siteId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>`);
   S.details = secHtml('details', 'details', 'Device', '', `${devLocked(sw) ? `<p class="muted" style="margin:0 0 10px;font-size:12px">${esc(devLocked(sw))}</p>` : ''}<div class="dgrid">
@@ -794,7 +806,7 @@ function panelSwitch(el, sw) {
     `<div class="twrap"><table class="ptbl"><tr><th>Port</th><th>Role</th><th>State</th><th>Edge</th><th>BPDU guard</th><th>BPDUs received</th><th>TCNs received</th><th>Neighbour / description</th></tr>
       ${ports.map(p => { const n = lldpOn(sw, p.port); const ls = linked[p.key];
         return `<tr class="${p.tcnRx && p.tcnRx === maxTcn && maxTcn > 0 ? 'hot' : ''} ${['Alternate', 'Backup'].includes(p.role) ? 'blk' : ''}">
-        <td class="mono">${esc(p.port)}</td><td><span class="role ${p.role}">${esc(p.role || '')}</span></td><td class="state-${p.state}">${esc(p.state || '')}</td>
+        <td class="mono">${esc(p.port)}</td><td><span class="role ${esc(p.role)}">${esc(p.role)}</span></td><td class="state-${esc(p.state)}">${esc(p.state || '')}</td>
         <td>${p.edge ? 'edge' : hostNE.has(p.key) ? '<span style="color:var(--amber)">⚠ host port, not edge</span>' : '<span class="dim">no</span>'}</td>
         <td>${bpduCell(p)}</td>
         <td>${fmtN(p.bpduRx)}</td><td>${p.tcnRx ? `<b>${fmtN(p.tcnRx)}</b>` : fmtN(p.tcnRx)}</td>
@@ -889,11 +901,11 @@ function panelLink(el, l) {
   const end = (S, e) => { const p = stpPort(S, e.port, id); const n = lldpOn(S, e.port);
     return `<div class="card" style="padding:10px 12px;margin-top:8px"><div style="font-weight:600"><a href="#" data-goto="${S.id}">${esc(S.hostname)}</a></div>
     <div class="kv" style="margin:6px 0 0"><div>Port</div><div class="mono">${esc(e.port || '?')}${e.guess ? ' <span class="muted">(from LLDP port-id)</span>' : ''}</div>
-    <div>STP</div><div>${p ? `<span class="role ${p.role}">${p.role}</span> <span class="state-${p.state}">${p.state}</span>${p.edge ? ' · edge' : ''}` : '<span class="muted">no data</span>'}</div>
+    <div>STP</div><div>${p ? `<span class="role ${esc(p.role)}">${esc(p.role)}</span> <span class="state-${esc(p.state)}">${esc(p.state)}</span>${p.edge ? ' · edge' : ''}` : '<span class="muted">no data</span>'}</div>
     ${p ? `<div>Cost</div><div>${fmtN(p.cost)}</div><div>BPDU rx/tx</div><div>${fmtN(p.bpduRx)} / ${fmtN(p.bpduTx)}</div><div>TCN rx/tx</div><div>${fmtN(p.tcnRx)} / ${fmtN(p.tcnTx)}</div>` : ''}
     ${p?.desc ? `<div>Description</div><div>${esc(p.desc)}</div>` : ''}
     <div>LLDP</div><div>${n ? esc((n.sysName || n.chassis) + ' ' + (n.portId || '')) : '<span class="muted">nothing seen</span>'}</div></div></div>`; };
-  el.innerHTML = `<div class="panel-inner"><button class="btn ghost sm x" onclick="ui.sel=null;drawTopo();renderPanel()">✕</button>
+  el.innerHTML = `<div class="panel-inner"><button class="btn ghost sm x" data-do="closePanel">✕</button>
     <h2>Cable</h2><div class="muted" style="font-size:12px">${l.src === 'manual' ? 'Drawn by hand' : 'Discovered via LLDP'}${l.media ? ' · ' + esc(l.media) : ''}${l.label ? ' · ' + esc(l.label) : ''}</div>
     <div class="kv" style="margin:8px 0 0"><div>Speed</div><div>${stpSpeedTxt(cableSpeed(l).mb) || '<span class="muted">not known – collect the interface status</span>'}</div></div>
     ${end(A, l.a)}${end(B, l.b)}
@@ -980,7 +992,7 @@ function renderIfaces(pg) {
   $('#ifCsv').onclick = () => { const rows = []; for (const s of siteSw()) for (const o of ifList(s)) rows.push({ s, o });
     download(`${safeName(site().name)}-interfaces.csv`, 'switch,ip,port,description,link,speed,duplex,untagged,tagged,dot1x,mac_auth,rx_mb,tx_mb,in_errors,out_errors,crc,rx_drops,tx_drops,rx_dbm,tx_dbm,severity,flags\r\n' +
     rows.map(({ s, o }) => [s.hostname, s.ip, o.port, o.desc, o.link, o.speed, o.duplex, vlanRange(o.untagged), vlanRange(o.tagged), o.dot1x ? 'yes' : 'no', o.macAuth ? 'yes' : 'no', o.rxBytes != null ? (o.rxBytes / 1048576).toFixed(1) : '', o.txBytes != null ? (o.txBytes / 1048576).toFixed(1) : '',
-      o.inErrors, o.outErrors, o.crc, o.rxDrops, o.txDrops, o.rxPower, o.txPower, o.sev, o.flags.map(f => f.t).join('; ')].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n'), 'text/csv'); };
+      o.inErrors, o.outErrors, o.crc, o.rxDrops, o.txDrops, o.rxPower, o.txPower, o.sev, o.flags.map(f => f.t).join('; ')].map(csvCell).join(',')).join('\r\n'), 'text/csv'); };
 }
 const IF_COLS = [
   { k: 'p', h: 'Port', v: r => r.o.port, sv: r => String(r.o.port).replace(/\d+/g, d => d.padStart(4, '0')), html: r => `<span class="mono">${esc(r.o.port)}</span>` },
@@ -1064,7 +1076,7 @@ function timeRows(sw) {
 function pingRow(sw) {
   if (!APP || !sw.ip) return '';
   const p = PING[sw.ip];
-  return `<div>Ping</div><div>${!p ? '<span class="dim">not pinged yet</span>' : p.ms >= 0 ? `<span class="flag ok">${p.ms} ms</span>` : '<span class="flag crit">⚑ no reply</span>'} ${p ? `<span class="muted">${new Date(p.t).toLocaleTimeString()}</span>` : ''} <a href="#" onclick="pingSite(true);return false">ping now</a></div>`;
+  return `<div>Ping</div><div>${!p ? '<span class="dim">not pinged yet</span>' : p.ms >= 0 ? `<span class="flag ok">${p.ms} ms</span>` : '<span class="flag crit">⚑ no reply</span>'} ${p ? `<span class="muted">${new Date(p.t).toLocaleTimeString()}</span>` : ''} <a href="#" data-do="ping">ping now</a></div>`;
 }
 
 function drawMarquee(d) {
@@ -1173,7 +1185,6 @@ function cfgState(sw) {
   const c = sw.data?.cfgDiff; if (!sw.data?.cfgId && !c) return '';
   return !c || !c.checked ? 'unknown' : c.same ? 'same' : 'diff';
 }
-const unsavedSw = (sid = site().id) => siteSw(sid).filter(s => cfgState(s) === 'diff');
 function cfgBadge(sw) {
   const st = cfgState(sw);
   return st === 'diff' ? '<span class="badge crit" title="The running-config differs from the startup-config – changes are lost at the next reboot">NOT SAVED</span>'

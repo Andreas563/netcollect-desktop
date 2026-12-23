@@ -123,7 +123,7 @@ function renderSwitches(pg) {
       <span class="sortby">Sort <select id="dvSort"><option value="">as added</option>${sortable.map(c => `<option value="${c.k}" ${st.k === c.k ? 'selected' : ''}>${esc(c.h)}</option>`).join('')}</select><button class="btn sm ghost" id="dvDir" title="Reverse the order" ${st.k ? '' : 'disabled'}>${st.dir < 0 ? '▼' : '▲'}</button></span>
       <button class="btn sm ghost" id="dvOpenAll">Open all</button><button class="btn sm ghost" id="dvCloseAll">Close all</button>` : ''}
       <span class="muted" style="margin-left:auto">${rows.length} device(s) · ${rows.filter(s => s.ip).length} with IP</span>
-      <button class="btn primary" onclick="addSwitchDialog()">${icon('plus')}<span>Add device</span></button><button class="btn" id="bulkAdd">Paste list…</button>${APP ? '<button class="btn" id="swReset" title="Zero the interface and spanning-tree topology-change counters for a fresh view (Cisco, ArubaOS-Switch, AOS-CX – statistics only)">⟲ Reset statistics…</button><button class="btn" id="swFw" title="Upload a firmware image to Cisco, ArubaOS-Switch or AOS-CX switches – the ticked switches are already selected">⬆ Update switch…</button>' : ''}</div>
+      <button class="btn primary" data-do="addSwitch">${icon('plus')}<span>Add device</span></button><button class="btn" id="bulkAdd">Paste list…</button>${APP ? '<button class="btn" id="swReset" title="Zero the interface and spanning-tree topology-change counters for a fresh view (Cisco, ArubaOS-Switch, AOS-CX – statistics only)">⟲ Reset statistics…</button><button class="btn" id="swFw" title="Upload a firmware image to Cisco, ArubaOS-Switch or AOS-CX switches – the ticked switches are already selected">⬆ Update switch…</button>' : ''}</div>
     <div id="bulkBar" class="bulkbar" style="${rows.some(r => ui.multi.has(r.id)) ? '' : 'display:none'}"><b id="bulkN"></b>
       <button class="btn sm" id="bkEdit">✎ Edit…</button>${APP ? '<button class="btn sm" id="bkCollect">⟳ Collect</button><button class="btn sm" id="bkLogin">🔑 Login…</button><button class="btn sm" id="bkReset" title="Reset statistics on the selected switches (review the commands first)">⟲ Reset statistics…</button><button class="btn sm" id="bkFw" title="Update the firmware of the selected switches">⬆ Update switch…</button>' : ''}
       <button class="btn sm" id="bkShow">◎ Show in topology</button><button class="btn sm danger" id="bkDel">✕ Remove</button><button class="btn ghost sm" id="bkClear">Clear selection</button></div>
@@ -284,19 +284,6 @@ function renderLldp(pg) {
 }
 
 /* ---------- Suggestions: see suggest.js ---------- */
-function insightsMarkdown(all) {
-  const id = curInst(); const R = rootInfo();
-  const SEV = { crit: 'CRITICAL', warn: 'WARNING', info: 'INFO', ok: 'OK' };
-  let md = `# Network review – ${site().name}\n\nProject: ${P.name}  \nInstance: ${id}  \nGenerated: ${new Date().toLocaleString()} by NETCOLLECT  \nDevices: ${siteSw().length} (${siteSw().filter(s => s.data).length} collected)  \nRoot bridge: ${R.sw ? R.sw.hostname : R.mac || 'unknown'} (priority ${R.prio ?? '?'})\n\n`;
-  const one = (x, sw, h) => { let o = `${h} ${SEV[x.sev]} – ${sw ? insTitle(x, sw) : x.title}\n\n${x.detail}\n\n`; if (x.list) o += '```\n' + x.list + '\n```\n\n'; if (x.fix) o += 'Suggested configuration:\n\n```\n' + x.fix + '\n```\n\n'; if (!sw && x.who?.length) o += 'Devices: ' + x.who.map(i => swById(i)?.hostname).filter(Boolean).join(', ') + '\n\n'; return o; };
-  const site_ = all.filter(x => !(x.who?.length === 1 && swById(x.who[0])));
-  if (site_.length) { md += '## Site-wide\n\n'; for (const x of site_) md += one(x, null, '###'); }
-  const by = {}; for (const x of all) if (x.who?.length === 1 && swById(x.who[0])) (by[x.who[0]] ||= []).push(x);
-  for (const [sid, items] of Object.entries(by).sort((a, b) => swById(a[0]).hostname.localeCompare(swById(b[0]).hostname))) {
-    const sw = swById(sid); md += `## ${sw.hostname}${sw.ip ? ' (' + sw.ip + ')' : ''}\n\n`; for (const x of items) md += one(x, sw, '###');
-  }
-  return md;
-}
 
 /* ---------- Import & Scan ---------- */
 function renderImport(pg) {
@@ -324,7 +311,7 @@ function renderImport(pg) {
         <ol class="steps" style="margin-top:14px;font-size:12.5px">
           <li>Run it: <code>powershell -ExecutionPolicy Bypass -File .\\Scan-Switches.ps1</code></li>
           <li>Drop the resulting <code>scan-….csv</code> on the left – switches appear with IP and vendor.</li>
-          <li>Go to <a href="#" onclick="go('export');return false">Export</a> → create SecureCRT sessions and the collector for this site.</li>
+          <li>Go to <a href="#" data-do="go:export">Export</a> → create SecureCRT sessions and the collector for this site.</li>
           <li>Run the collector in SecureCRT, then drop its output files here.</li>
         </ol>
         <p class="muted" style="font-size:12px;margin-bottom:0">Tip: after the first collection, the LLDP tab lists neighbour switches with their management IPs – add them with one click to grow the inventory without scanning.</p>
@@ -387,10 +374,9 @@ function scanScript(nets, comm) {
   return TPL.scan.replace(/%%SITE%%/g, () => s.name.replace(/["`$]/g, '')).replace('%%SUBNETS%%', () => nets.map(n => `"${n.replace(/"/g, '')}"`).join(','))
     .replace('%%COMMUNITY%%', () => String(comm || '').replace(/["`$]/g, '')).replace('%%SITEFILE%%', () => psq(safeName(s.name))).replace(/\n/g, '\r\n');
 }
-function exportSingle(id) { const sw = swById(id); if (!sw.ip) return toast('Set a management IP first.', { err: true }); showFile(`STP-Collect-${safeName(sw.hostname)}.py`, collectorScript(sw.vendor && sw.vendor !== 'unknown' ? sw.vendor : 'auto', [sw])); }
 function hostsCsv(all) {
   const rows = (all ? P.switches : siteSw()).filter(s => s.ip);
-  return 'site,hostname,ip,vendor,model,role\r\n' + rows.map(s => [P.sites.find(x => x.id === s.siteId)?.name, s.hostname, s.ip, s.vendor, s.model, s.role].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  return 'site,hostname,ip,vendor,model,role\r\n' + rows.map(s => [P.sites.find(x => x.id === s.siteId)?.name, s.hostname, s.ip, s.vendor, s.model, s.role].map(csvCell).join(',')).join('\r\n');
 }
 function renderExport(pg) {
   const s = site(); const sws = siteSw(); const withIp = sws.filter(x => x.ip);
@@ -411,9 +397,9 @@ function renderExport(pg) {
       </div>
       <div class="card"><h3>Project</h3>
         <p class="muted" style="margin-top:0">The project autosaves in ${APP ? 'the data folder on this PC' : 'this browser'}. Save a file to back it up, move it to another PC or share it with a colleague.</p>
-        <div class="row"><button class="btn primary" id="projSave">Save project (.json)</button><button class="btn" id="projOpen">Open project…</button><button class="btn" id="siteSave">Export this site only</button></div>
+        <div class="row"><button class="btn primary" id="projSave">Save project (.json)</button><button class="btn" id="projOpen">Open project…</button>${APP ? '<button class="btn" data-do="backups">Restore a backup…</button>' : ''}<button class="btn" id="siteSave">Export this site only</button></div>
         <h3>Diagram & reports</h3>
-        <div class="row"><button class="btn" onclick="ui.tab='topology';render();setTimeout(()=>exportImage('png'),60)">Topology PNG</button><button class="btn" onclick="ui.tab='topology';render();setTimeout(()=>exportImage('svg'),60)">Topology SVG</button><button class="btn" onclick="drawioDialog()" title="Editable diagram with vendor icons for draw.io / diagrams.net">Topology draw.io</button><button class="btn" onclick="netboxDialog()" title="CSV files for NetBox's Import pages">NetBox import (.csv)</button>
+        <div class="row"><button class="btn" data-do="image:png">Topology PNG</button><button class="btn" data-do="image:svg">Topology SVG</button><button class="btn" data-do="drawio" title="Editable diagram with vendor icons for draw.io / diagrams.net">Topology draw.io</button><button class="btn" data-do="netbox" title="CSV files for NetBox's Import pages">NetBox import (.csv)</button>
           <button class="btn" id="mdBtn">Suggestions report (.md)</button><button class="btn" id="swCsv">Switch inventory (.csv)</button><button class="btn" id="lkCsv">Cable list (.csv)</button></div>
         <h3>Danger zone</h3>
         <div class="row"><button class="btn danger" id="clrData">Clear collected data in this site</button><button class="btn danger" id="resetAll">Reset everything</button></div>
@@ -432,21 +418,35 @@ function renderExport(pg) {
   $('#projOpen').onclick = () => $('#fileProject').click();
   $('#siteSave').onclick = () => { const sub = { version: 1, name: P.name, activeSiteId: s.id, sites: [s], switches: siteSw(), links: siteLinks() }; download(`${safeName(s.name)}-site.json`, JSON.stringify(sub, null, 1), 'application/json'); };
   $('#mdBtn').onclick = sugReport;
-  $('#swCsv').onclick = () => { const id = curInst(); download(`${safeName(s.name)}-switches.csv`, 'hostname,ip,vendor,model,role,stp,bridge_prio,bridge_mac,root_port,root_cost,tc_count,last_tc_sec\r\n' + sws.map(x => { const I = inst(x, id) || {}; return [x.hostname, x.ip, x.vendor, x.model, x.role, x.data?.stp?.protocol, I.bridgePrio, I.bridgeMac, I.rootPort, I.rootCost, I.tcCount, I.tcLastSec].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','); }).join('\r\n'), 'text/csv'); };
-  $('#lkCsv').onclick = () => { const id = curInst(); download(`${safeName(s.name)}-cables.csv`, 'switch_a,port_a,role_a,switch_b,port_b,role_b,media,label,source\r\n' + siteLinks().map(l => { const A = swById(l.a.sw), B = swById(l.b.sw); return [A?.hostname, l.a.port, stpPort(A, l.a.port, id)?.role, B?.hostname, l.b.port, stpPort(B, l.b.port, id)?.role, l.media, l.label, l.src].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','); }).join('\r\n'), 'text/csv'); };
+  $('#swCsv').onclick = () => { const id = curInst(); download(`${safeName(s.name)}-switches.csv`, 'hostname,ip,vendor,model,role,stp,bridge_prio,bridge_mac,root_port,root_cost,tc_count,last_tc_sec\r\n' + sws.map(x => { const I = inst(x, id) || {}; return [x.hostname, x.ip, x.vendor, x.model, x.role, x.data?.stp?.protocol, I.bridgePrio, I.bridgeMac, I.rootPort, I.rootCost, I.tcCount, I.tcLastSec].map(csvCell).join(','); }).join('\r\n'), 'text/csv'); };
+  $('#lkCsv').onclick = () => { const id = curInst(); download(`${safeName(s.name)}-cables.csv`, 'switch_a,port_a,role_a,switch_b,port_b,role_b,media,label,source\r\n' + siteLinks().map(l => { const A = swById(l.a.sw), B = swById(l.b.sw); return [A?.hostname, l.a.port, stpPort(A, l.a.port, id)?.role, B?.hostname, l.b.port, stpPort(B, l.b.port, id)?.role, l.media, l.label, l.src].map(csvCell).join(','); }).join('\r\n'), 'text/csv'); };
   $('#clrData').onclick = async () => { if (!await confirmBox('Clear collected data', `Remove imported STP/LLDP data, LLDP-discovered switches and LLDP cables in <b>${esc(s.name)}</b>? Manually added switches, positions, hand-drawn cables and the map stay.`, 'Clear', true)) return;
     const stubIds = new Set(sws.filter(x => x.stub).map(x => x.id)); P.switches = P.switches.filter(x => !stubIds.has(x.id)); for (const x of siteSw()) { delete x.data; delete x.importedAt; }
     P.links = P.links.filter(l => l.siteId !== s.id || l.src === 'manual'); save(); render(); };
   $('#resetAll').onclick = async () => { if (!await confirmBox('Reset everything', `Delete all sites, switches, cables and maps from this ${APP ? 'PC' : 'browser'}? Save a project file first if you may need it.`, 'Reset', true)) return; P = newProject(); ui.sel = null; save(true); render(); };
 }
 function saveProjectFile() { download(`${safeName(P.name)}-${new Date().toISOString().slice(0, 10)}.stp-topology.json`, JSON.stringify(P, null, 1), 'application/json'); }
-async function openProjectFile(file) {
+/** the program keeps a copy of the project for every hour with changes (the last 96); one opens like a project file */
+async function backupsDialog() {
+  let list; try { list = await api('/api/backups', {}); } catch (e) { return toast(esc(e.message), { err: true }); }
+  const when = n => { const m = n.match(/(\d{4})(\d\d)(\d\d)-(\d\d)/); return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:00` : n; };
+  const mb = modal({ title: 'Restore a backup', width: 520, body: `<p class="muted" style="margin-top:0">NETCOLLECT keeps a copy of the project as it was at the first change in each hour. You see what is in a backup before anything is replaced.</p>
+    ${list.length ? `<div style="max-height:50vh;overflow:auto"><table class="ptbl"><tr><th>First change after</th><th>Size</th><th></th></tr>${list.map(b => `<tr><td class="mono">${esc(when(b.name))}</td><td>${b.size < 1048576 ? Math.ceil(b.size / 1024) + ' KB' : fmtMB(b.size)}</td><td><button class="btn sm" data-bk="${esc(b.name)}">Open…</button></td></tr>`).join('')}</table></div>` : '<p>There are no backups yet.</p>'}` }).el;
+  $$('[data-bk]', mb).forEach(b => b.onclick = async () => {
+    try { const d = await api('/api/backups', { name: b.dataset.bk }); mb.remove(); openProjectFile(new File([JSON.stringify(d)], b.dataset.bk), true); }
+    catch (e) { toast(esc(e.message), { err: true }); }
+  });
+}
+/** backup: a copy of this very project, so its settings come back too */
+async function openProjectFile(file, backup) {
   let d; try { d = JSON.parse(await file.text()); } catch (e) { return toast('Not a valid project file.', { err: true }); }
   if (!d || !Array.isArray(d.sites)) return toast('Not a valid project file.', { err: true });
-  const choice = await new Promise(res => modal({ title: 'Open project', body: `<p style="margin-top:0"><b>${esc(d.name || file.name)}</b> – ${d.sites.length} site(s), ${(d.switches || []).length} switches.</p><p class="muted">Replace the current project, or add its sites to the current one?</p>`,
-    buttons: [{ label: 'Cancel', onClick: () => res(null) }, { label: 'Add sites', onClick: () => res('merge') }, { label: 'Replace', cls: 'primary', onClick: () => res('replace') }] }));
+  const choice = await new Promise(res => modal({ title: 'Open project', body: `<p style="margin-top:0"><b>${esc(d.name || file.name)}</b> – ${d.sites.length} site(s), ${(d.switches || []).length} switches.</p><p class="muted">${APP?.loadFailed ? 'It takes the place of the project that could not be opened.' : 'Replace the current project, or add its sites to the current one?'}</p>`,
+    buttons: [{ label: 'Cancel', onClick: () => res(null) }, ...(APP?.loadFailed ? [] : [{ label: 'Add sites', onClick: () => res('merge') }]), { label: 'Replace', cls: 'primary', onClick: () => res('replace') }] }));
   if (!choice) return;
-  if (choice === 'replace') P = { version: 1, name: d.name || 'Project', activeSiteId: d.activeSiteId || d.sites[0].id, sites: d.sites, switches: d.switches || [], links: d.links || [] };
+  if (choice === 'replace' && APP) { APP.ready = true; APP.loadFailed = false; }   // the user chose what replaces a project that could not be read
+  if (choice === 'replace' && backup) P = d;
+  else if (choice === 'replace') P = { version: 1, name: d.name || 'Project', activeSiteId: d.activeSiteId || d.sites[0].id, sites: d.sites, switches: d.switches || [], links: d.links || [] };
   else {
     const map = {};
     for (const s of d.sites) { const n = { ...s, id: uid() }; map[s.id] = n.id; if (P.sites.some(x => x.name === n.name)) n.name += ' (imported)'; P.sites.push(n); }
@@ -567,13 +567,14 @@ async function init() {
     // Until then nothing is saved, so the empty start project never replaces the real one.
     for (;;) {
       let r = null;
-      try { r = await fetch('/api/state', { headers: { 'X-STP-Token': APP.token } }); } catch (e) { console.error(e); break; }
+      try { r = await fetch('/api/state', { headers: { 'X-STP-Token': APP.token } }); } catch (e) { console.error(e); APP.loadFailed = true; break; }
       if (r.status === 423) { await vaultUnlockDialog(true); continue; }
       try { const d = await r.json(); if (d && Array.isArray(d.sites) && d.sites.length) P = d; } catch (e) { console.error(e); }
-      if (!r.ok) { APP.loadFailed = true; toast('The project file could not be opened – nothing will be saved over it. See the Logs.', { err: true, ms: 15000 }); }
+      if (!r.ok) APP.loadFailed = true;
       break;
     }
     APP.ready = !APP.loadFailed;
+    if (APP.loadFailed) toast('The project could not be opened. Nothing will be saved over it. Restart NETCOLLECT, or restore a backup.', { err: true, ms: 60000, action: 'Restore a backup…', onAction: () => backupsDialog() });
     try { learnModelNames(); } catch (e) { }
     appChrome();
   }

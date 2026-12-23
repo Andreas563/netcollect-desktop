@@ -2,8 +2,8 @@
 const { spawn } = require('child_process'); const fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const BIN = process.env.NC_BIN || '/t/nc-devserver', PAGE = process.env.NC_PAGE || '/t/index.html', OUT = process.env.NC_OUT || '';
-async function app(port) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-')), url = `http://127.0.0.1:${port}/`; let log = '', token = '';
+async function app(port, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-'))) {
+  const url = `http://127.0.0.1:${port}/`; let log = '', token = '';
   const p = spawn(BIN, [PAGE, String(port), dir]); for (const s of [p.stdout, p.stderr]) s.on('data', d => { log += d; });
   for (let i = 0; !token; i++) { if (i > 75) throw Error('the program did not start:\n' + log); await sleep(200); try { token = (await (await fetch(url)).text()).match(/"token":"([^"]+)"/)[1]; } catch { } }
   const api = async (u, b) => { const r = await fetch(url.slice(0, -1) + u, { method: b ? 'POST' : 'GET', headers: { 'X-STP-Token': token }, body: b && JSON.stringify(b) }); const j = await r.json(); if (!r.ok) throw Error(j.error || r.status); return j; };

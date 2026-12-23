@@ -108,7 +108,7 @@ fn snmp(ip: &str, community: &str) -> HashMap<&'static str, String> {
                 let q = i + 2 + o.len();
                 if r[q] == 0x04 {
                     let (mut len, mut st) = (r[q + 1] as usize, q + 2);
-                    if len == 0x81 { len = r[q + 2] as usize; st = q + 3; } else if len == 0x82 && q + 3 < r.len() { len = r[q + 2] as usize * 256 + r[q + 3] as usize; st = q + 4; }
+                    if len == 0x81 && q + 2 < r.len() { len = r[q + 2] as usize; st = q + 3; } else if len == 0x82 && q + 3 < r.len() { len = r[q + 2] as usize * 256 + r[q + 3] as usize; st = q + 4; }
                     if st + len <= r.len() {
                         res.insert(keys[k], String::from_utf8_lossy(&r[st..st + len]).replace(['\r', '\n'], " ").trim().to_string());
                     }

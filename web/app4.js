@@ -223,7 +223,7 @@ function appChrome() {
 function jobPill() {
   const s = JOB.snap; if (!s || s.state !== 'running') return '';
   const lbl = s.type === 'scan' ? `Scanning ${s.done}/${s.total}` : `Collecting ${s.done}/${s.total}`;
-  return `<button class="btn sm on job-pill" onclick="go('collect')" title="Show progress"><span class="spin"></span>${lbl}</button>`;
+  return `<button class="btn sm on job-pill" data-do="go:collect" title="Show progress"><span class="spin"></span>${lbl}</button>`;
 }
 function loadRuns(el) {
   if (!el) return;
@@ -253,7 +253,7 @@ function renderCollect(pg) {
     ${warn ? `<div class="ins crit"><div class="tt">${!info.ssh ? 'Windows OpenSSH client not found' : 'Pseudo console not available'}</div><div class="dd">${!info.ssh ? 'Install it: Settings → System → Optional features → Add a feature → “OpenSSH Client”, then restart NETCOLLECT.' : 'Windows 10 version 1809 or newer is required.'}</div></div>` : ''}
     <div class="grid2">
       <div class="card"><h3>1 · Default login for “${esc(s.name)}”</h3>
-        <p class="muted" style="margin-top:0;font-size:12.5px">Used for every switch in this site that has no login of its own (set those in the list below). Each site has its own default login – a new site starts empty. <a href="#" onclick="go('creds');return false">See all saved credentials →</a></p>
+        <p class="muted" style="margin-top:0;font-size:12.5px">Used for every switch in this site that has no login of its own (set those in the list below). Each site has its own default login – a new site starts empty. <a href="#" data-do="go:creds">See all saved credentials →</a></p>
         <div class="form">
           <label>Use</label><select id="cLoginKey">${[ownSiteKey(s), ...(JOB.creds || []).filter(c => c.key !== ownSiteKey(s) && loginKeyLabel(c.key)).map(c => c.key)].filter((k, i, a) => a.indexOf(k) === i).map(k => { const c = (JOB.creds || []).find(x => x.key === k); return `<option value="${esc(k)}" ${siteLoginKey(s) === k ? 'selected' : ''}>${k === ownSiteKey(s) ? `This site's own login${c ? ' – ' + esc(c.user) : ' (type it below)'}` : esc(loginKeyLabel(k)) + ' – ' + esc(c?.user || '')}</option>`; }).join('')}</select>
           <label>Username</label><input type="text" id="cUser" value="${esc(s.loginUser ?? defaultCred(s)?.user ?? '')}" autocomplete="off" spellcheck="false">
@@ -302,7 +302,7 @@ function renderCollect(pg) {
       <div class="card"><h3>Program</h3>
         <div class="kv"><div>Version</div><div>${esc(APP.version)}</div><div>Data folder</div><div class="mono" style="word-break:break-all">${esc(APP.dataDir)}</div>
           <div>OpenSSH</div><div class="mono">${esc(info ? (info.ssh ? (info.sshVersion || info.ssh) : 'not found') : '…')}</div></div>
-        <div class="row"><button class="btn sm" onclick="api('/api/open',{what:'data'})">Data folder</button><button class="btn sm" onclick="api('/api/open',{what:'collected'})">Collected output</button><button class="btn sm" onclick="dataFilesDialog('logs')">Logs</button></div>
+        <div class="row"><button class="btn sm" data-do="open:data">Data folder</button><button class="btn sm" data-do="open:collected">Collected output</button><button class="btn sm" data-do="logs">Logs</button></div>
         <h3>Privacy</h3>
         <p class="muted" style="font-size:12.5px;margin:0">Everything stays on this PC, in the data folder (outside OneDrive), and all of it is encrypted in a local AES-256 vault: the project and its backups, saved logins, collected configurations and their history, scans, schedules, change logs and program logs, and this window runs in its own local Edge profile without sign-in, sync or online spell-check. The program only talks to the switches you collect from (SSH), SNMP/DNS for a scan, this window on 127.0.0.1, and api.github.com to look for a new NETCOLLECT version (turn it off in Settings → Updates).</p>
         <h3>Previous collections</h3><div id="runsList" class="muted">Loading…</div>
@@ -333,16 +333,6 @@ function renderCollect(pg) {
   $('#cScanCollect').onclick = () => { keep(); startScan(true); };
   bindScanResults(pg);
   updateCollectView();
-}
-function scanResultsHtml() {
-  const r = JOB.scan;
-  return `<div class="card" id="scanCard" style="margin-top:16px"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Scan result · ${r.items.length} SSH host(s)${r.live ? ` <span class="muted" style="font-weight:400">– scanning ${r.done || 0}/${r.total || '…'} addresses, the list grows as hosts are found</span>` : ''}</h3>
-    <div class="row"><button class="btn" id="srAdd">Add selected to site</button><button class="btn primary" id="srAddCollect">Add &amp; collect selected</button><button class="btn ghost" id="srClose">✕</button></div></div>
-    <div class="tbl-wrap" style="margin-top:10px;max-height:360px"><table class="t"><thead><tr><th></th><th>IP</th><th>Name</th><th>Vendor</th><th>Identified by</th><th>SSH banner / sysDescr</th><th>In site</th></tr></thead><tbody>
-    ${r.items.map((x, i) => { const known = siteSw().find(s => s.ip === x.ip); return `<tr><td><input type="checkbox" data-sr="${i}" ${x.checked ? 'checked' : ''}></td><td class="mono">${esc(x.ip)}</td><td>${esc(x.hostname || x.dns || '')}</td>
-      <td><select data-srv="${i}">${[['', 'unknown / auto'], ...Object.entries(VENDORS).filter(([k]) => k !== 'unknown')].map(([k, v]) => `<option value="${k}" ${x.vendor === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
-      <td class="muted">${esc(x.how || '')}</td><td class="muted" style="white-space:normal;word-break:break-word;min-width:260px" title="${esc((x.sysdescr || '') + ' ' + (x.banner || ''))}">${esc(x.sysdescr || x.banner || '')}</td><td>${known ? swLink(known) : ''}</td></tr>`; }).join('')}
-    </tbody></table></div></div>`;
 }
 function bindScanResults(pg) {
   if (!$('#srAdd')) return;
@@ -707,8 +697,7 @@ function renderPing(pg) {
   $('#pgCsv').onclick = () => {
     const rows = PINGRUN.st?.rows || []; if (!rows.length) return toast('Nothing to export yet.');
     const h = ['device', 'ip', 'state', 'last_status', 'last_ms', 'min_ms', 'avg_ms', 'max_ms', 'ttl', 'sent', 'succeeded', 'failed', 'pct_failed', 'consecutive_fails', 'max_consecutive_fails', 'last_success', 'last_failure', 'last_ping'];
-    const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const lines = rows.map(r => [devByIp(r.ip)?.hostname || '', r.ip, r.status === 'Success' ? 'up' : r.sent ? 'down' : '', r.status, r.lastMs, r.minMs, r.avgMs, r.maxMs, r.ttl, r.sent, r.ok, r.fail, r.sent ? (100 * r.fail / r.sent).toFixed(2) : '', r.consecFail, r.maxConsecFail, r.lastOk || '', r.lastFail || '', r.lastTime || ''].map(q).join(','));
+    const lines = rows.map(r => [devByIp(r.ip)?.hostname || '', r.ip, r.status === 'Success' ? 'up' : r.sent ? 'down' : '', r.status, r.lastMs, r.minMs, r.avgMs, r.maxMs, r.ttl, r.sent, r.ok, r.fail, r.sent ? (100 * r.fail / r.sent).toFixed(2) : '', r.consecFail, r.maxConsecFail, r.lastOk || '', r.lastFail || '', r.lastTime || ''].map(csvCell).join(','));
     download(`${safeName(site().name)}-ping-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '')}.csv`, [h.join(','), ...lines].join('\r\n'), 'text/csv');
   };
   $('#pgTxt').onclick = () => {

@@ -168,7 +168,9 @@ pub fn approve(b: &Obj, login: Login) -> Result<Value, String> {
     let job = jobs::create("change", &util::s(b, "siteId"), &site);
     let plan = Plan { id: id.clone(), kind: kind.clone(), site, dir: dir.clone(), rollback_min, save_after: util::b(b, "saveAfter"), dry_run, login, sws, job };
     log::info(&format!("change {id} ({kind}) approved{}: {} switch(es), rollback {} min, audit log {}", if dry_run { " (dry run)" } else { "" }, plan.sws.len(), rollback_min, dir.display()));
-    PLANS.lock().unwrap().insert(id.clone(), Arc::new(Mutex::new(plan)));
+    let mut all = PLANS.lock().unwrap();
+    all.retain(|_, p| p.lock().map(|p| p.job.state() == "running").unwrap_or(false)); // finished plans still hold the login that was used
+    all.insert(id.clone(), Arc::new(Mutex::new(plan)));
     Ok(json!({ "id": id, "dir": dir.display().to_string() }))
 }
 

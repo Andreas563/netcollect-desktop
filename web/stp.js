@@ -234,7 +234,7 @@ function stpInspector(M, i) {
       ${(() => { const r = M.tc?.rows.find(x => x.S === S); if (!r?.src) return ''; const e = r.end; return `<dt>TCs arrive on</dt><dd>${esc(r.src.port)}${r.nb ? ` → <a data-stpgo="${r.nb.id}">${esc(stpShort(r.nb))}</a>` : ''} (${{ up: 'from the root side', down: 'from below', local: 'start here', none: '' }[r.dir]})</dd>${e && e.sw !== S ? `<dt>TCs start at</dt><dd><a data-stpgo="${e.sw.id}">${esc(stpShort(e.sw))}</a>${e.port ? ' port ' + esc(e.port) : ''}</dd>` : ''}`; })()}` : `<dt>STP</dt><dd>${S.data ? 'no spanning-tree data' : 'not collected – seen via LLDP'}</dd>`}
     </dl>
     <div><h3>Links</h3><div class="links">${rows || '<span class="st">No links collected</span>'}</div></div>
-    <div class="row" style="gap:6px"><button class="btn sm" data-goto="${S.id}">Show in Topology</button>${ins.length ? '<button class="btn sm" onclick="go(\'insights\')">All suggestions</button>' : ''}</div>`;
+    <div class="row" style="gap:6px"><button class="btn sm" data-goto="${S.id}">Show in Topology</button>${ins.length ? '<button class="btn sm" data-do="go:insights">All suggestions</button>' : ''}</div>`;
 }
 
 function renderStpView(box) {
@@ -375,16 +375,16 @@ function fixTcnGuard(vendor, ports) {
   }
 }
 function tcAdvice(o, M) {
-  const S = o.sw, v = S.vendor, p = o.port;
-  if (o.end === 'not-collected') return { txt: `The trail goes into ${S.hostname}, which is not collected. Collect it next to follow the TCs further.` };
-  if (o.end === 'no-tc-data') return { txt: `${S.hostname} has no per-port TC counters. Run “show spanning-tree detail” there (or collect it with the detail commands) to see which port the TCs arrive on.` };
+  const S = o.sw, v = S.vendor, p = o.port, H = esc(S.hostname), pt = esc(p);   // txt is HTML
+  if (o.end === 'not-collected') return { txt: `The trail goes into ${H}, which is not collected. Collect it next to follow the TCs further.` };
+  if (o.end === 'no-tc-data') return { txt: `${H} has no per-port TC counters. Run “show spanning-tree detail” there (or collect it with the detail commands) to see which port the TCs arrive on.` };
   if (o.end === 'loop') return { txt: 'The TCs arrive from several directions (the trail goes in a circle). Look at the switches with the most TCs and the most recent TC first.' };
   if (o.end === 'edge') {
     const sp = stpPort(S, p, M.id), n = lldpOn(S, p), isSw = n && looksLikeSwitchNeighbor(S, n);
     const ifo = S.data?.ifs?.[normPort(p)], lk = findLink(S.siteId, S.id, p), dev = lk ? swById(lk.a.sw === S.id ? lk.b.sw : lk.a.sw) : null;
     const facts = [sp?.edge ? 'it is an edge port' : 'it is <b>not</b> an edge port', n ? `LLDP neighbour ${esc(n.sysName || n.chassis)}` : dev ? `cabled to ${esc(dev.hostname)}${dev.kind ? ' (' + esc(dev.kind) + ')' : ''}` : 'no LLDP neighbour', ifo?.sev ? 'the interface has errors – see Interfaces' : ''].filter(Boolean).join(', ');
-    if (isSw) return { txt: `Port ${p} on ${S.hostname} leads to ${n.sysName || n.chassis}, a switch that is not collected (${facts}). The TCs start in or behind it – collect it, or check that link for flapping. Root guard on ${p} keeps that switch from taking over the root role; TCN guard stops its TCs from spreading (only after you know why it sends them).`, fix: [fixRootGuard(v, [p]), fixTcnGuard(v, [p])].filter(Boolean).join('\n\n') };
-    return { txt: `Port ${p} on ${S.hostname} is where the TCs start (${facts}). A host, phone or AP port that goes up/down sends a TC to the whole tree unless it is an edge port. Make it an edge port with BPDU guard; if it is an uplink to an unmanaged switch, check it for flapping and consider TCN guard.`, fix: fixEdge(v, [p]) };
+    if (isSw) return { txt: `Port ${pt} on ${H} leads to ${esc(n.sysName || n.chassis)}, a switch that is not collected (${facts}). The TCs start in or behind it – collect it, or check that link for flapping. Root guard on ${pt} keeps that switch from taking over the root role; TCN guard stops its TCs from spreading (only after you know why it sends them).`, fix: [fixRootGuard(v, [p]), fixTcnGuard(v, [p])].filter(Boolean).join('\n\n') };
+    return { txt: `Port ${pt} on ${H} is where the TCs start (${facts}). A host, phone or AP port that goes up/down sends a TC to the whole tree unless it is an edge port. Make it an edge port with BPDU guard; if it is an uplink to an unmanaged switch, check it for flapping and consider TCN guard.`, fix: fixEdge(v, [p]) };
   }
   return { txt: '' };
 }
