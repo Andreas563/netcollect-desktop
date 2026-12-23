@@ -12,7 +12,7 @@ async function open(dir) {
 }
 const files = ['cisco', 'provision', 'cx-if', 'comware', 'comware5', 'forti', 'cisco-if', 'l3-ios', 'l3-nxos', 'juniper', 'extreme', 'voss', 'ciscosb', 'nxos'].map(x => path.join(SAMPLES, x + '.txt'));
 /** what the user sees on every page, without times that count by themselves */
-const snapshot = async (p, shut) => { const r = {}; for (const t of ['topology', 'switches', 'lldp', 'insights', 'baseline', 'aireport', 'history', 'stp', 'l3', 'export']) { await p.evaluate(t => go(t), t); await sleep(350); await shut(); r[t] = await p.evaluate(() => (document.querySelector('#nav').innerText + '\n' + document.querySelector('#main').innerText).replace(/\d+ (s|sec|min|h) ago|just now/g, 'T').replace(/\b\d\d?:\d\d(:\d\d)?\b/g, 'T')); } r.counts = JSON.stringify(await p.evaluate(() => sugCounts())); r.report = await p.evaluate(() => suggestionsMarkdown().replace(/Generated:.*/, '')); return r; };
+const snapshot = async (p, shut) => { const r = {}; for (const t of ['topology', 'switches', 'lldp', 'insights', 'baseline', 'history', 'report', 'aireport', 'stp', 'l3', 'export']) { await p.evaluate(t => go(t), t); await sleep(350); await shut(); r[t] = await p.evaluate(() => (document.querySelector('#nav').innerText + '\n' + document.querySelector('#main').innerText).replace(/\d+ (s|sec|min|h) ago|just now/g, 'T').replace(/\b\d\d?:\d\d(:\d\d)?\b/g, 'T')); } r.counts = JSON.stringify(await p.evaluate(() => sugCounts())); r.report = await p.evaluate(() => suggestionsMarkdown().replace(/Generated:.*/, '')); return r; };
 const same = (a, b, what) => { for (const k of Object.keys(a)) if (a[k] !== b[k]) { const x = a[k].split('\n'), y = b[k].split('\n'), i = x.findIndex((l, i) => l !== y[i]); assert.fail(`${what}: "${k}" differs at line ${i + 1}: "${x[i]}" / "${y[i]}"`); } };
 
 test('same numbers and reports after other pages, another site and a restart', async () => {
@@ -81,12 +81,12 @@ test('clean-up: only old files go, after a look and a yes, and the daily one is 
 });
 test('customer report: a valid PDF without secrets or commands, addresses can be left out, the page is as before', async () => {
   const { A, p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); const dl = path.join(A.dir, 'data', 'downloads'); await p.evaluate(() => { site().baseline = blFromSite(); go('export'); });
-  const make = async addr => { await p.click('[data-do=report]'); for (const c of await p.locator('[data-rp]:not([disabled])').all()) await c.check(); await p.fill('#rpBy', 'Test (æøå) \\ co'); await p.setChecked('#rpAddr', addr); await p.locator('.modal-bg .btn.primary').click(); for (let i = 0; i < 50 && !fs.existsSync(dl); i++) await sleep(200); await sleep(500); const f = path.join(dl, fs.readdirSync(dl)[0]), b = fs.readFileSync(f); if (OUT) fs.copyFileSync(f, `${OUT}/report-${addr}.pdf`); fs.rmSync(dl, { recursive: true }); return b.toString('latin1'); };
+  const make = async addr => { await p.click('#btnReport'); for (const c of await p.locator('[data-rp]:not([disabled])').all()) await c.check(); await p.fill('#rpBy', 'Test (æøå) \\ co'); await p.setChecked('#rpAddr', addr); if (OUT) await p.screenshot({ path: `${OUT}/customer-report.png` }); await p.click('#rpSave'); for (let i = 0; i < 50 && !fs.existsSync(dl); i++) await sleep(200); await sleep(500); const f = path.join(dl, fs.readdirSync(dl)[0]), b = fs.readFileSync(f); if (OUT) fs.copyFileSync(f, `${OUT}/report-${addr}.pdf`); fs.rmSync(dl, { recursive: true }); return b.toString('latin1'); };
   const a = await make(true), at = +a.match(/startxref\n(\d+)/)[1]; assert(a.startsWith('%PDF-1.4') && a.slice(at, at + 4) === 'xref');
   a.slice(at).match(/^\d{10} 00000 n/gm).forEach((x, i) => assert(a.slice(+x.slice(0, 10)).startsWith(`${i + 1} 0 obj`), 'object ' + (i + 1)));
   assert(a.includes('/DCTDecode') && a.includes('Baseline check') && a.includes('Test \\(\\346\\370\\345\\) \\\\ co') && /10\.10\.0\.\d/.test(a)); assert(!/configure terminal|system-view|snmp-server|\bsecret\b|key cipher/i.test(a), 'no commands');
   const b = await make(false); assert(!b.includes('/DCTDecode')); assert.deepStrictEqual(b.split('\n').filter(l => / Tj ET$/.test(l) && /\(.*\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b.*\)/.test(l) && !/Release|NX-OS|EXOS|Junos/.test(l)), []);
-  assert.deepStrictEqual(await p.evaluate(() => [ui.tab, P.settings.theme ?? null]), ['export', null]); await end();
+  assert.deepStrictEqual(await p.evaluate(() => [ui.tab, P.settings.theme ?? null]), ['report', null]); await end();
 });
 /** stands in for api.anthropic.com: keeps the requests and answers as a stream */
 function fakeAI(p) {
@@ -109,10 +109,10 @@ function fakeAI(p) {
 test('AI report: only the shown summary is sent, without names, addresses or the key on the page', async () => {
   const F = fakeAI(27899); await F.ready; process.env.NC_AI_TEST_HOST = 'http://127.0.0.1:27899'; const { A, p, shut, end } = await open(); delete process.env.NC_AI_TEST_HOST;
   const KEY = 'sk-ant-api03-e2e-test-key-000000', noCode = []; p.on('console', m => { if (/no code for/.test(m.text())) noCode.push(m.text()); });
-  await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); await p.evaluate(() => { site().name = 'Acme Hospital'; go('export'); }); await p.click('[data-do=aireport]');
+  await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); await p.evaluate(() => { site().name = 'Acme Hospital'; go('export'); }); await p.click('#btnReport'); await p.click('.subnav [data-tab=aireport]');
   // without a key there is only the key field, and the program refuses to send
-  assert.strictEqual(await p.locator('#aiKey').count(), 0, 'first choose a service'); await p.click('[data-ai=claude]'); await p.fill('#aiKey', 'nonsense'); await p.click('#aiKeySave'); await p.waitForSelector('.toast.err'); await assert.rejects(A.api('/api/ai', { action: 'run', provider: 'claude', input: {}, sha: '' }));
-  await p.fill('#aiKey', KEY); await p.click('#aiKeySave'); await p.waitForSelector('#aiPreview'); if (OUT) await p.screenshot({ path: `${OUT}/ai-form.png` });
+  await p.fill('#aiKey', 'nonsense'); await p.click('#aiKeySave'); await p.waitForSelector('.toast.err'); await assert.rejects(A.api('/api/ai', { action: 'run', provider: 'claude', input: {}, sha: '' }));
+  await p.evaluate(k => { const d = new DataTransfer(); d.setData('text/plain', ' ' + k + '\n'); document.querySelector('#aiKey').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); }, KEY); await p.waitForSelector('#aiPreview'); assert.strictEqual((await A.api('/api/ai')).provider, 'claude', 'the service is seen from the key'); if (OUT) await p.screenshot({ path: `${OUT}/ai-form.png` });
   const host = await p.evaluate(() => siteSw().find(x => x.data?.version && x.ip).hostname); await p.check('[name=aiLen][value="1"]'); await p.fill('#aiNote', `Acme Hospital, core ${host} on 10.9.8.7, only at night`);
   await p.click('#aiPreview'); const text = await p.locator('#aiText').innerText(); assert.strictEqual(F.got.length, 0, 'the preview sends nothing'); if (OUT) await p.screenshot({ path: `${OUT}/ai-preview.png` });
   const rec = (priority, title, checks) => ({ area: 'security', priority, title, why: 'Because of <img src=x onerror=alert(1)> SW2.', steps: ['Turn it off on SW1.', 'Check the login.'], risk: 'You can lose access.', effort: 'small', checks, devices: ['SW1', 'SW2'] });
@@ -147,9 +147,9 @@ console.log('Here it is:\\n\`\`\`json\\n' + fs.readFileSync(d + '/answer.json', 
   const seen = k => p.waitForFunction(m => (site().ai || {}).service === m && document.querySelector('#aiReport'), k, { timeout: 20000 }).catch(async e => { throw Error(`${k}: ${JSON.stringify(await A.api('/api/ai'))}\n${e.message}`); });
   for (const [k, name] of [['openai', 'OpenAI'], ['grok', 'Grok'], ['copilot', 'GitHub Copilot']]) {
     if (k !== 'openai') await p.click('#aiNewBtn');
-    await p.click(`[data-ai=${k}]`); await p.waitForFunction(n => document.querySelector('#aiKeyCard')?.innerText.includes(n), name); assert.strictEqual(await p.locator('#aiPreview').count(), 0, 'nothing works without the key of this service');
+    await p.click(`[data-ai=${k}]`); await p.waitForFunction(n => document.querySelector('#aiKeyCard h3')?.innerText.includes(n), name); assert.strictEqual(await p.locator('#aiPreview').count(), 0, 'nothing works without the key of this service');
     await assert.rejects(A.api('/api/ai', { action: 'key', provider: k, key: 'sk-ant-api03-key-of-another-service' })); if (OUT) await p.screenshot({ path: `${OUT}/ai-key-${k}.png` });
-    await p.fill('#aiKey', KEYS[k]); await p.click('#aiKeySave'); await p.click('#aiPreview'); await p.waitForSelector('#aiText'); texts.push(await p.locator('#aiText').innerText()); if (OUT) await p.screenshot({ path: `${OUT}/ai-preview-${k}.png` });
+    if (k === 'grok') { await p.context().grantPermissions(['clipboard-read', 'clipboard-write']); await p.evaluate(x => navigator.clipboard.writeText(x), KEYS[k]); await p.click('#aiKeyPaste'); } else { await p.fill('#aiKey', KEYS[k]); await p.click('#aiKeySave'); } await p.click('#aiPreview'); await p.waitForSelector('#aiText'); texts.push(await p.locator('#aiText').innerText()); if (OUT) await p.screenshot({ path: `${OUT}/ai-preview-${k}.png` });
     await p.locator('.modal-bg .btn.primary').click(); await seen(name); assert((await p.locator('#aiReport').innerText()).includes('Use SSH only'));
   }
   assert(texts[0].length > 200 && texts.every(t => t === texts[0])); assert.strictEqual(F.got.length, 2, 'Copilot does not use the other addresses');

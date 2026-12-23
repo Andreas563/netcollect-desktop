@@ -1,22 +1,27 @@
 /* ============================== Customer report (PDF) ==============================
    One site as a document for the customer. It holds names, models and findings, never configurations, commands or logins.
-   Addresses and serial numbers can be left out. The file is not encrypted: the dialog says so. */
+   Addresses and serial numbers can be left out. The file is not encrypted: the page says so. */
 const REP_PARTS = [['draw', 'Network drawing'], ['dev', 'Devices'], ['find', 'Recommendations'], ['base', 'Baseline check'], ['vlan', 'VLANs and IP networks'], ['cable', 'Cables'], ['chg', 'Configuration changes, last 90 days']];
 
-function reportDialog() {
-  const s = site(), o = { parts: { draw: true, dev: true, find: true, base: true, vlan: true, cable: false, chg: false }, addr: true, ...(P.settings?.report || {}) }, hasBl = blActive(blOf(s)).length > 0;
-  const off = k => k === 'base' && !hasBl ? ' <span class="muted">no baseline for this site yet</span>' : k === 'chg' && !APP ? ' <span class="muted">desktop app only</span>' : '';
-  modal({ title: 'Customer report', width: 560, body: `
-    <div class="form"><label>Customer</label><input type="text" id="rpName" value="${esc(s.name)}" maxlength="80"><label>Prepared by</label><input type="text" id="rpBy" value="${esc(o.by || '')}" placeholder="Your company" maxlength="80">
-      <label>Introduction</label><textarea id="rpNote" rows="3" style="font-family:var(--sans)" placeholder="Optional text on the first page"></textarea></div>
+/** the page behind the Report button; what is typed stays in ui.rep while the page is drawn again */
+function renderReport(pg) {
+  const s = site(), set = P.settings?.report || {}, hasBl = blActive(blOf(s)).length > 0;
+  if (ui.rep?.site !== s.id) ui.rep = { site: s.id, name: s.name, note: '', by: set.by || '', addr: set.addr ?? true, parts: { draw: true, dev: true, find: true, base: true, vlan: true, cable: false, chg: false, ...set.parts } };
+  const o = ui.rep, off = k => k === 'base' && !hasBl ? ' <span class="muted">no baseline for this site yet</span>' : k === 'chg' && !APP ? ' <span class="muted">desktop app only</span>' : '';
+  pg.innerHTML = `<h2>Customer report · ${esc(s.name)}</h2><p class="lead">One site as a PDF for the customer. It never holds configurations, commands or logins.</p>
+    <div class="card" style="max-width:760px">
+    <div class="form"><label for="rpName">Customer</label><input type="text" id="rpName" value="${esc(o.name)}" maxlength="80"><label for="rpBy">Prepared by</label><input type="text" id="rpBy" value="${esc(o.by)}" placeholder="Your company" maxlength="80">
+      <label for="rpNote">Introduction</label><textarea id="rpNote" rows="3" style="font-family:var(--sans)" placeholder="Optional text on the first page">${esc(o.note)}</textarea></div>
     <h3>Contents</h3><div style="display:grid;grid-template-columns:1fr 1fr;gap:0 16px">${REP_PARTS.map(([k, l]) => `<label class="chk setrow"><input type="checkbox" data-rp="${k}" ${o.parts[k] && !off(k) ? 'checked' : ''} ${off(k) ? 'disabled' : ''}><span>${l}${off(k)}</span></label>`).join('')}</div>
     <h3>Privacy</h3><label class="chk setrow"><input type="checkbox" id="rpAddr" ${o.addr ? 'checked' : ''}><span>Show IP addresses and serial numbers<div class="muted" style="font-size:11.5px">Without them the drawing is left out too, because it shows addresses</div></span></label>
-    <p class="muted" style="font-size:12px;margin-bottom:0">The report never holds configurations, commands or logins. It does tell where the network is weak and the file is not encrypted, so send it in a safe way.</p>`,
-    buttons: [{ label: 'Cancel' }, { label: 'Create PDF', cls: 'primary', onClick: bg => {
-      const parts = Object.fromEntries($$('[data-rp]', bg).map(c => [c.dataset.rp, c.disabled ? !!o.parts[c.dataset.rp] : c.checked])), by = $('#rpBy', bg).value.trim(), addr = $('#rpAddr', bg).checked;
-      (P.settings ||= {}).report = { parts, by, addr }; save();
-      reportSave({ parts, by, addr, name: $('#rpName', bg).value.trim() || s.name, note: $('#rpNote', bg).value.trim() }).catch(e => { console.error(e); toast('The report could not be made: ' + esc(e.message), { err: true }); });
-    } }] });
+    <div class="row" style="margin-top:12px"><button class="btn primary" id="rpSave">Create PDF</button></div>
+    <p class="muted" style="font-size:12px;margin-bottom:0">The report tells where the network is weak and the file is not encrypted, so send it in a safe way.</p></div>`;
+  for (const k of ['name', 'by', 'note']) $('#rp' + k[0].toUpperCase() + k.slice(1), pg).oninput = e => { o[k] = e.target.value; };
+  $$('[data-rp]', pg).forEach(c => c.onchange = () => { o.parts[c.dataset.rp] = c.checked; }); $('#rpAddr', pg).onchange = e => { o.addr = e.target.checked; };
+  $('#rpSave', pg).onclick = () => {
+    const parts = { ...o.parts }, by = o.by.trim(); (P.settings ||= {}).report = { parts, by, addr: o.addr }; save();
+    reportSave({ parts, by, addr: o.addr, name: o.name.trim() || s.name, note: o.note.trim() }).catch(e => { console.error(e); toast('The report could not be made: ' + esc(e.message), { err: true }); });
+  };
 }
 /** the drawing as JPEG on white paper colours; the page is shown for a moment, as the drawing only exists there */
 async function reportDrawing() {

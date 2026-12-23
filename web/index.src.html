@@ -392,7 +392,7 @@ nav button[data-tab].on{color:var(--text)}
 nav button[data-tab].on .ic{opacity:1;color:var(--accent)}
 nav .badge{margin-left:0}
 #navBack{flex:none}
-@media (max-width:1050px){#navBack span,#appBtns .btn span{display:none}}   /* icons only, so the site tabs keep their room */
+@media (max-width:1050px){#navBack span,#btnReport span,#appBtns .btn span{display:none}}   /* icons only, so the site tabs keep their room */
 /* buttons and fields */
 .btn{min-height:30px;padding:4px 11px;border-radius:var(--radius-sm);font-weight:500;transition:background .12s,border-color .12s,color .12s,box-shadow .12s}
 .btn.sm{min-height:26px;padding:3px 8px;font-size:12.5px}
@@ -646,6 +646,7 @@ table[data-tkey=ping] td{white-space:nowrap}
     <div class="hdr-right">
       <span class="save-state" id="saveState"></span>
       <span class="undo-btns"><button class="btn sm ghost icon-only" id="btnUndo" title="Undo (Ctrl+Z)" aria-label="Undo" disabled><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button><button class="btn sm ghost icon-only" id="btnRedo" title="Redo (Ctrl+Y)" aria-label="Redo" disabled><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button></span>
+      <button class="btn sm" id="btnReport" data-tab="report" title="Customer report as PDF, and the AI report"></button>
       <button class="btn sm" id="btnPush" hidden>Install wizard</button>
       <span id="appBtns"></span>
     </div>

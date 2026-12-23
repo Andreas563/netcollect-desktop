@@ -73,9 +73,9 @@ With a vault passphrase the project itself is encrypted with it, so NETCOLLECT a
 
 **Baseline:** *Devices → Baseline* holds what every switch of a site (customer) should have, such as NTP and syslog servers, spanning-tree mode, BPDU guard and VLANs, and shows which switches differ. A point that cannot be read is shown as "not checked". Fixes go to the install wizard like Suggestions do.
 
-**Customer report:** *Export → Customer report (PDF)…* makes a PDF of one site (`web/report.js`, written by `web/pdf.js` without a library). It holds no configurations, commands or logins, and addresses and serial numbers can be left out. The file itself is not encrypted.
+**Customer report:** *Report → Customer report* (the button at the top) makes a PDF of one site (`web/report.js`, written by `web/pdf.js` without a library). It holds no configurations, commands or logins, and addresses and serial numbers can be left out. The file itself is not encrypted.
 
-**AI report:** *Devices → AI report* lets an AI service write recommendations for one site, short or long, about security hardening, optimisation, best practice and lifecycle (`web/ai.js`, `src-tauri/src/core/ai.rs`). It does nothing until you choose a service and save your own key for it. Keys are sealed by the vault, and each key is sent to its own service only.
+**AI report:** *Report → AI report* lets an AI service write recommendations for one site, short or long, about security hardening, optimisation, best practice and lifecycle (`web/ai.js`, `src-tauri/src/core/ai.rs`). It does nothing until you paste your own key; the service is recognised from the key. Keys are sealed by the vault, and each key is sent to its own service only.
 
 | Service | Key | Standard model | Data at the service |
 |---|---|---|---|

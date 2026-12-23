@@ -38,7 +38,7 @@ function backFind(dir) {
 function backTitle() {
   const e = BACK.list[backFind(-1)]; if (!e) return 'Back (Alt+Left)';
   const other = e.site !== P.activeSiteId ? ` · ${P.sites.find(s => s.id === e.site).name}` : '';
-  const page = BACK_NAMES[e.tab] || [...DEV_SUBS().slice(1), ...TABS].find(t => t[0] === e.tab)?.[1] || e.tab;
+  const page = BACK_NAMES[e.tab] || [...DEV_SUBS().slice(1), ...REP_SUBS(), ...TABS].find(t => t[0] === e.tab)?.[1] || e.tab;
   return `Back to ${backDev(e)?.hostname || page}${other} (Alt+Left)`;
 }
 function backSync() { const b = $('#navBack'); if (b) { b.disabled = backFind(-1) < 0; b.title = backTitle(); } }

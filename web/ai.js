@@ -51,16 +51,20 @@ const aiWhen = t => { const d = new Date(t); return isNaN(d) ? '' : d.toLocaleSt
 /* ---------- the page ---------- */
 /** the chosen service, or null */
 const aiSvc = () => AI.st?.providers?.find(x => x.id === AI.st.provider) || null;
+/** whose key is it? null when its start tells nothing: then the chosen service counts, and ai.rs checks it again */
+const aiKeySvc = k => /^sk-ant-/.test(k) ? 'claude' : /^github_pat_/.test(k) ? 'copilot' : /^xai-/.test(k) ? 'grok' : /^sk-/.test(k) ? 'openai' : null;
 async function aiStatus() { AI.st = await api('/api/ai'); return AI.st; }
 function renderAi(pg) {
   if (!AI.st) { pg.innerHTML = '<h2>AI report</h2><p class="muted">One moment…</p>'; aiStatus().catch(e => { AI.st = { keyProblem: e.message }; }).then(() => { if (ui.tab === 'aireport') renderMain(); }); return; }
   const s = site(), st = AI.st, r = s.ai?.report ? s.ai : null, got = siteSw(s.id).filter(x => x.data && !x.stub).length, o = (ui.ai ||= { long: false, note: '' }), run = AI.run, v = aiSvc(), call = (action, more) => api('/api/ai', { action, provider: v?.id, ...more }).then(x => { AI.st = x; });
-  const pick = `<div class="card" style="max-width:760px;margin-bottom:12px"><h3>AI service</h3><div class="row" id="aiPick" role="group" aria-label="AI service">${(st.providers || []).map(x => `<button class="btn${x === v ? ' primary' : ''}" data-ai="${esc(x.id)}" aria-pressed="${x === v}">${esc(x.name)}${x.hasKey ? ' ✓' : ''}</button>`).join('')}</div>
-    <p class="muted" style="font-size:12px;margin-bottom:0">${v ? 'A tick means that your key is saved. Each key is sent to its own service only.' : 'Choose the service that you have a key for. The AI report works only with your own key.'}</p></div>`;
-  const keyForm = v && `<div class="card" id="aiKeyCard" style="max-width:760px"><h3>${v.hasKey ? `Replace the ${esc(v.name)} key` : `Add your ${esc(v.name)} key`}</h3>
-    <p style="margin-top:0">Make the key at <b>${esc(v.keyPage)}</b>. ${esc(v.keyHelp)}</p>
-    <div class="form"><label for="aiKey">API key</label><div class="row"><input type="password" id="aiKey" autocomplete="off" spellcheck="false" placeholder="${v.keyStart ? esc(v.keyStart) + '…' : 'API key'}" style="flex:1"><button class="btn primary" id="aiKeySave">Save key</button>${v.hasKey ? '<button class="btn" id="aiKeyBack">Cancel</button>' : ''}</div></div>
-    <p class="muted" style="font-size:12px;margin-bottom:0">Kept encrypted in the vault on this PC and never shown again. Tip: make a key only for NETCOLLECT${v.id === 'copilot' ? ' and give it an end date' : ' and set a monthly spending limit on it'}.</p></div>`;
+  const svcs = `<div class="row" id="aiPick" role="group" aria-label="AI service">${(st.providers || []).map(x => `<button class="btn${x === v ? ' primary' : ''}" data-ai="${esc(x.id)}" aria-pressed="${x === v}">${esc(x.name)}${x.hasKey ? ' ✓' : ''}</button>`).join('')}</div>`;
+  const pick = `<div class="card" style="max-width:760px;margin-bottom:12px"><h3>AI service</h3>${svcs}<p class="muted" style="font-size:12px;margin-bottom:0">A tick means that your key is saved. Each key is sent to its own service only.</p></div>`;
+  const keyForm = `<div class="card" id="aiKeyCard" style="max-width:760px"><h3>${!v ? 'Paste your API key' : v.hasKey ? `Replace the ${esc(v.name)} key` : `Add your ${esc(v.name)} key`}</h3>
+    <p style="margin-top:0">The AI report works only with your own key. Paste it and it is saved: NETCOLLECT sees which service it belongs to.</p>
+    <div class="row"><input type="password" id="aiKey" aria-label="API key" autocomplete="off" spellcheck="false" placeholder="Claude, OpenAI, Grok or GitHub Copilot key" style="flex:1"><button class="btn primary" id="aiKeyPaste">${icon('paste')}<span>Paste key</span></button><button class="btn" id="aiKeySave">Save</button>${v?.hasKey ? '<button class="btn" id="aiKeyBack">Cancel</button>' : ''}</div>
+    <p class="muted" style="font-size:12px">Kept encrypted in the vault on this PC, never shown again, and sent to its own service only.</p>
+    <h3>Where to make a key</h3>${svcs}
+    <p class="muted" id="aiKeyHelp" style="margin-bottom:0">${v ? `Make the key at <b>${esc(v.keyPage)}</b>. ${esc(v.keyHelp)} Tip: make a key only for NETCOLLECT${v.id === 'copilot' ? ' and give it an end date' : ' and set a monthly spending limit on it'}.` : 'Choose a service to see where its key is made.'}</p></div>`;
   const form = v && `<div class="card" style="max-width:760px"><h3>${r ? 'Make a new report' : 'Make a report'}</h3>
     <label class="chk setrow"><input type="radio" name="aiLen" value="0" ${o.long ? '' : 'checked'}><span>Short<div class="muted" style="font-size:12px">The most important points, about two pages</div></span></label>
     <label class="chk setrow"><input type="radio" name="aiLen" value="1" ${o.long ? 'checked' : ''}><span>Long<div class="muted" style="font-size:12px">Every area with steps, risks and a phased plan. Takes longer and costs more</div></span></label>
@@ -72,10 +76,16 @@ function renderAi(pg) {
     <p style="margin-top:0" id="aiBusyTxt">${aiBusyText()}</p><p class="muted" style="font-size:12px">You can use the other pages meanwhile.</p><button class="btn" id="aiCancel">Cancel</button></div>`;
   pg.innerHTML = `<h2>AI report · ${esc(s.name)}</h2><p class="lead">Recommendations for security hardening, optimisation and best practice, written by AI from the findings of this site. Configurations, logins, names and addresses are never sent.</p>
     ${st.keyProblem ? `<div class="ins warn"><div class="tt">The saved AI keys cannot be read</div><div class="dd">${esc(st.keyProblem)}</div></div>` : ''}
-    ${busy || (r && !ui.aiNew ? '' : pick + (!v ? '' : v.hasKey && !ui.aiKeyEdit ? form : keyForm))}
+    ${busy || (r && !ui.aiNew ? '' : v?.hasKey && !ui.aiKeyEdit ? pick + form : keyForm)}
     ${r ? aiHtml(r) : ''}`;
   const on = (q, fn) => { const e = $(q, pg); if (e) e.onclick = ev => { ev.preventDefault(); fn(); }; }, fail = e => toast(esc(e.message), { err: true });
-  on('#aiKeySave', () => { const k = $('#aiKey', pg).value.trim(); if (!k) return; call('key', { key: k }).then(() => { ui.aiKeyEdit = false; toast('The API key is saved in the vault.'); renderMain(); }, fail); });
+  const saveKey = k => {
+    k = k.trim(); if (!k) return; const id = aiKeySvc(k) || v?.id; if (!id) return fail(Error('It is not clear which service this key belongs to. Choose the service first.'));
+    call('key', { provider: id, key: k }).then(() => call('use', { provider: id })).then(() => { ui.aiKeyEdit = false; toast(`The ${esc(aiSvc().name)} key is saved in the vault.`); renderMain(); }, fail);
+  };
+  on('#aiKeySave', () => saveKey($('#aiKey', pg).value));
+  on('#aiKeyPaste', () => navigator.clipboard.readText().then(saveKey, () => { $('#aiKey', pg).focus(); toast('Press Ctrl+V to paste the key.'); }));
+  if ($('#aiKey', pg)) { $('#aiKey', pg).onpaste = e => { const k = e.clipboardData?.getData('text').trim(); if (k && aiKeySvc(k)) { e.preventDefault(); saveKey(k); } }; $('#aiKey', pg).onkeydown = e => { if (e.key === 'Enter') saveKey(e.target.value); }; }
   $$('[data-ai]', pg).forEach(e => e.onclick = () => { ui.aiKeyEdit = false; call('use', { provider: e.dataset.ai }).then(renderMain, fail); });
   on('#aiKeyBack', () => { ui.aiKeyEdit = false; renderMain(); });
   on('#aiKeyNew', () => { ui.aiKeyEdit = true; renderMain(); });

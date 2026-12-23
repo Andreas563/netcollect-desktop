@@ -1,6 +1,6 @@
 [package]
 name = "netcollect-desktop"
-version = "4.9.0"
+version = "4.10.0"
 description = "NETCOLLECT Desktop - read-only network collector and topology viewer"
 authors = ["Andreas Westergaard Brun"]
 edition = "2021"
