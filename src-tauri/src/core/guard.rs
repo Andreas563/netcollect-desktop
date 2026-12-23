@@ -326,8 +326,44 @@ static DENY_COMWARE: Lazy<Regex> = Lazy::new(|| {
 });
 static FREE_TEXT_COMWARE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?i)^(description|name|sysname|snmp-agent sys-info (location|contact))\s+["A-Za-z0-9 _.,:/()&@#'+=*!?\-]{0,240}$"#).unwrap());
 
-/// the reason a line changes management access (None = an ordinary configuration line)
-pub fn access_line(cmd: &str) -> bool { ACCESS.is_match(cmd.trim()) }
+/// A switch also takes shortened words ("usern x", "lin vty 0 4", "relo"), which the lists above do not name. These are the
+/// words that must be recognised when shortened: at the start of a line, and the second and third word after them.
+/// Left out are words whose short form is an ordinary command: "authentication" (802.1X), "log" (logging), "inst" (instance).
+const SHORT_ACCESS: [&[&str]; 3] = [
+    &["aaa", "username", "enable", "line", "transport", "exec-timeout", "privilege", "tacacs", "tacacs-server", "password", "crypto", "ip", "ssh",
+      "local-user", "user-interface", "user-role", "hwtacacs", "super", "telnet", "stelnet", "sftp", "config", "set"],
+    &["new-model", "authentication", "authorization", "accounting", "group", "server-group", "server", "secret", "password", "vty", "console", "aux", "input", "output",
+      "ssh", "authorized-managers", "key", "system", "allowaccess", "accprofile", "passwd", "trusthost"],
+    &["login", "enable", "exec", "commands", "console", "config-commands", "connection", "zeroize", "import", "admin", "accprofile", "api-user", "password-policy"],
+];
+const SHORT_DENY: &[&str] = &["erase", "format", "delete", "reload", "write", "copy", "rollback", "checkpoint", "configure"];
+const SHORT_DENY_COMWARE: &[&str] = &["save", "reboot", "startup", "boot-loader", "delete", "undelete", "format", "reset", "scheduler", "tftp", "copy", "return"];
+
+/// every way the first words of a line can be written out in full (the line itself first)
+fn written_out(cmd: &str, words: &[&[&str]]) -> Vec<String> {
+    let toks: Vec<&str> = cmd.split_whitespace().collect();
+    let neg = toks.first().is_some_and(|t| ["no", "undo"].contains(&t.to_lowercase().as_str())) as usize;
+    let mut out = vec![toks[..neg].join(" ")];
+    for (i, t) in toks[neg..].iter().enumerate() {
+        let (low, min) = (t.to_lowercase(), if i == 0 { 3 } else { 1 });
+        let mut opts = vec![t.to_string()];
+        if let Some(w) = words.get(i) { opts.extend(w.iter().filter(|w| low.len() >= min && w.len() > low.len() && w.starts_with(&low)).map(|w| w.to_string())); }
+        out = out.iter().flat_map(|p| opts.iter().map(move |o| if p.is_empty() { o.clone() } else { format!("{p} {o}") })).collect();
+    }
+    out
+}
+fn short_deny(cmd: &str, words: &[&str], deny: &Regex) -> bool {
+    cmd.eq_ignore_ascii_case("wr") || cmd.to_lowercase().starts_with("wr ") || written_out(cmd, &[words]).iter().skip(1).any(|l| deny.is_match(l))
+}
+
+/// true when a line changes logins or management access, also when its words are shortened
+pub fn access_line(cmd: &str) -> bool {
+    let c = cmd.trim();
+    if ACCESS.is_match(c) { return true; }
+    // descriptions and names are free text
+    if [&FREE_TEXT, &FREE_TEXT_FORTI, &FREE_TEXT_COMWARE].iter().any(|r| r.is_match(c)) { return false; }
+    written_out(c, &SHORT_ACCESS).iter().any(|l| ACCESS.is_match(l))
+}
 
 /// One line of an approved configuration change. `vendor` is kept for vendor specific rules later.
 /// `allow_access`: the user explicitly allowed changes to logins and management access for this push.
@@ -348,11 +384,11 @@ pub fn check_config(vendor: &str, cmd: &str, allow_access: bool) -> Result<(), S
     if vendor == "comware" {
         if c.starts_with('#') { return Err("comment lines ('#') are not sent - remove them".into()); }
         if FREE_TEXT_COMWARE.is_match(c) { return Ok(()); }
-        if DENY_COMWARE.is_match(c) { return Err(format!("not allowed in a configuration change: '{c}' (save, reboot, the rollback timer, file commands and leaving system view are done by NETCOLLECT itself or not at all)")); }
+        if DENY_COMWARE.is_match(c) || short_deny(c, SHORT_DENY_COMWARE, &DENY_COMWARE) { return Err(format!("not allowed in a configuration change: '{c}' (save, reboot, the rollback timer, file commands and leaving system view are done by NETCOLLECT itself or not at all)")); }
         return Ok(());
     }
     if FREE_TEXT.is_match(c) { return Ok(()); }
-    if DENY_CONFIG.is_match(c) { return Err(format!("not allowed in a configuration change: '{c}' (save, reload, erase, copy, boot, rollback and leaving configuration mode are done by NETCOLLECT itself or not at all)")); }
+    if DENY_CONFIG.is_match(c) || short_deny(c, SHORT_DENY, &DENY_CONFIG) { return Err(format!("not allowed in a configuration change: '{c}' (save, reload, erase, copy, boot, rollback and leaving configuration mode are done by NETCOLLECT itself or not at all)")); }
     Ok(())
 }
 
@@ -562,6 +598,27 @@ mod tests {
                   "crypto key zeroize rsa"] {
             assert!(check_config("cisco", c, false).is_err(), "{c:?}");
         }
+    }
+    #[test]
+    fn shortened_words() {
+        for c in ["usern admin priv 15 sec 0 x", "ena sec 0 x", "lin vty 0 15", "line v 0 4", "lin con 0", "tran in none", "aaa new", "no aaa new-m", "aaa authen login default local",
+                  "aaa authoriz ex default local", "tacac server T", "ip ss version 2", "ip auth 10.0.0.0 255.0.0.0", "privi exec level 1 show", "exec-t 0 0"] {
+            assert!(check_config("cisco", c, false).is_err() && check_config("cisco", c, true).is_ok(), "{c}");
+        }
+        for c in ["conf sys admin", "set allowa ping https", "set pass x"] { assert!(check_config("fortinet", c, false).is_err(), "{c}"); }
+        for c in ["loc admin", "user-int vty 0 4"] { assert!(check_config("comware", c, false).is_err(), "{c}"); }
+        // what the rollback cannot undo stays refused, also with the box ticked
+        for c in ["wr", "wr mem", "wri", "relo", "rel in 5", "cop run start", "era startup", "del flash:x", "roll running-config checkpoint x"] { assert!(check_config("cisco", c, true).is_err(), "{c}"); }
+        for c in ["sav force", "reb", "undel flash:/x"] { assert!(check_config("comware", c, true).is_err(), "{c}"); }
+        // ordinary lines that begin the same way
+        for c in ["int gi1/0/5", "ip address 10.1.2.3 255.255.255.0", "ip add 10.1.2.3 255.255.255.0", "ip route 0.0.0.0 0.0.0.0 10.1.2.1", "ip access-group X in", "ip arp inspection vlan 10",
+                  "authentication port-control auto", "aaa authentication dot1x default group radius", "aaa group server radius NAC", "logging host 10.0.0.9", "instance 1 vlan 10", "inst 1 vlan 10",
+                  "tagged 5", "track 1 interface vlan 10", "default interface gi1/0/5", "crypto key generate rsa modulus 2048", "spanning-tree portfast", "service password-encryption", "ip dhcp snooping",
+                  "ip helper-address 10.0.0.9", "vlan 20", "no shut", "ip default-gateway 10.1.2.1", "ip igmp snooping"] {
+            assert!(check_config("cisco", c, false).is_ok(), "{c}");
+        }
+        for c in ["set allowed-vlans 10,20", "set status up", "config switch interface", "set native-vlan 5", "set stp-state enabled", "config system interface", "config system ntp"] { assert!(check_config("fortinet", c, false).is_ok(), "{c}"); }
+        for c in ["stp mode mstp", "sysname SW1", "ip address 10.1.2.3 24", "interface Vlan-interface99", "undo shutdown", "undo stp edged-port", "dis"] { assert!(check_config("comware", c, false).is_ok(), "{c}"); }
     }
     #[test]
     fn access_lines_need_opt_in() {

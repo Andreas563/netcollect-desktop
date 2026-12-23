@@ -67,6 +67,10 @@ Everything in these folders is encrypted by the vault: the project and its hourl
 
 With a vault passphrase the project itself is encrypted with it, so NETCOLLECT asks for the passphrase before it opens the project, and nothing is saved until it is entered.
 
+**Backups:** the project is copied at the first change in each hour, and the last 96 copies are kept. *Export → Restore a backup…* lists and opens them. A project that cannot be read is never saved over: the program says so and offers the backups. A damaged vault key is taken from its copy (`vault.key.bak`); if both are unreadable the program stays locked instead of making a new key.
+
+**The page:** everything a switch reports (names, descriptions, LLDP texts) is treated as text. The page is also served with a policy that runs only its own two script blocks (a new code per start), so inline handlers do not work: buttons use `data-do="name"` (the list `DO` in `web/app2.js`).
+
 On the very first start the project, vault key, saved logins, stored configs and collected output of NETCOLLECT 3.x are **copied** (not moved) from `%USERPROFILE%\NETCOLLECT` and `%LOCALAPPDATA%\NETCOLLECT`, so you start where 3.x is and both programs keep working on their own copy. Schedules are not copied, so a site is never collected twice by both programs.
 
 ## Install

@@ -415,7 +415,10 @@ impl Collector {
         vault::write_text(&file, &text)?; // contains the running-config - sealed, see vault
         let fname = file.file_name().unwrap().to_string_lossy().to_string();
         self.item.lock().unwrap().insert("file".into(), json!(file.display().to_string()));
-        self.job.d.lock().unwrap().outputs.push(json!({ "ip": ip, "hostname": hostname, "file": fname, "text": text }));
+        // a scheduled run is imported from its files later - its texts are not kept in memory
+        if !self.job.scheduled.load(std::sync::atomic::Ordering::SeqCst) {
+            self.job.d.lock().unwrap().outputs.push(json!({ "ip": ip, "hostname": hostname, "file": fname, "text": text }));
+        }
         // still at '>' after enable: the switch refused the privileged commands (running-config and others) - not a complete collect
         if failed.is_none() && self.prompt.trim_end().ends_with('>') && !is_comware_prompt(&self.prompt) && vendor != "fortinet" && vendor != "juniper" {
             failed = Some(if vendor == "extreme" { "this login is a user-level EXOS account ('>' prompt): the configuration is missing - use an administrator account" } else { "not in privileged mode - the enable password is wrong or missing, so the running-config and other output are missing" }.into());
@@ -700,15 +703,15 @@ impl Collector {
                 if w.elapsed().as_millis() > timeout_ms { return Err(CErr::Failed(format!("timeout waiting for '{cmd}'"))); }
                 continue;
             }
-            let t = vt::clean(&self.s().text_from(start));
-            let pt = vt::clean(&self.s().text_from(pager_from));
-            let ptail = vt::last_line(&pt);
-            if more.is_match(&ptail) {
+            // the pager is answered from the newest page alone: cleaning everything received so far for each page made a
+            // long configuration on a switch without "paging off" (FortiSwitch, EXOS) slower with every page
+            if more.is_match(&vt::last_line(&vt::clean(&self.s().text_from(pager_from)))) {
                 self.s().send_key(' ')?;
                 pager_from = self.s().len();
                 w = Instant::now();
                 continue;
             }
+            let t = vt::clean(&self.s().text_from(start));
             let lines: Vec<&str> = t.split('\n').map(str::trim_end).collect();
             let last_idx = lines.iter().rposition(|l| !l.trim().is_empty());
             if let Some(li) = last_idx {

@@ -30,26 +30,33 @@ fn key_file() -> PathBuf { app().local_dir.join("vault.key") }
 pub fn unlocked() -> bool { KEY.lock().unwrap().is_some() }
 pub fn has_passphrase() -> bool { read().map(|d| d.contains_key("pass")).unwrap_or(false) }
 
-fn read() -> Option<Obj> {
-    let f = key_file();
-    if !f.exists() { return None; }
-    match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())) {
-        Ok(Value::Object(o)) => Some(o),
-        Ok(_) => None,
-        Err(e) => { log::error(&format!("vault: {e}")); None }
+fn read_key(f: &Path) -> Result<Option<Obj>, String> {
+    let Some(b) = util::read_file(f).map_err(|e| e.to_string())? else { return Ok(None) };
+    match serde_json::from_slice::<Value>(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)) {
+        Ok(Value::Object(o)) if o.contains_key("dpapi") || o.contains_key("pass") => Ok(Some(o)),
+        _ => Err("the file is damaged".into()),
     }
 }
+/// The wrapped vault key. `Ok(None)` = there is none yet. A key file that is there but cannot be read is an error,
+/// never "none": a new key in its place would make everything sealed with the old one unreadable for good.
+fn load_key() -> Result<Option<Obj>, String> {
+    let (f, bak) = (key_file(), key_file().with_extension("key.bak"));
+    let main = read_key(&f);
+    if let Ok(Some(_)) = main { return main; }
+    if let Ok(Some(d)) = read_key(&bak) {
+        log::warn(&format!("vault: {} - using vault.key.bak", main.err().unwrap_or_else(|| "vault.key is missing".into())));
+        return Ok(Some(d));
+    }
+    main.map_err(|e| format!("vault.key: {e}"))
+}
+fn read() -> Option<Obj> { load_key().unwrap_or_else(|e| { log::error(&format!("vault: {e}")); None }) }
+/// The backup always gets the same content: it must never keep a weaker wrapping than the new file (after "set
+/// passphrase" an old copy would still open with the Windows login alone).
 fn write(d: &Obj) -> Result<(), String> {
-    let f = key_file();
-    let bak = f.with_extension("key.bak");
-    if f.exists() { let _ = std::fs::copy(&f, &bak); }
     let data = serde_json::to_string(d).unwrap();
+    let f = key_file();
     util::write_atomic(&f, data.as_bytes()).map_err(|e| e.to_string())?;
-    // The backup must never keep a weaker wrapping than the new file: after "set passphrase" the old copy
-    // still held the key wrapped by DPAPI, so anyone logged in as this Windows user could open the vault
-    // without the passphrase. Once the new file is safely written, the backup gets the same content.
-    if bak.exists() { let _ = util::write_atomic(&bak, data.as_bytes()); }
-    Ok(())
+    util::write_atomic(&f.with_extension("key.bak"), data.as_bytes()).map_err(|e| format!("vault.key.bak: {e}"))
 }
 fn pass_key(pass: &str, salt: &[u8]) -> Vec<u8> {
     let mut k = vec![0u8; 32];
@@ -91,7 +98,11 @@ pub fn open(k: &[u8], bx: &[u8]) -> Result<Vec<u8>, String> {
 /// at start-up: open the vault with DPAPI, or create it. With a passphrase it stays locked until unlock.
 pub fn init() {
     let mut key = KEY.lock().unwrap();
-    match read() {
+    let stored = match load_key() {
+        Ok(d) => d,
+        Err(e) => { log::error(&format!("vault: {e} - the vault stays locked and nothing is overwritten")); return; }
+    };
+    match stored {
         None => {
             let k = util::random_bytes(32);
             match crate::dpapi::protect(&k, DP_ENTROPY) {
@@ -105,15 +116,11 @@ pub fn init() {
             }
         }
         Some(d) => {
-            // versions up to 4.1.23 left the DPAPI-wrapped key in vault.key.bak after a passphrase was set
-            if d.contains_key("pass") && !d.contains_key("dpapi") {
-                let bak = key_file().with_extension("key.bak");
-                if std::fs::read_to_string(&bak).map(|t| t.contains("\"dpapi\"")).unwrap_or(false) {
-                    match util::write_atomic(&bak, serde_json::to_string(&d).unwrap().as_bytes()) {
-                        Ok(()) => log::info("vault: removed an old DPAPI-wrapped copy of the key from vault.key.bak"),
-                        Err(e) => log::error(&format!("vault: could not clean vault.key.bak: {e}")),
-                    }
-                }
+            // both files the same: older versions had no backup of the first key, and versions up to 4.1.23 left the
+            // DPAPI-wrapped key in vault.key.bak after a passphrase was set
+            let same = |f: PathBuf| read_key(&f).ok().flatten().as_ref() == Some(&d);
+            if !same(key_file()) || !same(key_file().with_extension("key.bak")) {
+                if let Err(e) = write(&d) { log::error(&format!("vault: {e}")); }
             }
             if let Some(Value::String(w)) = d.get("dpapi") {
                 match B64.decode(w).map_err(|e| e.to_string()).and_then(|b| crate::dpapi::unprotect(&b, DP_ENTROPY)) {
@@ -122,6 +129,16 @@ pub fn init() {
                 }
             }
         }
+    }
+}
+
+/// why a locked vault cannot be opened by typing a passphrase (None = it can, or it is open)
+pub fn problem() -> Option<String> {
+    if unlocked() { return None; }
+    match load_key() {
+        Err(e) => Some(format!("The vault key cannot be read ({e}). Nothing has been overwritten. Restart NETCOLLECT; if that does not help, restore vault.key in {} from a backup of this PC.", app().local_dir.display())),
+        Ok(Some(d)) if !d.contains_key("pass") => Some("The vault cannot be opened with this Windows account. Sign in as the Windows user who created it.".into()),
+        _ => None,
     }
 }
 
@@ -140,7 +157,7 @@ pub fn unlock(pass: &str) -> bool {
 /// pass "" removes the passphrase again (key wrapped by DPAPI only)
 pub fn set_passphrase(pass: &str) -> Result<(), String> {
     let key = KEY.lock().unwrap().clone().ok_or("the vault is locked")?;
-    let mut d = read().unwrap_or_else(|| crate::obj! { "v" => 1 });
+    let mut d = load_key()?.unwrap_or_else(|| crate::obj! { "v" => 1 });
     if pass.is_empty() {
         d.remove("pass");
         d.insert("dpapi".into(), json!(B64.encode(crate::dpapi::protect(&key, DP_ENTROPY)?)));
@@ -196,7 +213,7 @@ pub fn write_sealed(file: &Path, plain: &[u8]) -> Result<(), String> {
 /// a file that may be sealed: its plain bytes. A sealed file while the vault is locked is an error,
 /// never "empty", so nothing is overwritten with an empty copy by mistake.
 pub fn read_plain(file: &Path) -> Result<Option<Vec<u8>>, String> {
-    let b = match std::fs::read(file) { Ok(b) => b, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(e.to_string()) };
+    let Some(b) = util::read_file(file).map_err(|e| e.to_string())? else { return Ok(None) };
     if is_sealed(&b) { return open_bytes(&b).map(Some); }
     Ok(Some(if b.starts_with(&[0xEF, 0xBB, 0xBF]) { b[3..].to_vec() } else { b }))
 }
@@ -343,6 +360,17 @@ mod tests {
             let t = std::fs::read_to_string(local.join(f)).unwrap_or_default();
             assert!(!t.contains("dpapi"), "{f} still holds a DPAPI-wrapped key: {t}");
         }
+        // a damaged vault.key is replaced by its backup; with both damaged the vault stays locked and the files are left
+        // alone - a new key would make everything sealed so far unreadable
+        let (f, bak, good) = (local.join("vault.key"), local.join("vault.key.bak"), std::fs::read(local.join("vault.key")).unwrap());
+        std::fs::write(&f, b"").unwrap();
+        init();
+        assert_eq!(std::fs::read(&f).unwrap(), good);
+        assert!(unlock("correct horse battery staple"));
+        for p in [&f, &bak] { std::fs::write(p, b"\0\0\0").unwrap(); }
+        *KEY.lock().unwrap() = None;
+        init();
+        assert!(!unlocked() && std::fs::read(&f).unwrap() == b"\0\0\0");
         let _ = std::fs::remove_dir_all(dir);
     }
     #[test]

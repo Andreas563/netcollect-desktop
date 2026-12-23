@@ -107,7 +107,7 @@ function renderSettings(pg) {
         <label>Timeout</label>${sel('stPgTo', [[500, '500 ms'], [1000, '1 000 ms'], [2000, '2 000 ms'], [5000, '5 000 ms']], po.timeout)}
       </div></div>
       <div class="card"><h3 style="margin-top:0">About</h3><div class="kv"><div>Version</div><div>${esc(APP.version)}</div><div>Data folder</div><div class="mono" style="word-break:break-all">${esc(APP.dataDir || '')}</div></div>
-        <div class="row" style="margin-top:10px;gap:6px"><button class="btn sm" onclick="api('/api/open',{what:'data'})">Open data folder</button><button class="btn sm" onclick="go('creds')">🔑 Credentials</button></div></div>` : ''}
+        <div class="row" style="margin-top:10px;gap:6px"><button class="btn sm" data-do="open:data">Open data folder</button><button class="btn sm" data-do="go:creds">🔑 Credentials</button></div></div>` : ''}
     </div>`;
   const S = (k, v) => { P.settings ||= {}; P.settings[k] = v; save(); };
   $$('[data-theme]', pg).forEach(b => b.onclick = () => { S('theme', b.dataset.theme); applyTheme(); renderSettings(pg); toast(`Theme: ${THEMES[b.dataset.theme].name}`); });
@@ -208,18 +208,6 @@ function computeRadial(sws) {
   }
   return pos;
 }
-function computeLayers(sws) {
-  const pos = {}; const { gx, gy } = layoutGaps(sws);
-  const rowOf = s => { const k = s.kind || 'switch'; if (k === 'firewall' || k === 'router') return 0; if (k === 'ap') return 5; return { core: 1, distribution: 2, access: 3 }[s.role] ?? 4; };
-  const rows = {}; for (const s of sws) (rows[rowOf(s)] ||= []).push(s);
-  Object.keys(rows).map(Number).sort((a, b) => a - b).forEach((k, li) => {
-    const bary = s => { const ns = neighborsOf(s.id).map(x => pos[x.other.sw]?.x).filter(v => v != null); return ns.length ? ns.reduce((a, b) => a + b, 0) / ns.length : 1e9; };
-    const row = rows[k].map(s => [s, bary(s)]).sort((a, b) => a[1] - b[1] || a[0].hostname.localeCompare(b[0].hostname)).map(a => a[0]);
-    const per = k === 5 ? 16 : 12, step = k === 5 ? 90 : gx;
-    row.forEach((s, i) => { const sub = Math.floor(i / per), j = i % per, cnt = Math.min(per, row.length - sub * per); pos[s.id] = { x: Math.round((j - (cnt - 1) / 2) * step), y: Math.round((li + sub * 0.5) * gy) }; });
-  });
-  return pos;
-}
 function computeOrganic(sws) {
   const pos = computeTree(sws); const n = sws.length; if (n < 2) return pos;
   const P0 = sws.map(s => ({ id: s.id, x: pos[s.id].x + (Math.random() - 0.5) * 10, y: pos[s.id].y + (Math.random() - 0.5) * 10, w: nodeW(s), h: nodeH(s) }));
@@ -255,14 +243,6 @@ function computeOrganic(sws) {
   const out = {}; for (const p of P0) out[p.id] = { x: Math.round(p.x), y: Math.round(p.y) };
   return out;
 }
-function computeGrid(sws) {
-  const pos = {}; const { gx, gy } = layoutGaps(sws);
-  const ord = { firewall: 0, router: 1, switch: 2, ap: 3 }, rord = { core: 0, distribution: 1, access: 2, other: 3 };
-  const list = sws.slice().sort((a, b) => (ord[a.kind || 'switch'] - ord[b.kind || 'switch']) || ((rord[a.role] ?? 4) - (rord[b.role] ?? 4)) || a.hostname.localeCompare(b.hostname));
-  const cols = Math.max(1, Math.ceil(Math.sqrt(list.length * 1.7)));
-  list.forEach((s, i) => { pos[s.id] = { x: (i % cols) * gx, y: Math.floor(i / cols) * gy * 0.8 }; });
-  return pos;
-}
 const computeLayout = (mode, sws) => ({ schematic: computeSchematic, ltr: computeLtr, tree: computeTree, radial: computeRadial, organic: computeOrganic })[mode]?.(sws) || {};
 const LAYOUT_V = { organic: 2 };   // bump to recalculate a layout type after its algorithm changed
 const layoutMode = (s = site()) => { const m = s.layoutMode; return !m || m === 'free' || m === 'grid' || m === 'layers' ? 'tree' : m; };
@@ -290,11 +270,6 @@ function rearrange() {
   tidyLayout(sws, mode, Object.fromEntries(before.map(([i, x, y]) => [i, [x, y]])));
   save(); drawTopo(); fit(); updateLayoutBar();
   toast(`Re-arranged (${LAYOUTS.find(x => x[0] === mode)[1]}).`, { action: 'Undo', onAction: () => { for (const [id, x, y] of before) { const d = swById(id); if (d) { d.x = x; d.y = y; } } save(); drawTopo(); } });
-}
-function copyLayoutToFree() {
-  const s = site(); if ((s.layoutMode || 'free') === 'free') return;
-  s.layouts ||= {}; s.layouts.free = { pos: Object.fromEntries(siteSw().map(d => [d.id, [d.x, d.y]])), bend: {} };
-  save(); toast('This arrangement is now also your Free layout.');
 }
 
 /* ---------- scan results learn the vendor from collected output ---------- */
@@ -444,7 +419,7 @@ function nodeSvg(S, o) {
     ${bad.length ? `<g transform="translate(-8,${by})"><rect width="${String(bad.length).length * 7 + 26}" height="17" rx="8.5" fill="${bad.some(q => q.sev === 'crit') ? '#e5574f' : '#c98a2b'}"/><text x="${(String(bad.length).length * 7 + 26) / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⚠ ${bad.length}</text><title>${bad.length} interface(s) need attention</title></g>` : ''}
     ${badgeOn('bPing') && S.ip && PING[S.ip] ? `<circle cx="${W - 10}" cy="${H - 10 - fh}" r="4.5" fill="${PING[S.ip].ms >= 0 ? '#3fcf8e' : '#e5574f'}" stroke="${th.canvas}" stroke-width="1.5"><title>${PING[S.ip].ms >= 0 ? 'Ping ' + PING[S.ip].ms + ' ms' : 'No ping reply'} (${new Date(PING[S.ip].t).toLocaleTimeString()})</title></circle>` : ''}
     ${dr?.bad ? `<g transform="translate(-8,${H - 9 - fh - (fh ? 9 : 0)})"><rect width="58" height="17" rx="8.5" fill="#e5574f"/><text x="29" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⏱ CLOCK</text><title>Clock is ${fmtSec(dr.sec).trim()} off</title></g>` : ''}
-    <title>${esc(S.hostname)}${S.ip ? '\n' + esc(S.ip) : ''}${st ? `\nStack (${st.tech}): ${st.count} members` : ''}${mc ? `\nStack (${mc.type}${mc.role ? ' ' + mc.role : ''})${mcPeer(S) ? ' with ' + mcPeer(S).hostname : ''}` : ''}${I ? `\nRoot port: ${I.rootPort || (isRoot ? '(root)' : '–')}\nTC: ${fmtN(I.tcCount)}` : ''}</title>
+    <title>${esc(S.hostname)}${S.ip ? '\n' + esc(S.ip) : ''}${st ? `\nStack (${esc(st.tech)}): ${st.count} members` : ''}${mc ? `\nStack (${esc(mc.type)}${mc.role ? ' ' + esc(mc.role) : ''})${mcPeer(S) ? ' with ' + esc(mcPeer(S).hostname) : ''}` : ''}${I ? `\nRoot port: ${esc(I.rootPort) || (isRoot ? '(root)' : '–')}\nTC: ${fmtN(I.tcCount)}` : ''}</title>
   </g>`;
 }
 /** top edge of the box inside a device: below the icon, or just below the badges when the front panel replaces the icon */
@@ -808,7 +783,7 @@ function drawSchematic() {
     }
     const col = blk ? '#e5574f' : '#7d8a98';
     L += `<g class="lkg ${isSel ? 'sel' : ''}" data-link="${l.id}"><path d="${d}" stroke="transparent" stroke-width="10" fill="none"/><path d="${d}" stroke="${isSel ? '#ffffff' : col}" stroke-width="${blk ? schemCableW(l.id) : 1.1}" stroke-dasharray="${blk ? `${(4.4 + schemCableW(l.id)).toFixed(1)} 5` : '3 4'}" fill="none" opacity="${blk ? .95 : .6}"/>
-      <title>${esc(A.hostname)} ${esc(l.a.port || '')} ↔ ${esc(B.hostname)} ${esc(l.b.port || '')}${blk ? `\nBlocked on ${blk[0].hostname} port ${blk[2]} (${blk[1].role}/${blk[1].state}) – alternate path` : '\nNot part of the active tree for ' + id}</title></g>`;
+      <title>${esc(A.hostname)} ${esc(l.a.port || '')} ↔ ${esc(B.hostname)} ${esc(l.b.port || '')}${blk ? `\nBlocked on ${esc(blk[0].hostname)} port ${esc(blk[2])} (${esc(blk[1].role)}/${esc(blk[1].state)}) – alternate path` : '\nNot part of the active tree for ' + id}</title></g>`;
     if (blk) {
       const [S2, , port] = blk; const bb = box(S2); const ex = S2 === A ? ax : bx, ey = S2.y, dir = (S2 === A ? cx1 : cx2) > ex ? 1 : -1;
       const mx = ex + dir * 16;
@@ -842,7 +817,7 @@ function drawSchematic() {
 }
 function isRootSw(S, id = curInst()) { return rootInfo(S.siteId, id).sw?.id === S.id; }
 const samePort = (a, b) => normPort(a) === normPort(b);
-function I_txt(S, id) { const I = inst(S, id); return I ? `\nRoot port: ${I.rootPort || '(root)'} · TC ${fmtN(I.tcCount)}` : ''; }
+function I_txt(S, id) { const I = inst(S, id); return I ? `\nRoot port: ${esc(I.rootPort) || '(root)'} · TC ${fmtN(I.tcCount)}` : ''; }
 
 
 let ALL_INS = [];

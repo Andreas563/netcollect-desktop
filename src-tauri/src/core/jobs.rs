@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -21,6 +21,7 @@ pub struct JobData {
     pub log: Vec<String>,
     pub outputs: Vec<Value>,
     pub result_file: String,
+    finished: Option<Instant>,
 }
 
 pub struct Job {
@@ -38,7 +39,11 @@ pub struct Job {
 impl Job {
     pub fn cancelled(&self) -> bool { self.cancel.load(Ordering::SeqCst) }
     pub fn state(&self) -> String { self.d.lock().unwrap().state.clone() }
-    pub fn set_state(&self, s: &str) { self.d.lock().unwrap().state = s.to_string(); }
+    pub fn set_state(&self, s: &str) {
+        let mut d = self.d.lock().unwrap();
+        d.state = s.to_string();
+        d.finished = (s != "running").then(Instant::now);
+    }
     pub fn add_log(&self, m: &str) {
         let line = format!("{}  {}", chrono::Local::now().format("%H:%M:%S"), m);
         self.d.lock().unwrap().log.push(line);
@@ -123,8 +128,15 @@ pub fn create(kind: &str, site_id: &str, site_name: &str) -> Arc<Job> {
         scheduled: AtomicBool::new(false),
         gate: Mutex::new(None),
     });
+    prune(KEEP_FINISHED);
     ALL.lock().unwrap().insert(j.id.clone(), j.clone());
     j
+}
+/// how long a finished job can still be read by the page
+pub const KEEP_FINISHED: Duration = Duration::from_secs(30 * 60);
+/// Forgets jobs that finished a while ago. They hold every collected text, and the program runs in the tray for weeks.
+pub fn prune(keep: Duration) {
+    ALL.lock().unwrap().retain(|_, j| j.d.lock().unwrap().finished.is_none_or(|t| t.elapsed() < keep));
 }
 pub fn get(id: &str) -> Option<Arc<Job>> { ALL.lock().unwrap().get(id).cloned() }
 pub fn cancel_all() { for j in ALL.lock().unwrap().values() { j.cancel.store(true, Ordering::SeqCst); } }
@@ -162,4 +174,19 @@ pub fn parallel<T: Send + Sync, F: Fn(&T) + Send + Sync>(list: &[T], workers: us
             if let Err(e) = r { crate::log::error(&format!("could not start a worker thread: {e}")); break; }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn finished_jobs_are_forgotten() {
+        let (a, b) = (create("test", "", ""), create("test", "", ""));
+        a.set_state("done");
+        prune(Duration::from_secs(60));
+        assert!(get(&a.id).is_some(), "the page can still read a job that just finished");
+        prune(Duration::ZERO);
+        assert!(get(&a.id).is_none() && get(&b.id).is_some(), "only finished jobs are forgotten");
+        b.set_state("done");
+    }
 }

@@ -27,10 +27,15 @@ impl Response {
 static LOGIN_KEY: Lazy<Regex> = Lazy::new(|| Regex::new(r"^site-[A-Za-z0-9\-]+$").unwrap());
 static CFG_ID: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[A-Za-z0-9\-]{8,64}$").unwrap());
 
-/// the page with `window.__APP__` filled in (replaces the /*APPCONFIG*/ placeholder)
-pub fn inject_config(html: &str) -> String {
+/// The page with `window.__APP__` filled in (replaces the /*APPCONFIG*/ placeholder), and the Content-Security-Policy it
+/// has to be served with. Only the page's own two script blocks carry the nonce, which is new for every load: if text read
+/// from a switch (a hostname, an LLDP name) ever got into the page as markup, the script in it would not run, and nothing
+/// can be loaded from or sent to another address.
+pub fn page(html: &str) -> (String, String) {
+    let nonce = util::random_hex(16);
     let cfg = json!({ "token": app().token, "version": crate::VERSION, "dataDir": app().data_dir.display().to_string(), "port": 0, "desktop": true });
-    html.replace("/*APPCONFIG*/", &format!("window.__APP__ = {};", cfg.to_string().replace("</", "<\\/")))
+    let html = html.replace("/*APPCONFIG*/", &format!("window.__APP__ = {};", cfg.to_string().replace("</", "<\\/"))).replace("__NONCE__", &nonce);
+    (html, format!("default-src 'self'; script-src 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
 }
 
 pub fn parse_query(q: &str) -> HashMap<String, String> {
@@ -115,7 +120,7 @@ fn route(method: &str, path: &str, q: &HashMap<String, String>, body: &[u8]) -> 
         "/api/vault" => {
             match util::s(&b, "action").as_str() {
                 "unlock" => {
-                    if !vault::unlock(&util::s(&b, "passphrase")) { return ok(json!({ "ok": false, "error": "Wrong passphrase" })); }
+                    if !vault::unlock(&util::s(&b, "passphrase")) { return ok(json!({ "ok": false, "error": vault::problem().unwrap_or_else(|| "Wrong passphrase".into()) })); }
                     std::thread::spawn(|| { let _ = creds::upgrade(); vault::seal_old_files(); });
                 }
                 "setpass" => vault::set_passphrase(&util::s(&b, "passphrase"))?,
@@ -146,6 +151,12 @@ fn route(method: &str, path: &str, q: &HashMap<String, String>, body: &[u8]) -> 
                 crate::store::save(&body_s)?;
                 ok(json!({ "ok": true, "file": crate::store::project_file().display().to_string() }))
             }
+        }
+        // hourly backups of the project: the list, or one of them (the page opens it like a project file)
+        "/api/backups" => {
+            let name = util::s(&b, "name");
+            if name.is_empty() { return ok(crate::store::backups()); }
+            Ok(Response { status: 200, ctype: "application/json; charset=utf-8", body: crate::store::backup(&name)? })
         }
         "/api/scan" => scan(&b),
         "/api/collect" => collect(&b),

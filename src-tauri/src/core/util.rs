@@ -108,19 +108,48 @@ pub fn trunc(x: &str, n: usize) -> String {
     }
 }
 
-/// CSV field "..." with doubled quotes
+/// CSV field "..." with doubled quotes. Text that a spreadsheet would run as a formula ("=...", "@...") gets a ' in
+/// front: names and banners come from the network. Same rule as csvCell in web/app1.js.
 pub fn csv(v: &str) -> String {
+    let v = if v.starts_with(['=', '+', '-', '@', '\t', '\r']) && v.parse::<f64>().is_err() { &format!("'{v}") } else { v };
     format!("\"{}\"", v.replace('"', "\"\""))
 }
 
-/// write a file atomically (temp file + rename)
+/// Write a file atomically: temp file, flushed to the disk, then renamed. Without the flush a power cut right after the
+/// rename can leave an empty file. The rename is tried again when antivirus or a backup program holds the old file.
 pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension(format!(
         "{}.tmp",
         path.extension().and_then(|e| e.to_str()).unwrap_or("")
     ));
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, path)
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+    }
+    let r = retry(|| std::fs::rename(&tmp, path));
+    if r.is_err() { let _ = std::fs::remove_file(&tmp); }
+    r
+}
+
+/// Read a file, trying again for about a second when another program (antivirus, backup) holds it.
+/// `None` means that the file does not exist; every other failure is an error and never looks like "no file".
+pub fn read_file(path: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
+    match retry(|| std::fs::read(path)) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+fn retry<T>(f: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..5 {
+        match f() {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(200)),
+            r => return r,
+        }
+    }
+    f()
 }
 
 /// UTF-8 with BOM (like the C# UTF8Encoding(true)), for CSV files Excel opens

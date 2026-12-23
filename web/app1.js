@@ -2,6 +2,9 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/** One CSV field. Text a spreadsheet would run as a formula ("=…", "@…") gets a ' in front: names and descriptions come from
+    the network. Numbers stay numbers. Same rule as util::csv in the program. */
+const csvCell = v => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s) && isNaN(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
 const uid = () => newUuid();   // every site, device and cable gets a UUID
 const { normPort, normMac, shortName, isIp } = Parser;
 const VENDORS = { cisco: 'Cisco', aruba: 'Aruba (ProVision)', arubacx: 'Aruba AOS-CX', fortinet: 'FortiSwitch', comware: 'H3C / HPE Comware', ciscosb: 'Cisco Small Business', juniper: 'Juniper Junos', extreme: 'Extreme EXOS', voss: 'Extreme Fabric Engine', unknown: 'Unknown' };
@@ -326,20 +329,8 @@ function freeSpot(sid, x, y, ignoreId) {
 const PENDING = [];
 const ROGUE_LATER = new Set();   // “Decide later”: not asked again until the program is restarted   // unknown out-of-scope switches waiting for the user's decision
 const rogueKey = n => shortName((n.sysName || '').replace(/\.\.\.$/, '')) || n.chassisMac || normMac(n.chassis) || n.chassis || '';
-function ipToInt(ip) { const p = String(ip).split('.').map(Number); return p.length === 4 && p.every(x => x >= 0 && x <= 255) ? ((p[0] << 24) >>> 0) + (p[1] << 16) + (p[2] << 8) + p[3] : null; }
-function ipInScope(spec, ip) {
-  const v = ipToInt(ip); if (v == null) return false;
-  for (const t of String(spec).split(/[\s,;]+/).filter(Boolean)) {
-    let m;
-    if ((m = t.match(/^(\d+\.\d+\.\d+\.\d+)\/(\d+)$/))) { const b = +m[2], n = ipToInt(m[1]); if (n == null) continue; const mask = b === 0 ? 0 : (0xFFFFFFFF << (32 - b)) >>> 0; if (((v & mask) >>> 0) === ((n & mask) >>> 0)) return true; }
-    else if ((m = t.match(/^(\d+\.\d+\.\d+\.)(\d+)-(\d+)$/))) { const last = +ip.split('.')[3]; if (ip.startsWith(m[1]) && last >= +m[2] && last <= +m[3]) return true; }
-    else if (t === ip) return true;
-  }
-  return false;
-}
 const FW_RX = /fortigate|\bFGT|\bFG-?\d|palo ?alto|\bPA-\d{3}|\bASA\b|firepower|check ?point|sonicwall|sophos|pfsense|opnsense|\bSRX\d|watchguard|meraki mx|stormshield|barracuda|firewall/i;
 const RTR_RX = /\brouter\b|\bISR\d|\bASR\d|mikrotik|edgerouter|juniper mx|\bC8\d{2}\b|vyos/i;
-function defaultGateways(sid) { return new Set(siteSw(sid).map(s => s.data?.l3?.defaultGw).filter(Boolean)); }
 /** switch | firewall | router | null (endpoint) */
 const AP_RX = /\bAP\b|^AP[-_ ]|[-_]AP[-_]?\d|access ?point|\bwlan\b|\bIAP\b|aruba ?(ap|iap|instant)|instant on|unifi|meraki ?mr|\bAIR-|C91\d\dAX|fortiap|\bFAP-?\d|ruckus|\bbond0\b|\bwifi\b/i;
 function classifyNeighbor(sw, n, sid) {
@@ -376,28 +367,6 @@ function dropGatewayGuesses(sid) {
   P.links = P.links.filter(l => !(l.siteId === sid && l.src === 'l3'));
   const linked = new Set(P.links.flatMap(l => [l.a.sw, l.b.sw]));
   P.switches = P.switches.filter(s => !(s.siteId === sid && !s.data && /^Gateway \d/.test(s.hostname || '') && !linked.has(s.id)));
-}
-function linkGateways_removed(sid) {
-  const users = {};
-  for (const s of siteSw(sid)) { const g = s.data?.l3?.defaultGw; if (g) (users[g] ||= []).push(s); }
-  for (const [gip, list] of Object.entries(users)) {
-    let node = siteSw(sid).find(s => s.ip === gip);
-    if (!node && isRemoved(sid, ['ip:' + gip])) continue;
-    if (!node) {
-      const near = list.slice().sort((a, b) => (inst(a)?.rootCost ?? 1e12) - (inst(b)?.rootCost ?? 1e12))[0];
-      const pos = freeSpot(sid, near.x, near.y - 190);
-      node = { id: uid(), siteId: sid, hostname: 'Gateway ' + gip, ip: gip, vendor: '', model: '', role: 'other', kind: /\.1$/.test(gip) ? 'router' : 'router', x: pos.x, y: pos.y, notes: '' };
-      P.switches.push(node);
-    }
-    if (node.kind && node.kind !== 'switch') node.notes = `Default gateway of ${list.length} switch(es)`;
-    const physical = siteLinks(sid).some(l => l.a.sw === node.id || l.b.sw === node.id);
-    const l3 = P.links.filter(l => l.siteId === sid && l.src === 'l3' && (l.a.sw === node.id || l.b.sw === node.id));
-    if (physical) { P.links = P.links.filter(l => !l3.includes(l)); continue; }
-    if (!l3.length) {
-      const near = list.slice().sort((a, b) => (inst(a)?.rootCost ?? 1e12) - (inst(b)?.rootCost ?? 1e12))[0];
-      P.links.push({ id: uid(), siteId: sid, a: { sw: near.id, port: '' }, b: { sw: node.id, port: '' }, bend: null, src: 'l3', label: 'default gateway', media: '' });
-    }
-  }
 }
 function createStub(sid, n, near) {
   const pos = freeSpot(sid, (near?.x || 0), (near?.y || 0) + 170);

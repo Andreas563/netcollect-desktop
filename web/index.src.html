@@ -63,7 +63,7 @@ label.chk{display:inline-flex;align-items:center;gap:5px;color:var(--muted);curs
 label.chk input{accent-color:var(--accent)}
 .badge{display:inline-block;padding:0 6px;border-radius:9px;font-size:11px;line-height:17px;background:var(--panel3);color:var(--muted);font-weight:600}
 body.pingwin header,body.pingwin nav{display:none!important}body.pingwin #app{grid-template-rows:1fr}
-.pendv{outline:2px solid var(--amber);outline-offset:-1px}.devcaret{text-decoration:none;font-size:13px}tr.devif>td{background:var(--panel2)}.devx .ptbl input[type=text]{padding:2px 5px}
+.pendv{outline:2px solid var(--amber);outline-offset:-1px}.devx .ptbl input[type=text]{padding:2px 5px}
 .badge.crit{background:#4a1f1d;color:#ff9b94}.badge.warn{background:#4a3a17;color:#f2c76b}.badge.info{background:#1d3347;color:#8cc4f5}.badge.ok{background:#173b2a;color:#7fdca0}
 .mono{font-family:var(--mono);font-size:12px}
 .muted{color:var(--muted)} .dim{color:var(--dim)}
@@ -225,7 +225,6 @@ pre.cli{background:#0b1016;border:1px solid var(--border);border-radius:6px;padd
 .wz-pb{margin:6px 0 4px 24px}
 .wz-ed{border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--bg)}
 .pactions{display:flex;flex-wrap:wrap;gap:5px}
-.picon{display:inline-flex;align-items:center}
 .psec{border:1px solid var(--border);border-radius:10px;background:var(--panel);min-width:0}
 .psec.open{border-color:color-mix(in srgb,var(--accent) 40%,var(--border))}
 .psec-h{display:flex;align-items:center;gap:9px;padding:9px 12px;min-height:40px;cursor:pointer;user-select:none;font-weight:650;border-radius:10px}
@@ -353,7 +352,6 @@ table.t .clip:not(.open):not(.fits)::after{background:linear-gradient(90deg,tran
 .joblog .jl-ok{color:var(--green);font-weight:700}
 .joblog .jl-bad{color:var(--red);font-weight:700}
 .joblog .jl-host{color:#f2c76b}
-.joblog .jl-cmd{color:var(--text)}
 .joblog .jl-t{color:var(--dim)}
 /* ============ design system: one calm, consistent look on every page ============ */
 :root{--radius:8px;--radius-sm:6px;--ring:0 0 0 3px color-mix(in srgb,var(--accent) 28%,transparent);--shadow-1:0 1px 2px rgba(0,0,0,.25);--shadow-2:0 8px 28px rgba(0,0,0,.38);--hover:color-mix(in srgb,var(--text) 6%,transparent)}
@@ -393,8 +391,6 @@ nav button[data-tab].on .ic{opacity:1;color:var(--accent)}
 nav .badge{margin-left:0}
 #navBack{margin-right:4px}
 @media (max-width:1050px){#navBack span{display:none}}
-.nav-lbl{font-size:11.5px;color:var(--muted);margin-right:6px}
-.nav-sel{padding:3px 6px;font-size:12px;margin-right:8px}
 /* buttons and fields */
 .btn{min-height:30px;padding:4px 11px;border-radius:var(--radius-sm);font-weight:500;transition:background .12s,border-color .12s,color .12s,box-shadow .12s}
 .btn.sm{min-height:26px;padding:3px 8px;font-size:12.5px}
@@ -657,8 +653,8 @@ table[data-tkey=ping] td{white-space:nowrap}
 <input type="file" id="fileProject" accept=".json,application/json" hidden>
 <input type="file" id="fileBg" accept="image/*" hidden>
 <input type="file" id="fileLogs" accept=".txt,.log,.cfg,.csv" multiple hidden>
-<script>/*APPCONFIG*/</script>
-<script>
+<script nonce="__NONCE__">/*APPCONFIG*/</script>
+<script nonce="__NONCE__">
 /*PARSER*/
 /*TEMPLATES*/
 /*APP*/

@@ -20,21 +20,6 @@ const PUSH_STEPS = {   // what the program sends besides the approved commands (
   aruba: { save: 'write memory', arm: m => [`reload after ${m}`, '!   (answers y)'], ok: ['no reload'], revert: m => `the reload is NOT cancelled – the switch reloads after ${m} min with the config saved before the change` },
   fortinet: { save: 'execute cfg save', arm: m => ['config system global', `set cfg-revert-timeout ${m * 60}`, 'set cfg-save revert', 'end', "!   (the old cfg-save mode is read first with 'get system global' and put back afterwards)"], ok: ['execute cfg save', 'config system global', 'set cfg-save <the mode it had before>', 'end', 'execute cfg save'], revert: m => `nothing is saved – with cfg-save revert the switch goes back to the saved configuration after ${m} min (FortiSwitchOS may restart for it)` },
 };
-/** every line the program sends to one switch, in order. Lines starting with '!' explain; they are not sent. */
-function pushScript(p, rb, saveAfter) {
-  const x = PUSH_STEPS[p.os], L = [];
-  L.push(`! 1 · Pre-check (read only): ${PUSH_PRE[p.S.vendor].join(', ')}`, '!     compare with this plan – stop if anything differs');
-  L.push('! 2 · Save the current configuration', x.save);
-  if (rb) L.push(`! 3 · Arm the automatic rollback (${rb} min)`, ...x.arm(rb));
-  else L.push('! 3 · Automatic rollback: OFF');
-  L.push('! 4 · The change', ...(p.create?.length ? [`!   create on this switch: VLAN ${p.create.map(c => c.id + (c.rename ? ' (exists as ' + c.rename + ' – renamed to ' + c.name + ')' : c.exists ? ' (exists already)' : '')).join(', ')}`] : []), ...(p.ports.length ? ['!   per port (existing VLANs stay):'] : ['!   no port needs tagging']), ...p.ports.flatMap(x => [`!   ${x.ifName} → ${x.nb || ''}`, `!       ADD:            ${x.vlans.join(',')}`, `!       already tagged: ${x.tagTxt}${x.tagN ? ` (${x.tagN} VLAN${x.tagN > 1 ? 's' : ''} – all stay)` : ''}`, ...(x.unt ? [`!       ${(x.untLabel + ':').padEnd(16)}${x.unt} (not changed)`] : [])]), ...p.cmds);
-  L.push('! 5 · Validate: log in again, check the new VLAN, that every port kept its old VLANs, LLDP neighbours + STP root');
-  L.push(rb ? '! 6 · Only if every check passes – cancel the automatic rollback' + (saveAfter ? ' and save' : '') : '! 6 · Only if every check passes' + (saveAfter ? ' – save' : ''));
-  if (rb) L.push(...x.ok);
-  if (saveAfter && !(p.os === 'fortinet' && rb)) L.push(x.save); else if (!rb) L.push('!   (nothing – saving after success is off)');
-  L.push(rb ? `! If a check fails or the connection is lost: ${x.revert(rb)}` : '! If a check fails: the run stops; nothing is undone automatically');
-  return L;
-}
 const pushScriptHtml = L => L.map(l => l.startsWith('!') ? `<span style="color:var(--muted)">${esc(l)}</span>` : esc(l)).join('\n');
 const pushOs = S => S.vendor === 'cisco' ? (/nx-?os|nexus|^n\dk|^n[3579]\d{3}/i.test([S.data?.version, S.model, S.data?.model].join(' ')) ? 'nxos' : 'ios') : S.vendor;
 function vlanSpecHas(spec, v) {

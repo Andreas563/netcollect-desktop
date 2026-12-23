@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{Datelike, Local, NaiveDateTime, TimeZone};
+use chrono::{Datelike, Local, NaiveDateTime};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{json, Value};
@@ -92,6 +92,7 @@ fn next_run(o: &Obj, from: NaiveDateTime) -> NaiveDateTime {
 }
 
 fn tick() {
+    jobs::prune(jobs::KEEP_FINISHED);
     let due: Vec<Obj> = {
         let _g = LK.lock().unwrap();
         let now = Local::now().naive_local();
@@ -149,7 +150,8 @@ fn run_site(site_id: &str, scheduled: bool) {
         job.set_state("failed");
     } else {
         let l = Login { user: String::new(), pw: String::new(), enable: String::new(), legacy: util::b(&o, "legacy"), parallel: util::i(&o, "parallel", 6).max(1) as usize, site_key: skey, telnet: stel };
-        match collector::run_job(&job, hosts, &l) {
+        // a panic must not leave the job "running": no collect could start again before a restart
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| collector::run_job(&job, hosts, &l))).unwrap_or_else(|_| Err("internal error".into())) {
             Ok(()) => job.set_state("done"),
             Err(e) => { job.add_log(&format!("ERROR: {e}")); job.set_state("failed"); }
         }
@@ -183,6 +185,3 @@ pub fn ack(id: &str) {
     let Ok(mut p) = load(&pending_file()) else { return };
     if p.remove(id).is_some() { store(&pending_file(), &p); }
 }
-
-#[allow(dead_code)]
-fn _tz() { let _ = Local.timestamp_opt(0, 0); }

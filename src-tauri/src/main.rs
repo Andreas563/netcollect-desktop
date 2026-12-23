@@ -11,12 +11,6 @@ use tauri_plugin_dialog::DialogExt;
 
 const SCHEME: &str = "nc";
 
-/// The page loads nothing from outside the program. Even if text read from a switch (a hostname, an LLDP
-/// description) ever got into the page as markup, it could not load or send anything to another address:
-/// scripts, pictures and connections are limited to the program's own `nc` origin.
-/// ('unsafe-inline' stays because the built page is one HTML file with inline script and handlers.)
-const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-
 /// the windows may only show the program's own page - never navigate to another site
 fn own_page(url: &tauri::Url) -> bool {
     match url.scheme() {
@@ -60,8 +54,9 @@ fn serve(app: &AppHandle, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>>
             .get("index.html".into())
             .map(|a| String::from_utf8_lossy(&a.bytes).into_owned())
             .unwrap_or_else(|| "<h1>index.html missing - reinstall</h1>".into());
-        let mut r = reply(200, "text/html; charset=utf-8", ncore::api::inject_config(&html).into_bytes());
-        r.headers_mut().insert("Content-Security-Policy", tauri::http::HeaderValue::from_static(CSP));
+        let (html, csp) = ncore::api::page(&html);
+        let mut r = reply(200, "text/html; charset=utf-8", html.into_bytes());
+        r.headers_mut().insert("Content-Security-Policy", csp.parse().unwrap());
         return r;
     }
     if method == "GET" && path == "/favicon.ico" {

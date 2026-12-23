@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use serde_json::{json, Value};
+
 use crate::{app, log, util, vault};
 
 static LK: Mutex<()> = Mutex::new(());
@@ -21,7 +23,8 @@ pub enum Loaded {
 pub fn load() -> Result<Loaded, String> {
     let _g = LK.lock().unwrap();
     let f = project_file();
-    let b = match std::fs::read(&f) { Ok(b) => b, Err(_) => return Ok(Loaded::Json(b"null".to_vec())) };
+    // a project that is there but cannot be read is an error: as "no project" the page would save an empty one over it
+    let Some(b) = util::read_file(&f).map_err(|e| format!("project file: {e}"))? else { return Ok(Loaded::Json(b"null".to_vec())) };
     if !vault::is_sealed(&b) { return Ok(Loaded::Json(b)); }
     if !vault::unlocked() { return Ok(Loaded::Locked); }
     vault::open_bytes(&b).map(Loaded::Json).map_err(|e| format!("project file: {e}"))
@@ -44,12 +47,26 @@ pub fn save(body: &str) -> Result<(), String> {
     let _ = std::fs::create_dir_all(&bdir);
     let bk = bdir.join(format!("project-{}.json", chrono::Local::now().format("%Y%m%d-%H")));
     if !bk.exists() { let _ = std::fs::copy(&pf, &bk); } // a copy of the sealed file is sealed too
-    let mut olds: Vec<PathBuf> = std::fs::read_dir(&bdir).map(|r| r.flatten().map(|e| e.path())
-        .filter(|p| { let n = p.file_name().unwrap().to_string_lossy(); n.starts_with("project-") && n.ends_with(".json") }).collect()).unwrap_or_default();
-    olds.sort();
-    olds.reverse();
-    for o in olds.into_iter().skip(KEEP_BACKUPS) { let _ = std::fs::remove_file(o); }
+    for n in backup_names().into_iter().skip(KEEP_BACKUPS) { let _ = std::fs::remove_file(bdir.join(n)); }
     Ok(())
+}
+
+/// the hourly backups, newest first ("project-20261223-10.json")
+fn backup_names() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(app().data_dir.join("backups")).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("project-") && n.ends_with(".json")).collect()).unwrap_or_default();
+    v.sort();
+    v.reverse();
+    v
+}
+pub fn backups() -> Value {
+    let d = app().data_dir.join("backups");
+    Value::Array(backup_names().into_iter().map(|n| json!({ "size": std::fs::metadata(d.join(&n)).map(|m| m.len()).unwrap_or(0), "name": n })).collect())
+}
+/// one backup as project JSON (only names from the list above, so no path can be asked for)
+pub fn backup(name: &str) -> Result<Vec<u8>, String> {
+    if !backup_names().iter().any(|n| n == name) { return Err("backup not found".into()); }
+    vault::read_plain(&app().data_dir.join("backups").join(name))?.ok_or_else(|| "backup not found".into())
 }
 
 /// seals a plain project file left by an older version; 1 when it did

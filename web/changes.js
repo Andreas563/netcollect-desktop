@@ -595,22 +595,3 @@ function devIfaceBind(root, rerender) {
   $$('[data-devfull]', root).forEach(a => a.onclick = e => { e.preventDefault(); go('ifaces'); });
   $$('[data-devpush]', root).forEach(b => b.onclick = () => { wizSt().do.pending = true; go('push'); });
 }
-/** a caret in each collected switch's row that opens its interfaces below the row */
-function devExpand(pg, rerender) {
-  const open = (ui.devOpen ||= new Set());
-  const tbl = $('table[data-tkey="sw"]', pg); if (!tbl) return;
-  $$('[data-pick]', tbl).forEach(c => {
-    const S = swById(c.dataset.pick); if (!S || !S.data || S.stub) return;
-    const tr = c.closest('tr'), td = c.closest('td'), n = pendFor(S).length, isOpen = open.has(S.id);
-    const a = document.createElement('a'); a.href = '#'; a.className = 'devcaret'; a.title = isOpen ? 'Hide interfaces' : 'Show and change interfaces (VLANs, 802.1X, spanning tree, statistics)';
-    a.innerHTML = `${isOpen ? '▾' : '▸'}${n ? ` <span class="badge warn">${n}</span>` : ''}`;
-    a.onclick = e => { e.preventDefault(); isOpen ? open.delete(S.id) : open.add(S.id); rerender(); };
-    td.style.whiteSpace = 'nowrap'; td.prepend(a, ' ');
-    if (isOpen) {
-      const x = document.createElement('tr'); x.className = 'devif';
-      x.innerHTML = `<td colspan="${tr.children.length}" style="padding:6px 10px 14px 28px">${devIfaceHtml(S)}</td>`;
-      tr.after(x);
-    }
-  });
-  devIfaceBind(pg, rerender);
-}

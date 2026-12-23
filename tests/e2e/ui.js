@@ -4,11 +4,11 @@ const { app, sleep, test, runAll, assert, OUT } = require('./lib'); const { camp
 const SAMPLES = process.env.NC_SAMPLES || path.join(__dirname, '../../web/samples');
 const chrome = process.env.NC_CHROME || fs.readdirSync('/ms-playwright').filter(x => /^chromium-/.test(x)).map(x => `/ms-playwright/${x}/chrome-linux/chrome`)[0];
 let B, port = 27920, net = 60;
-async function open() {
-  const A = await app(port++), p = await (await B.newContext({ viewport: { width: 1440, height: 900 } })).newPage(), errs = []; p.setDefaultTimeout(8000);
-  p.on('pageerror', e => errs.push(String(e.stack || e).slice(0, 400))); await p.goto(A.url); await p.waitForFunction(() => typeof P !== 'undefined' && APP?.ready !== false); await sleep(500);
+async function open(dir) {
+  const A = await app(port++, dir), p = await (await B.newContext({ viewport: { width: 1440, height: 900 } })).newPage(), errs = []; p.setDefaultTimeout(8000);
+  p.on('pageerror', e => errs.push(String(e.stack || e).slice(0, 400))); p.on('console', m => { if (/Content Security Policy/i.test(m.text())) errs.push(m.text().slice(0, 300)); }); await p.goto(A.url); await p.waitForFunction(() => typeof P !== 'undefined' && (APP?.ready !== false || APP.loadFailed)); await sleep(500);
   const shut = async () => { for (let i = 0; i < 5 && await p.$('.modal-bg'); i++) { const l = p.locator('.modal-bg button', { hasText: 'Decide later' }); if (await l.count()) await l.first().click(); else await p.keyboard.press('Escape'); await sleep(200); } };
-  return { A, p, errs, shut, end: async () => { await p.context().close(); A.stop(); assert.deepStrictEqual(errs, [], 'JavaScript errors'); } };
+  return { A, p, errs, shut, end: async (but = /^$/) => { await p.context().close(); A.stop(); assert.deepStrictEqual(errs.filter(e => !but.test(e)), [], 'JavaScript errors'); } };
 }
 const files = ['cisco', 'provision', 'cx-if', 'comware', 'comware5', 'forti', 'cisco-if', 'l3-ios', 'l3-nxos', 'juniper', 'extreme', 'voss', 'ciscosb', 'nxos'].map(x => path.join(SAMPLES, x + '.txt'));
 /** what the user sees on every page, without times that count by themselves */
@@ -25,6 +25,37 @@ test('same numbers and reports after other pages, another site and a restart', a
 test('no page shows undefined, NaN or [object Object]', async () => {
   const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
   for (const [t, x] of Object.entries(await snapshot(p, shut))) { const m = x.match(/.{0,40}(\bundefined\b|\bNaN\b|\[object Object\]).{0,20}/); assert(!m, `${t}: ${m?.[0]}`); } await end();
+});
+test('text from a switch never becomes part of the page, and no inline script can run', async () => {
+  const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut();
+  await p.evaluate(() => {   // every text that comes from a switch, except the keys the program finds things by
+    window.bad = {}; new MutationObserver(l => { for (const m of l) for (const n of m.addedNodes) if (n.nodeType === 1) for (const e of [n, ...n.querySelectorAll('xss-x')]) if (e.matches('xss-x')) bad[e.getAttribute('k') + ' in ' + (e.parentElement?.closest('[id]')?.id || '?')] = 1; }).observe(document, { childList: true, subtree: true });
+    const skip = /^(id|siteId|sw|src|kind|vendor|key|sev|cfgText|startText|t|at|importedAt|collected|x|y|ip|loginKey|instances)$/;
+    const mark = (o, d) => { if (o && d < 10) for (const k of Object.keys(o)) { if (skip.test(k)) continue; if (typeof o[k] === 'string') o[k] += `'"></title><xss-x k="${k}"></xss-x>`; else if (typeof o[k] === 'object') mark(o[k], d + 1); } };
+    mark(P.switches, 0); mark(P.links, 0); for (const s of P.switches) for (const i of Object.values(s.instances || {})) mark(i, 0);
+  });
+  for (const t of ['topology', 'switches', 'lldp', 'insights', 'history', 'stp', 'l3', 'interfaces', 'collect', 'ping', 'export', 'push']) { await p.evaluate(t => go(t), t); await sleep(150); }
+  await p.evaluate(async () => { go('topology'); for (const [type, l] of [['sw', P.switches], ['link', P.links.slice(0, 15)]]) for (const x of l) { ui.sel = { type, id: x.id }; renderMain(); await new Promise(r => setTimeout(r, 30)); } });
+  const advice = await p.evaluate(() => { let c = 0; for (const S of P.switches) for (const n of S.data?.lldp || []) for (const end of ['edge', 'not-collected', 'no-tc-data']) { const d = document.createElement('div'); d.innerHTML = tcAdvice({ sw: S, port: n.key, end }, { id: '0' }).txt; document.body.append(d); d.remove(); c++; } return c; }); assert(advice > 5, 'topology change advice looked at');
+  assert.deepStrictEqual(Object.keys(await p.evaluate(() => bad)), []);
+  await p.context().pages()[0].evaluate(() => { window.ran = 0; document.body.insertAdjacentHTML('beforeend', '<img src="x" onerror="window.ran=1">'); }); await sleep(300);
+  assert.strictEqual(await p.evaluate(() => window.ran), 0, 'the page policy stops an inline handler'); await end(/inline event handler/);
+});
+test('every button and link that names an action has one', async () => {
+  const { p, shut, end } = await open(), names = new Set(); const look = async () => { for (const n of await p.evaluate(() => { const l = [...document.querySelectorAll('[data-do]')].map(e => e.dataset.do.split(':')[0]); return l.filter(n => !Object.hasOwn(DO, n)).map(n => '!' + n).concat(l, document.querySelector('[onclick]') ? ['!onclick'] : []); })) names.add(n); };
+  for (const t of ['topology', 'switches', 'insights', 'export', 'collect', 'settings']) { await p.evaluate(t => go(t), t); await sleep(150); await look(); }
+  await p.evaluate(() => go('topology')); await sleep(200); await p.locator('[data-do=demo]').first().click(); await sleep(500); await shut(); assert(await p.evaluate(() => P.switches.length) > 0, 'the example is loaded');
+  for (const t of ['topology', 'switches', 'insights', 'stp', 'export', 'collect', 'settings']) { await p.evaluate(t => go(t), t); await sleep(150); await look(); }
+  assert.deepStrictEqual([...names].filter(n => n[0] === '!'), []); assert(names.size > 4, [...names].join()); await end();
+});
+test('a project that cannot be read is never saved over, and a backup brings it back', async () => {
+  const one = await open(), { dir } = one.A; await sleep(1000); for (const n of fs.readdirSync(path.join(dir, 'data', 'backups'))) fs.unlinkSync(path.join(dir, 'data', 'backups', n));   // the one of the empty start project
+  await one.p.evaluate(() => { P.sites[0].name = 'Before'; P.settings = { ...P.settings, username: 'kept' }; save(true); }); await sleep(1500); await one.end();
+  const f = path.join(dir, 'data', 'project.json'), broken = Buffer.from(fs.readFileSync(f)); broken.fill(7, broken.length - 40); fs.writeFileSync(f, broken); const bk = path.join(dir, 'data', 'backups'); assert(fs.readdirSync(bk).length, 'a backup was made');
+  const { p, end } = await open(dir); assert.match(await p.innerText('.toast'), /could not be opened/); await p.evaluate(() => { P.sites[0].name = 'Empty'; save(true); }); await sleep(1500);
+  assert(broken.equals(fs.readFileSync(f)), 'the damaged file is left as it is'); await p.locator('.toast button').click(); await p.waitForSelector('[data-bk]'); if (OUT) await p.screenshot({ path: `${OUT}/backups.png` });
+  await p.locator('[data-bk]').first().click(); await sleep(500); if (OUT) await p.screenshot({ path: `${OUT}/backup-open.png` }); await p.locator('.modal-bg button', { hasText: 'Replace' }).first().click(); await sleep(1800);
+  assert.strictEqual(await p.evaluate(() => P.sites[0].name), 'Before'); await p.reload(); await sleep(1200); assert.strictEqual(await p.evaluate(() => P.sites[0].name + P.settings.username), 'Beforekept', 'saved again, with the settings'); await end();
 });
 test('importing the same files again changes nothing', async () => {
   const { p, shut, end } = await open(); const imp = async () => { await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); return p.evaluate(() => [P.switches.length, P.links.length, JSON.stringify(sugCounts())].join(' / ')); }; const a = await imp(); assert.strictEqual(await imp(), a); await end();
