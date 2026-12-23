@@ -225,6 +225,13 @@ fn route(method: &str, path: &str, q: &HashMap<String, String>, body: &[u8]) -> 
         "/api/schedule/pending" => ok(scheduler::pending()),
         "/api/schedule/ack" => { scheduler::ack(&util::s(&b, "id")); ok(json!({ "ok": true })) }
         "/api/cleanup" => ok(cleanup::run(&b)),
+        // old collected output, scans and logs: { days } counts, with apply it deletes, with save it sets the daily clean-up
+        "/api/cleanup/old" => {
+            if b.is_empty() { return ok(Value::Object(cleanup::setting()?)); }
+            let days = util::i(&b, "days", 90);
+            if util::b(&b, "save") { cleanup::save_setting(days, util::b(&b, "auto"))?; return ok(json!({ "ok": true })); }
+            ok(cleanup::old(days, util::b(&b, "apply"))?)
+        }
         "/api/ping/start" => {
             let ips = valid_ips(&b, ping::MAX_DEVICES);
             ping::start(ips, util::f(&b, "interval", 1.0), util::i(&b, "count", 1000), util::i(&b, "timeout", 1000), util::i(&b, "size", 32));

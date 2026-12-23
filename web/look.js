@@ -107,7 +107,8 @@ function renderSettings(pg) {
         <label>Timeout</label>${sel('stPgTo', [[500, '500 ms'], [1000, '1 000 ms'], [2000, '2 000 ms'], [5000, '5 000 ms']], po.timeout)}
       </div></div>
       <div class="card"><h3 style="margin-top:0">About</h3><div class="kv"><div>Version</div><div>${esc(APP.version)}</div><div>Data folder</div><div class="mono" style="word-break:break-all">${esc(APP.dataDir || '')}</div></div>
-        <div class="row" style="margin-top:10px;gap:6px"><button class="btn sm" data-do="open:data">Open data folder</button><button class="btn sm" data-do="go:creds">🔑 Credentials</button></div></div>` : ''}
+        <div class="row" style="margin-top:10px;gap:6px"><button class="btn sm" data-do="open:data">Open data folder</button><button class="btn sm" data-do="go:creds">🔑 Credentials</button></div></div>
+      <div class="card"><h3 style="margin-top:0">Storage</h3><p class="muted" style="margin-top:0">Every collect keeps its raw output, and every day has a log file. They are only needed to look back.</p><div class="row"><button class="btn sm" data-do="cleanOld">Clean up old files…</button></div></div>` : ''}
     </div>`;
   const S = (k, v) => { P.settings ||= {}; P.settings[k] = v; save(); };
   $$('[data-theme]', pg).forEach(b => b.onclick = () => { S('theme', b.dataset.theme); applyTheme(); renderSettings(pg); toast(`Theme: ${THEMES[b.dataset.theme].name}`); });

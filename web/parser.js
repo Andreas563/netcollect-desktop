@@ -1447,7 +1447,9 @@ const Parser = (() => {
       }
       if ((m = t.match(/^snmp-server (?:system-)?contact\s+"?([^"]+?)"?\s*$/i)) || (m = t.match(/^set contact(?:-info)?\s+"?([^"]+)"?/i))) r.contact = m[1];
       if ((m = t.match(/^(?:clock timezone|time timezone|timezone|set timezone)\s+(.+)$/i))) r.timezone = m[1].replace(/"/g, '');
-      if ((m = t.match(/^(?:ntp server|sntp server(?: priority \d+)?|ntp server-ip)\s+(?:vrf \S+\s+)?(\S+)/i)) || (m = t.match(/^set (?:server|ntpserver)\s+"?(\d+\.\d+\.\d+\.\d+)/i))) add(r.ntp, m[1]);
+      if ((m = t.match(/^(?:ntp server|sntp server(?: priority \d+)?|ntp server-ip)\s+(?:vrf \S+\s+)?(\S+)/i)) || (m = t.match(/^set (?:server|ntpserver)\s+"?(\d+\.\d+\.\d+\.\d+)/i))) {
+        if (/^config log syslogd/i.test(top)) add(r.syslog, m[1]); else if (/^config user radius/i.test(top)) add(r.aaa, 'RADIUS ' + m[1]); else if (!/^config /i.test(top) || /ntp/i.test(top)) add(r.ntp, m[1]);
+      }
       if ((m = t.match(/^ip (?:name-server|dns server-address(?: priority \d+)?)\s+(.+)$/i))) m[1].split(/\s+/).filter(x => /^\d+\.\d+\.\d+\.\d+$/.test(x)).forEach(x => add(r.dns, x));
       if ((m = t.match(/^ip (?:domain[- ]name|dns domain-name)\s+(\S+)/i))) r.domain = m[1];
       if ((m = t.match(/^logging (?:host\s+)?(\d+\.\d+\.\d+\.\d+)/i)) || (m = t.match(/^logging (\d+\.\d+\.\d+\.\d+)/i))) add(r.syslog, m[1]);

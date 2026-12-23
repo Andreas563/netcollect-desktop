@@ -233,6 +233,38 @@ async function cfgHistDialog(sw, focusN) {
 }
 
 /* ---------- encrypted logs, change audit logs and scan results, opened inside the app ---------- */
+/** collected output, scans and program logs older than X days: what goes is shown first; the daily clean-up is off until ticked */
+async function cleanOldDialog() {
+  let st; try { st = await api('/api/cleanup/old', {}); } catch (e) { return toast(esc(e.message), { err: true }); }
+  const m = modal({ title: 'Clean up old files', width: 560, body: `
+    <p style="margin-top:0">Deletes <b>raw collected output</b>, <b>scan results</b> and <b>program logs</b> that are older than you choose.</p>
+    <div class="form"><label>Older than</label><div class="row" style="gap:6px"><input type="number" id="coDays" min="7" max="36500" value="${+st.days}" style="width:90px"> <span>days</span></div></div>
+    <p id="coInfo" class="muted" role="status">Counting…</p>
+    <label class="chk setrow"><input type="checkbox" id="coAuto" ${st.auto ? 'checked' : ''}><span>Do this every day by itself<div class="muted" style="font-size:11.5px">Runs while NETCOLLECT is open or in the tray</div></span></label>
+    <p class="muted" style="font-size:12px;margin-bottom:0">Always kept: the project and its backups, saved configurations and their history, change audit logs, saved logins, and the newest collection of every site.</p>`,
+    buttons: [{ label: 'Close' }, { label: 'Delete now', cls: 'danger', onClick: () => { run(); return false; } }] });
+  const $m = s => m.el.querySelector(s), btn = [...m.el.querySelectorAll('.mf .btn')].pop(); let last = null, t = null; btn.disabled = true;
+  const days = () => Math.max(7, Math.min(36500, Math.round(+$m('#coDays').value || 90)));
+  const what = r => `${r.runs} collection(s), ${r.scans} scan(s) and ${r.logs} log file(s)`;
+  const preview = async () => {
+    const d = days(); btn.disabled = true; let r; try { r = await api('/api/cleanup/old', { days: d }); } catch (e) { $m('#coInfo').textContent = e.message; return; }
+    if (d !== days()) return; last = r; const n = r.runs + r.scans + r.logs;
+    $m('#coInfo').innerHTML = n ? `Frees <b>${fmtBytes(r.bytes)}</b>: ${what(r)}.` : `Nothing is older than ${d} days.`; btn.disabled = !n;
+  };
+  const keep = async () => { try { await api('/api/cleanup/old', { save: true, days: days(), auto: $m('#coAuto').checked }); } catch (e) { toast(esc(e.message), { err: true }); return false; } return true; };
+  const run = async () => {
+    const d = days(); if (!last || last.days !== d || !await confirmBox('Clean up old files', `Delete ${what(last)} older than ${d} days and free ${fmtBytes(last.bytes)}? This cannot be undone.`, 'Delete', true)) return;
+    try { const r = await api('/api/cleanup/old', { days: d, apply: true }); toast(`Deleted ${what(r)}, freed ${fmtBytes(r.bytes)}.${r.failed ? ` ${r.failed} could not be deleted, see the logs.` : ''}`); } catch (e) { return toast(esc(e.message), { err: true }); }
+    m.close(); if (ui.tab === 'collect') renderMain();
+  };
+  $m('#coDays').oninput = () => { btn.disabled = true; clearTimeout(t); t = setTimeout(() => { preview(); if ($m('#coAuto').checked) keep(); }, 400); };
+  $m('#coAuto').onchange = async e => {
+    const on = e.target.checked;
+    if (on && !await confirmBox('Clean up every day', `Every day, files older than ${days()} days are deleted without asking.${last && last.runs + last.scans + last.logs ? ` The first time that is ${what(last)}.` : ''}`, 'Switch on')) { $m('#coAuto').checked = false; return; }
+    if (await keep()) toast(on ? `Old files are cleaned up every day (older than ${days()} days).` : 'The daily clean-up is off.'); else $m('#coAuto').checked = !on;
+  };
+  preview();
+}
 async function dataFilesDialog(what = 'logs') {
   const titles = { logs: 'Program logs', changes: 'Change audit logs', scans: 'Scan results' };
   const m = modal({ title: 'Data files', width: 1180, body: `<p class="muted" style="margin-top:0">These files are encrypted on this PC, so they can only be read here. <b>Export</b> saves a normal (unencrypted) copy where you choose.</p>

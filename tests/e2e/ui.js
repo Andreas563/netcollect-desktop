@@ -12,7 +12,7 @@ async function open(dir) {
 }
 const files = ['cisco', 'provision', 'cx-if', 'comware', 'comware5', 'forti', 'cisco-if', 'l3-ios', 'l3-nxos', 'juniper', 'extreme', 'voss', 'ciscosb', 'nxos'].map(x => path.join(SAMPLES, x + '.txt'));
 /** what the user sees on every page, without times that count by themselves */
-const snapshot = async (p, shut) => { const r = {}; for (const t of ['topology', 'switches', 'lldp', 'insights', 'history', 'stp', 'l3', 'export']) { await p.evaluate(t => go(t), t); await sleep(350); await shut(); r[t] = await p.evaluate(() => (document.querySelector('#nav').innerText + '\n' + document.querySelector('#main').innerText).replace(/\d+ (s|sec|min|h) ago|just now/g, 'T').replace(/\b\d\d?:\d\d(:\d\d)?\b/g, 'T')); } r.counts = JSON.stringify(await p.evaluate(() => sugCounts())); r.report = await p.evaluate(() => suggestionsMarkdown().replace(/Generated:.*/, '')); return r; };
+const snapshot = async (p, shut) => { const r = {}; for (const t of ['topology', 'switches', 'lldp', 'insights', 'baseline', 'history', 'stp', 'l3', 'export']) { await p.evaluate(t => go(t), t); await sleep(350); await shut(); r[t] = await p.evaluate(() => (document.querySelector('#nav').innerText + '\n' + document.querySelector('#main').innerText).replace(/\d+ (s|sec|min|h) ago|just now/g, 'T').replace(/\b\d\d?:\d\d(:\d\d)?\b/g, 'T')); } r.counts = JSON.stringify(await p.evaluate(() => sugCounts())); r.report = await p.evaluate(() => suggestionsMarkdown().replace(/Generated:.*/, '')); return r; };
 const same = (a, b, what) => { for (const k of Object.keys(a)) if (a[k] !== b[k]) { const x = a[k].split('\n'), y = b[k].split('\n'), i = x.findIndex((l, i) => l !== y[i]); assert.fail(`${what}: "${k}" differs at line ${i + 1}: "${x[i]}" / "${y[i]}"`); } };
 
 test('same numbers and reports after other pages, another site and a restart', async () => {
@@ -32,9 +32,9 @@ test('text from a switch never becomes part of the page, and no inline script ca
     window.bad = {}; new MutationObserver(l => { for (const m of l) for (const n of m.addedNodes) if (n.nodeType === 1) for (const e of [n, ...n.querySelectorAll('xss-x')]) if (e.matches('xss-x')) bad[e.getAttribute('k') + ' in ' + (e.parentElement?.closest('[id]')?.id || '?')] = 1; }).observe(document, { childList: true, subtree: true });
     const skip = /^(id|siteId|sw|src|kind|vendor|key|sev|cfgText|startText|t|at|importedAt|collected|x|y|ip|loginKey|instances)$/;
     const mark = (o, d) => { if (o && d < 10) for (const k of Object.keys(o)) { if (skip.test(k)) continue; if (typeof o[k] === 'string') o[k] += `'"></title><xss-x k="${k}"></xss-x>`; else if (typeof o[k] === 'object') mark(o[k], d + 1); } };
-    mark(P.switches, 0); mark(P.links, 0); for (const s of P.switches) for (const i of Object.values(s.instances || {})) mark(i, 0);
+    site().baseline = blFromSite(); for (const r of BL_RULES) site().baseline.on[r.k] = true; mark(P.switches, 0); mark(P.links, 0); for (const s of P.switches) for (const i of Object.values(s.instances || {})) mark(i, 0);
   });
-  for (const t of ['topology', 'switches', 'lldp', 'insights', 'history', 'stp', 'l3', 'interfaces', 'collect', 'ping', 'export', 'push']) { await p.evaluate(t => go(t), t); await sleep(150); }
+  for (const t of ['topology', 'switches', 'lldp', 'insights', 'baseline', 'history', 'stp', 'l3', 'interfaces', 'collect', 'ping', 'export', 'push']) { await p.evaluate(t => go(t), t); await sleep(150); }
   await p.evaluate(async () => { go('topology'); for (const [type, l] of [['sw', P.switches], ['link', P.links.slice(0, 15)]]) for (const x of l) { ui.sel = { type, id: x.id }; renderMain(); await new Promise(r => setTimeout(r, 30)); } });
   const advice = await p.evaluate(() => { let c = 0; for (const S of P.switches) for (const n of S.data?.lldp || []) for (const end of ['edge', 'not-collected', 'no-tc-data']) { const d = document.createElement('div'); d.innerHTML = tcAdvice({ sw: S, port: n.key, end }, { id: '0' }).txt; document.body.append(d); d.remove(); c++; } return c; }); assert(advice > 5, 'topology change advice looked at');
   assert.deepStrictEqual(Object.keys(await p.evaluate(() => bad)), []);
@@ -45,7 +45,7 @@ test('every button and link that names an action has one', async () => {
   const { p, shut, end } = await open(), names = new Set(); const look = async () => { for (const n of await p.evaluate(() => { const l = [...document.querySelectorAll('[data-do]')].map(e => e.dataset.do.split(':')[0]); return l.filter(n => !Object.hasOwn(DO, n)).map(n => '!' + n).concat(l, document.querySelector('[onclick]') ? ['!onclick'] : []); })) names.add(n); };
   for (const t of ['topology', 'switches', 'insights', 'export', 'collect', 'settings']) { await p.evaluate(t => go(t), t); await sleep(150); await look(); }
   await p.evaluate(() => go('topology')); await sleep(200); await p.locator('[data-do=demo]').first().click(); await sleep(500); await shut(); assert(await p.evaluate(() => P.switches.length) > 0, 'the example is loaded');
-  for (const t of ['topology', 'switches', 'insights', 'stp', 'export', 'collect', 'settings']) { await p.evaluate(t => go(t), t); await sleep(150); await look(); }
+  for (const t of ['topology', 'switches', 'insights', 'baseline', 'stp', 'export', 'collect', 'settings']) { await p.evaluate(t => go(t), t); await sleep(150); await look(); }
   assert.deepStrictEqual([...names].filter(n => n[0] === '!'), []); assert(names.size > 4, [...names].join()); await end();
 });
 test('a project that cannot be read is never saved over, and a backup brings it back', async () => {
@@ -56,6 +56,37 @@ test('a project that cannot be read is never saved over, and a backup brings it 
   assert(broken.equals(fs.readFileSync(f)), 'the damaged file is left as it is'); await p.locator('.toast button').click(); await p.waitForSelector('[data-bk]'); if (OUT) await p.screenshot({ path: `${OUT}/backups.png` });
   await p.locator('[data-bk]').first().click(); await sleep(500); if (OUT) await p.screenshot({ path: `${OUT}/backup-open.png` }); await p.locator('.modal-bg button', { hasText: 'Replace' }).first().click(); await sleep(1800);
   assert.strictEqual(await p.evaluate(() => P.sites[0].name), 'Before'); await p.reload(); await sleep(1200); assert.strictEqual(await p.evaluate(() => P.sites[0].name + P.settings.username), 'Beforekept', 'saved again, with the settings'); await end();
+});
+test('baseline: filled in from the site, compared per switch, only safe values are kept, fixes go to the install wizard', async () => {
+  const { p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); await p.evaluate(() => go('baseline')); await sleep(300);
+  await p.click('#blFill'); await sleep(500); let r = await p.evaluate(() => ({ b: site().baseline, per: blAll().per })); assert(r.b.ntp.length && r.per.ntp.bad > 0, JSON.stringify(r));
+  await p.fill('[data-blv=ntp]', '10.9.9.9; "x"\\nreload, 10.9.9.8'); await p.press('[data-blv=ntp]', 'Tab'); await sleep(200); assert.deepStrictEqual(await p.evaluate(() => site().baseline.ntp), ['10.9.9.9', '10.9.9.8']);
+  await p.fill('[data-blv=vlans]', '10 USERS\n5000 no\n77 New net\n78 a"; reload'); await p.press('[data-blv=vlans]', 'Tab'); await sleep(200); assert.strictEqual(await p.evaluate(() => site().baseline.vlans), '10 USERS\n77 New net');
+  const c = await p.evaluate(() => { const x = blAll().rows.find(x => x.sw.vendor === 'cisco' && x.res.length), l = k => x.res.find(y => y.r.k === k).lines; for (const y of blAll().rows) if (y.sw.vendor === 'unknown' && y.bad) throw Error('an unknown vendor is not judged'); return { ntp: l('ntp'), vlans: l('vlans'), id: x.sw.id }; });
+  assert.deepStrictEqual(c.ntp, ['ntp server 10.9.9.9', 'ntp server 10.9.9.8']); assert.deepStrictEqual(c.vlans.slice(-3), ['vlan 77', ' name New_net', 'exit']);
+  await p.evaluate(id => { for (const k of Object.keys(site().baseline.on)) site().baseline.on[k] = ['ntp', 'vlans'].includes(k); ui.blOpen = { [id]: true }; renderMain(); }, c.id); if (OUT) await p.screenshot({ path: `${OUT}/baseline.png`, fullPage: true });
+  await p.click(`[data-blfix="${c.id}"]`); await p.locator('.modal-bg .btn.primary').click(); await sleep(300); assert.strictEqual(await p.evaluate(id => pendAll().filter(x => x.swId === id && /^Baseline/.test(x.label)).length, c.id), 2);
+  await p.evaluate(() => { const s = newSite('Two'); P.sites.push(s); render(); }); await p.click('#blCopy'); await p.locator('.modal-bg input').check(); await p.locator('.modal-bg .btn.primary').click(); assert.deepStrictEqual(await p.evaluate(() => P.sites[1].baseline), await p.evaluate(() => P.sites[0].baseline)); await end();
+});
+test('clean-up: only old files go, after a look and a yes, and the daily one is off until it is ticked', async () => {
+  const { A, p, end } = await open(), d = path.join(A.dir, 'data'), old = new Date(Date.now() - 200 * 864e5), run = n => path.join(d, 'collected', 'Site', n);
+  for (const n of ['2020-01-01_100000', '2020-02-01_100000', '2020-03-01_100000']) { fs.mkdirSync(run(n), { recursive: true }); fs.writeFileSync(path.join(run(n), 'sw.txt'), 'x'); fs.utimesSync(path.join(run(n), 'sw.txt'), old, old); fs.utimesSync(run(n), old, old); }
+  const lg = path.join(d, 'logs', 'app-20200101.log'); fs.writeFileSync(lg, 'x'); fs.utimesSync(lg, old, old); const left = () => fs.readdirSync(path.join(d, 'collected', 'Site'));
+  await p.evaluate(() => go('settings')); await p.click('[data-do=cleanOld]'); await sleep(500); assert.match(await p.innerText('#coInfo'), /2 collection\(s\), 0 scan\(s\) and 1 log/); assert.strictEqual(await p.isChecked('#coAuto'), false); assert.strictEqual(left().length, 3);
+  await p.fill('#coDays', '300'); await sleep(900); assert.match(await p.innerText('#coInfo'), /Nothing/); await p.fill('#coDays', '90'); await sleep(900); if (OUT) await p.screenshot({ path: `${OUT}/clean.png` });
+  await p.locator('.modal-bg .btn', { hasText: 'Delete now' }).click(); await p.locator('.modal-bg').last().locator('.btn', { hasText: 'Cancel' }).click(); assert.strictEqual(left().length, 3, 'cancel deletes nothing');
+  await p.locator('.modal-bg .btn', { hasText: 'Delete now' }).click(); await p.locator('.modal-bg').last().locator('.btn.danger').click(); await sleep(600); assert.deepStrictEqual(left(), ['2020-03-01_100000']); assert(!fs.existsSync(lg)); assert(fs.existsSync(path.join(d, 'project.json')));
+  await p.click('[data-do=cleanOld]'); await sleep(400); await p.click('#coAuto'); await p.locator('.modal-bg').last().locator('.btn.primary').click(); await sleep(300); assert.deepStrictEqual(await A.api('/api/cleanup/old', {}), { auto: true, days: 90 });
+  await assert.rejects(A.api('/api/cleanup/old', { days: 1, apply: true }), /at least 7/); await end();
+});
+test('customer report: a valid PDF without secrets or commands, addresses can be left out, the page is as before', async () => {
+  const { A, p, shut, end } = await open(); await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); const dl = path.join(A.dir, 'data', 'downloads'); await p.evaluate(() => { site().baseline = blFromSite(); go('export'); });
+  const make = async addr => { await p.click('[data-do=report]'); for (const c of await p.locator('[data-rp]:not([disabled])').all()) await c.check(); await p.fill('#rpBy', 'Test (æøå) \\ co'); await p.setChecked('#rpAddr', addr); await p.locator('.modal-bg .btn.primary').click(); for (let i = 0; i < 50 && !fs.existsSync(dl); i++) await sleep(200); await sleep(500); const f = path.join(dl, fs.readdirSync(dl)[0]), b = fs.readFileSync(f); if (OUT) fs.copyFileSync(f, `${OUT}/report-${addr}.pdf`); fs.rmSync(dl, { recursive: true }); return b.toString('latin1'); };
+  const a = await make(true), at = +a.match(/startxref\n(\d+)/)[1]; assert(a.startsWith('%PDF-1.4') && a.slice(at, at + 4) === 'xref');
+  a.slice(at).match(/^\d{10} 00000 n/gm).forEach((x, i) => assert(a.slice(+x.slice(0, 10)).startsWith(`${i + 1} 0 obj`), 'object ' + (i + 1)));
+  assert(a.includes('/DCTDecode') && a.includes('Baseline check') && a.includes('Test \\(\\346\\370\\345\\) \\\\ co') && /10\.10\.0\.\d/.test(a)); assert(!/configure terminal|system-view|snmp-server|\bsecret\b|key cipher/i.test(a), 'no commands');
+  const b = await make(false); assert(!b.includes('/DCTDecode')); assert.deepStrictEqual(b.split('\n').filter(l => / Tj ET$/.test(l) && /\(.*\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b.*\)/.test(l) && !/Release|NX-OS|EXOS|Junos/.test(l)), []);
+  assert.deepStrictEqual(await p.evaluate(() => [ui.tab, P.settings.theme ?? null]), ['export', null]); await end();
 });
 test('importing the same files again changes nothing', async () => {
   const { p, shut, end } = await open(); const imp = async () => { await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); return p.evaluate(() => [P.switches.length, P.links.length, JSON.stringify(sugCounts())].join(' / ')); }; const a = await imp(); assert.strictEqual(await imp(), a); await end();

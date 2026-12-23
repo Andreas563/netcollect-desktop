@@ -32,7 +32,7 @@ function sugEnsureCfgs() {
   const sid = site().id;
   if (ui._sugLoading || !siteSw(sid).some(x => x.data?.cfgId && !SUG_CFG.has(x.data.cfgId))) return;
   ui._sugLoading = true;
-  sugLoadCfgs(sid).then(() => { ui._sugLoading = false; if (ui.tab === 'insights') renderSuggestions($('#main .page')); renderNav(); }, e => { ui._sugLoading = false; console.error(e); });
+  sugLoadCfgs(sid).then(() => { ui._sugLoading = false; if (ui.tab === 'insights') renderSuggestions($('#main .page')); if (ui.tab === 'baseline') renderBaseline($('#main .page')); renderNav(); }, e => { ui._sugLoading = false; console.error(e); });
 }
 /** the report needs every running-config: wait for them before writing it */
 async function sugReport() {
@@ -99,6 +99,11 @@ function sugNtpLines(v, servers, gen = 7) {
   if (v === 'comware') return [...(gen === 5 ? [] : ['ntp-service enable']), ...s.map(x => `ntp-service unicast-server ${x}`)];
   if (v === 'fortinet') return ['config system ntp', '    set ntpsync enable', '    set type custom', '    config ntpserver', ...s.flatMap((x, i) => [`        edit ${i + 1}`, `            set server ${sugQ(x)}`, '        next']), '    end', 'end'];
   return [];
+}
+
+function sugSyslogLines(v, ips) {
+  if (XCLI[v]) return XCLI[v].syslog(ips);
+  return ips.flatMap(ip => ({ cisco: [`logging host ${ip}`], aruba: [`logging ${ip}`], arubacx: [`logging ${ip}`], comware: [`info-center loghost ${ip}`], fortinet: ['config log syslogd setting', '    set status enable', `    set server "${ip}"`, 'end'] }[v] || []));
 }
 
 /* ---------- site context: uplinks, VLAN names, common NTP / syslog servers ---------- */
@@ -280,7 +285,7 @@ function sugBestPractice(sw, ctx) {
     if (v === 'cisco' && !has(/^ip ssh version 2/m)) add('nice', 'Security', 'sshv2', 'SSH version 1 may still be allowed', 'Older IOS allows SSHv1, which has known weaknesses. Allow version 2 only (newer IOS-XE does this by default).', { lines: ['ip ssh version 2'] });
     if (v === 'cisco' && !has(/^service password-encryption/m)) add('rec', 'Security', 'pwenc', 'Passwords are stored in clear text in the config', '"service password-encryption" hides type 7 passwords in the configuration (shown in backups and on screen).', { lines: ['service password-encryption'] });
     if (!(ci.syslog || []).length) add('rec', 'Management', 'syslog', 'No syslog server', `Logs stay on the switch and are lost at a reboot.${ctx.syslog.length ? ` Other switches log to ${ctx.syslog.join(', ')}.` : ''}`,
-      { lines: X ? X.syslog(ctx.syslog.length ? ctx.syslog : ['<syslog-ip>']) : (ctx.syslog.length ? ctx.syslog : ['<syslog-ip>']).flatMap(ip => ({ cisco: [`logging host ${ip}`], aruba: [`logging ${ip}`], arubacx: [`logging ${ip}`], comware: [`info-center loghost ${ip}`], fortinet: ['config log syslogd setting', '    set status enable', `    set server "${ip}"`, 'end'] }[v] || [])) });
+      { lines: sugSyslogLines(v, ctx.syslog.length ? ctx.syslog : ['<syslog-ip>']) });
     if (!ci.banner && ['cisco', 'aruba', 'comware'].includes(v)) add('nice', 'Management', 'banner', 'No login banner', 'A short "authorised access only" banner is a legal requirement in many places before you can act on unauthorised access.',
       { lines: { cisco: ['banner login #Authorised access only. Activity is logged.#'], aruba: ['banner motd "Authorised access only. Activity is logged."'], comware: ['header motd %Authorised access only. Activity is logged.%'], arubacx: [] }[v] || [] });
     if (!d.location && !sw.location) add('nice', 'Management', 'location', 'No location set', 'A location (building / room / rack) helps when the switch is found in monitoring or LLDP of a neighbour.',
