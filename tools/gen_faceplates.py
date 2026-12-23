@@ -20,6 +20,7 @@ VENDORS = {   # folder -> which models are switches
     'Extreme Networks': r'^(?!AP|Extreme ?(Wireless|Cloud)|BR-MLX|NX|WiNG)',
     'Fortinet': r'^(FortiSwitch|FS-)',
 }
+FIREWALL = re.compile(r'^(FortiGate(?! Module)|FortiWiFi|FG-\d)')   # drawn with their WAN, DMZ, HA and MGMT ports
 NAME = re.compile(r'^[\w .,+/()&-]{2,70}$', re.A)
 PREFIX = re.compile(r'^[A-Za-z0-9 ./:()-]{0,32}$')
 MAX_PORTS, MIN_MODELS, MAX_BYTES = 260, 700, 400_000
@@ -92,6 +93,24 @@ def ports(ifs):
     return out
 
 
+def fw_ports(ifs):
+    """firewalls: every socket counts, also the ones without a number (dmz, mgmt, wan, a); count 0 = no number"""
+    out = []
+    for i in ifs:
+        k, name = connector(i.get('type', '')), i.get('name', '').strip()
+        m = re.match(r'^(.*?)(\d{0,3})$', name)
+        if not k or not name or not PREFIX.match(m[1]) or re.search(r'console|serial|usb|modem', name, re.I):
+            continue
+        g = out[-1] if out else None
+        if not m[2]:
+            out.append([m[1], 0, 0, k])
+        elif g and g[2] and g[0] == m[1] and g[3] == k and g[1] + g[2] == int(m[2]):
+            g[2] += 1
+        else:
+            out.append([m[1], int(m[2]), 1, k])
+    return out
+
+
 def main():
     if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
@@ -108,11 +127,12 @@ def main():
             for f in sorted(glob.glob(os.path.join(glob.escape(os.path.join(lib, 'device-types', v)), '*.y*ml'))):
                 top, ifs = read_type(f)
                 name, part = top.get('model', ''), top.get('part_number', '')
-                if not NAME.match(name) or not (re.search(rx, name) or re.search(rx, part)):
+                fw = v == 'Fortinet' and FIREWALL.match(name)
+                if not NAME.match(name) or not (fw or re.search(rx, name) or re.search(rx, part)):
                     continue
                 part = part if NAME.match(part) else ''
-                g = ports(ifs)
-                if not 5 <= sum(x[2] for x in g) <= MAX_PORTS or len(g) > 24:
+                g = fw_ports(ifs) if fw else ports(ifs)
+                if not (4 if fw else 5) <= sum(x[2] or 1 for x in g) <= MAX_PORTS or len(g) > 24:
                     continue
                 u = top.get('u_height', '1'); u = 2 if re.match(r'^2(\.0)?$', u) else 1
                 spec = f'{u}|' + ';'.join(f'{p},{n},{c},{k}' for p, n, c, k in g)

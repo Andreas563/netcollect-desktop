@@ -1,7 +1,7 @@
 // Switch front panels: model lookup, numbering and the lit ports. Plain data only. Run by web/test.js and after the
 // build has refreshed web/faceplates-data.js, so a changed library cannot ship a broken drawing.
 const assert = require('assert');
-const { fpBuild, fpFind, fpKey, fpConn, fpSvg, FP_DATA } = require('./faceplate.js');
+const { fpBuild, fpFind, fwFind, fwName, FP_ISFW, fpKey, fpConn, fpSvg, FP_DATA } = require('./faceplate.js');
 
 // ---------- which model ----------
 const model = (...t) => { const i = fpFind(t); return i < 0 ? null : FP_DATA.models[i][0]; };
@@ -27,10 +27,24 @@ F = one('SG350-28'); assert(at(F, 1).y === at(F, 2).y && at(F, 13).x === at(F, 1
 F = one('EX3400-48P'); assert(at(F, 0).y < at(F, 1).y && at(F, 0).x === at(F, 1).x, 'Juniper starts at 0');
 F = one('JL625A'); assert.strictEqual(new Set(F.ports.filter(p => p.n <= 48).map(p => p.y)).size, 3, 'Aruba 8325-48Y8C: three rows');
 
+// ---------- FortiGate ----------
+const fw = (m, keys = [], host = '') => fpBuild({ kind: 'firewall', vendor: 'fortinet', model: m, name: '', host, keys: Object.fromEntries(keys.map(x => [x, {}])), members: null })[0];
+const fwm = m => { const i = fwFind([m]); return i < 0 ? null : FP_DATA.models[i][0].replace('Fortinet ', ''); };
+assert.deepStrictEqual(['FortiGate-60F v7.4.3,build2573', 'FGT_100F', 'FGT60FTK20000000', 'FG-100F-HQ', 'FWF-40F', 'FortiGate 80E-POE', 'FGR-60F', 'FortiWiFi-60F'].map(fwm),
+  ['FortiGate 60F', 'FortiGate 100F', 'FortiGate 60F', 'FortiGate 100F', 'FortiWiFi 40F', 'FortiGate 80E-POE', 'FortiGate Rugged 60F', 'FortiGate 60F']);
+for (const t of ['PA-220', 'FortiSwitch-124E', 'FortiGate', 'FortiGate-999Z', 'FG']) assert.strictEqual(fwm(t), null, t);
+assert.deepStrictEqual(['port1', 'internal3', 'lan2', 'WAN 1', 'PortA', 'dmz', 'x1', 'ha1', 'vlan10', 'fortilink', 'ssl.root', 'port1.20', ''].map(fwName), ['1', '3', '2', 'wan1', 'a', 'dmz', 'x1', 'ha1', null, null, null, null, null]);
+const id = (F, x, h) => F.ports.find(p => p.id === x && (!h || p.half === h));
+F = fw('FortiGate-100F', ['port1', 'wan1', 'dmz', 'x2', 'port17']);
+assert(F.source === 'model' && F.ports.filter(p => p.key).length === 6 && id(F, 'dmz').x < id(F, 'wan1').x && id(F, 'wan1').x < id(F, '1').x && id(F, 'x1').x === id(F, 'x2').x && id(F, '17', 's').x < id(F, '17', 'c').x, 'FortiGate 100F, 17-20 have an RJ45 and an SFP socket');
+F = fw('FortiGate-60F', ['internal1', 'wan1', 'a']); assert(F.back && id(F, 'wan2').x < id(F, 'wan1').x && id(F, '5').x < id(F, '1').x && id(F, '1').key === 'internal1' && id(F, 'a').key === 'a', 'FortiGate 60F from the back');
+assert.strictEqual(id(fw('FortiGate-40F', ['wan1']), 'wan').key, 'wan1'); assert.strictEqual(fw('', [], 'FG-60F-Aarhus').source, 'model', 'model from the name');
+assert.strictEqual(fw('PA-220').source, 'generic'); assert.strictEqual(fpFind(['FG-60F']), -1, 'a firewall is never found for a switch');
+
 // every model of the library: all ports inside the panel, none on top of another
 for (const [name, part] of FP_DATA.models) {
   assert(!/[<>"&]/.test(name + part), 'text of ' + name);
-  const P = fpBuild({ vendor: '', model: part || name, name: name.replace(/^\w+ /, ''), keys: {}, members: null })[0]; assert(P && P.ports.length >= 5, name);
+  const fw1 = FP_ISFW.test(name), P = fpBuild({ kind: fw1 ? 'firewall' : 'switch', vendor: '', model: fw1 ? name : part || name, name: name.replace(/^\w+ /, ''), keys: {}, members: null })[0]; assert(P && P.ports.length >= 4 && (!fw1 || P.source === 'model'), name);
   const s = [...P.ports].sort((a, b) => a.x - b.x);
   s.forEach((p, i) => {
     assert(p.x >= 0 && p.y >= 0 && p.x + p.w <= P.w && p.y + p.h <= P.h, `${name}: port ${p.n} outside`);
@@ -57,7 +71,7 @@ for (const [o, n] of [[{ keys: {} }, 24], [{ keys: { vlan1: {}, mgmt: {} } }, 24
   F = one('', o); assert(F.source === 'generic' && F.ports.length === n, JSON.stringify(o) + ' ' + F.ports.length);
 }
 assert(at(one('', { keys: { 'gi1/0/3': {} } }), 3).key === 'gi1/0/3');
-F = one('FortiGate-60F', { kind: 'firewall', keys: { wan1: {}, port1: {} } }); assert.deepStrictEqual(F.ports.filter(p => p.key).map(p => p.key).sort(), ['port1', 'wan1'], 'WAN and LAN port 1 are two sockets');
+F = one('Unknown firewall', { kind: 'firewall', keys: { wan1: {}, port1: {} } }); assert.deepStrictEqual(F.ports.filter(p => p.key).map(p => p.key).sort(), ['port1', 'wan1'], 'WAN and LAN port 1 are two sockets');
 
 // ---------- drawing ----------
 F = one('JL667A', { keys: ifs(i => '1/1/' + i, 52) });
