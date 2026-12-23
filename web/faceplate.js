@@ -96,12 +96,13 @@ const fpRule = name => Object.assign({}, ...FP_RULES.filter(([rx]) => rx.test(na
 /* ---------- which model is it ---------- */
 const fpNorm = s => String(s || '').toUpperCase().replace(/2960\+/, '2960PLUS').replace(/SFP\+/g, 'SFPP').replace(/[^A-Z0-9]/g, '');
 const fpPlain = s => String(s || '').replace(/^(HPE|Cisco|Juniper|Extreme|Fortinet) /, '').replace(/^(Aruba CX|Aruba|ProCurve|OfficeConnect|HPE?|Catalyst|FlexFabric|FlexNetwork|Comware|FabricEngine|CX|FF)[ -]/i, '');
+const FP_ISFW = /^Fortinet (FortiGate|FortiWiFi|FG-)/;
 let FP_IDX = null;
 function fpIndex() {
   if (FP_IDX) return FP_IDX;
   const map = new Map(), put = (k, i) => { if (k.length >= 4 && !map.has(k)) map.set(k, i); };
-  FP_DATA.models.forEach(([name], i) => { put(fpNorm(name.replace(/^\w+ /, '')), i); put(fpNorm(fpPlain(name)), i); });
-  FP_DATA.models.forEach(([, part], i) => { put(fpNorm(part), i); const x = part.match(/^[JRSQ]\w{4}[A-Z]/); if (x) put(x[0], i); });   // also "JL256ACM" as JL256A
+  FP_DATA.models.forEach(([name], i) => { if (!FP_ISFW.test(name)) { put(fpNorm(name.replace(/^\w+ /, '')), i); put(fpNorm(fpPlain(name)), i); } });
+  FP_DATA.models.forEach(([name, part], i) => { if (FP_ISFW.test(name)) return; put(fpNorm(part), i); const x = part.match(/^[JRSQ]\w{4}[A-Z]/); if (x) put(x[0], i); });   // also "JL256ACM" as JL256A
   return (FP_IDX = { map, keys: [...map.keys()].sort() });
 }
 /** library entry for the model texts of a switch (part number, model name) or -1 */
@@ -178,7 +179,7 @@ const FP_SIZE = { c: [14, 11.8, 10.8], s: [14.2, 13, 9.6], q: [19, 17.6, 9.8] };
 
 /** sockets -> positions. ports: [{ n, k, ... }] in panel order */
 function fpLayout(ports, r = {}, u = 1) {
-  const blocks = [], placed = [];
+  const placed = [];
   // zones: runs of the same socket type in the same module
   const zones = []; let z = null, all = [...ports];
   if (r.combo) {
@@ -254,14 +255,92 @@ function fpLayout(ports, r = {}, u = 1) {
     for (const g of after) { put(g, x); x += g.w + GAP; }
     W = Math.max(440, x + 10); if (r.bay && !after.length) bay = { x: 432 - r.bay, w: r.bay };
   }
-  // light plate behind each block of RJ45 sockets, dark one behind SFP cages
-  const open = {};
+  return { w: Math.round(W), h: 44 * u, ports: placed, blocks: fpPlates(placed), bay };
+}
+
+/** light plate behind each block of RJ45 sockets, dark one behind SFP cages */
+function fpPlates(placed) {
+  const blocks = [], open = {};
   for (const p of placed) {
     const l = (open[[p.k, !!p.extra, p.half || '', p.mid, p.b, p.r2].join('|')] ||= []), b = l.find(b => p.x >= b.x0 - 1 && p.x - b.x1 < 5);
     if (b) { b.x1 = Math.max(b.x1, p.x + p.w); b.y0 = Math.min(b.y0, p.y); b.y1 = Math.max(b.y1, p.y + p.h); }
     else { const n = { k: p.k, x0: p.x, x1: p.x + p.w, y0: p.y, y1: p.y + p.h }; l.push(n); blocks.push(n); }
   }
-  return { w: Math.round(W), h: 44 * u, ports: placed, blocks, bay };
+  return blocks;
+}
+
+/* ---------- FortiGate / FortiWiFi ----------
+   Order of the sockets from left to right, after the vendor's front and back pictures. Words are blocks with a small gap between them;
+   inside a block the ports fill columns of two (top, bottom). "1-8" a range, "3-1" backwards, "_" one row at the bottom, ">" a wide gap,
+   "c:" / "s:" the RJ45 / SFP half of a shared port. Ports that are not named here follow at the right end.
+   back: desktop models have their ports on the back, one row */
+const FP_FW = [
+  [/^(40F|50G|30G)/, '_wan,a,3-1', 1], [/^50GSFP/, '_sfp _wan,a,3-1', 1], [/^50GSFPPOE/, '_sfp _wan1,wan2,a,2-1', 1], [/^30E/, '_wan _4-1', 1], [/^5[01]E/, '_wan2-1 _5-1', 1],
+  [/^6[01]E/, '_7-3 _2-1,wan2-1,dmz', 1], [/^6[01]EPOE/, '_8-4 _3-1,wan2-1', 1], [/^60D/, '_7-1 _dmz,wan2-1', 1], [/^(6[01]|7[01])F/, '_wan2-1,dmz,b,a _5-1', 1], [/^7[01]G/, '_wan2-1,b,a,6 _5-1', 1],
+  [/^8[01]F/, 's:wan1-2 c:wan1-2 1-6,a,b', 1], [/^9[01]G/, 'x1-2 wan1-2 1-6,a,b', 1], [/^(80C|[89][01][DE])/, 'ha,dmz wan1-2 1-14', 1], [/^80D/, '> _1-4'],
+  [/^100D/, 'wan1-2 dmz,mgmt ha1-2 1-8 9-16'], [/^10[01]E$/, 'dmz,mgmt wan1-2 ha1-2 1-8 9-14,c:15-16 s:15-16'], [/^100EF/, 'dmz,mgmt wan1-2 ha1-2 1-8 > 9-16'],
+  [/^10[01]F/, 'dmz,mgmt wan1-2,ha1-2,1-4 5-12 x1-2 13-16,s:17-20 c:17-18 c:19-20'], [/^12[01]G/, 'ha,mgmt 1-8 9-16 x1-4 17-24'], [/^140E/, 'ha,mgmt wan1-2,1-6 7-14 15-22 23-30 31-38 dmz1-2'],
+  [/^2[04]0D/, '_mgmt wan1-2 > 1-16 17-40 dmz1-2'], [/^20[01]F/, 'ha,mgmt 1-8 9-16 x1-4 > 17-24'], [/^20[01]G/, 'ha,mgmt > 1-8 9-16 > x1-8 17-24'],
+  [/^3(00C|10B)/, '1-8 9-10 >'], [/^300D/, 'mgmt1-2 _1-4 _5-8'], [/^[34]0[01]E/, '_mgmt,ha 1-8 9-16 17-24 25-28,s1-2,vw1-2'], [/^40[01]F/, 'ha,mgmt > 1-8 9-16 > x1-4 x5-8 17-24'],
+  [/^[56]00D/, 'mgmt1-2 1-2 3-4 5-6 7-8 9-16 > _17-18'], [/^60[01]F/, 'ha,mgmt 1-8 9-16 > 17-24 x1-4 x5-8'], [/^[56]0[01]E/, 'ha,mgmt 1-8 9-12,s1-2,vw1-2 x1-2'], [/^70[01]G/, 'ha,mgmt wan1-2,1-6 7-14 15-22 x1-4 x5-8'],
+  [/^800D/, 'mgmt1-2 c:wan1,c:1 c:wan2,c:2 3-10 11-22 23-32'], [/^1000D/, 'mgmt1-2 1-8 9-16 b,a 17-24 25-32'], [/^100[01]F/, 'ha,mgmt > 1-8 9-16 17-24 25-32 _33-34'],
+  [/^(1[25]00D|2600F)/, 'mgmt1-2 ha1-2 1-8 9-16 17-24 25-32 33-40'], [/^3000D/, 'mgmt1-2 > 1-16 >'], [/^300[01]F/, 'mgmt1-2 1-8 9-16 17-24 25-30,ha1-2 31-36'], [/^3200D/, 'mgmt1-2 1-16 17-32 33-48'],
+  [/^3700D/, 'mgmt1-2 _1-4 > 5-8 9-16 17-24 25-32'], [/^370[01]F/, 'mgmt1-2 > ha1-2,1-6 7-14 15-22 _23-26'],
+];
+/** "port1", "internal1", "lan1", "GigabitEthernet1" -> 1 · "WAN 1" -> wan1 · "portA" -> a · null = not a socket (vlan, fortilink, ssl.root ...) */
+function fwName(s) {
+  const k = String(s || '').toLowerCase().replace(/[ _-]/g, '').replace(/^gigabit(?=wan)/, '').replace(/^management/, 'mgmt'), m = k.match(/^(?:port|internal|lan|gigabitethernet|ethernet|eth|gi|ge)?(\d{1,2}|[a-d])$/);
+  return m ? (/\d/.test(m[1]) ? String(+m[1]) : m[1]) : /^(wan|dmz|ha|mgmt|x|s|vw|sfp)\d{0,2}$/.test(k) ? k : null;
+}
+let FW_IDX = null;
+/** FortiGate model in any of the texts ("FortiGate-60F v7.4", "FGT_100F", "FWF-40F", "FG-100F-HQ") -> library entry or -1 */
+function fwFind(texts) {
+  if (!FW_IDX) { FW_IDX = new Map(); FP_DATA.models.forEach(([name], i) => { if (FP_ISFW.test(name)) FW_IDX.set(fpNorm(name.replace(FP_ISFW, (_, f) => f === 'FortiWiFi' ? 'W' : '')), i); }); }
+  for (const t of texts.filter(Boolean)) {
+    const m = String(t).slice(0, 120).match(/(FORTIGATE|FORTIWIFI|FGT|FWF|FGR|FG)[-_ ]?(RUGGED)?[-_ ]?(\d{2,4})([A-Z]{1,2})((?:[-_ ](?:POE|SFP|5G|3G4G|DUAL|II))*)/i); if (!m) continue;
+    const w = /WIFI|FWF/i.test(m[1]) ? 'W' : '', rug = m[2] || /FGR/i.test(m[1]) ? 'RUGGED' : '', c = [m[3] + m[4] + m[5], m[3] + m[4], m[3] + m[4][0]].map(fpNorm);
+    for (const x of c) for (const y of rug ? [rug + x] : [w + x, x]) if (FW_IDX.has(y)) return FW_IDX.get(y);
+  }
+  return -1;
+}
+/** the panel of a FortiGate from the library */
+function fwBuild(i, keys) {
+  const [name, , si] = FP_DATA.models[i], [u0, list] = FP_DATA.specs[si].split('|'), code = fpNorm(name.replace(FP_ISFW, '')), have = new Map();
+  for (const g of list.split(';')) { const [p, a, c, k] = g.split(','); for (let j = 0; j < Math.max(1, +c); j++) { const id = fwName(p + (+c ? +a + j : '')); if (id && !have.has(id)) have.set(id, { id, k }); } }
+  const [, dsl = '', back] = FP_FW.filter(([rx]) => rx.test(code)).at(-1) || [], left = new Set(have.keys()), blocks = [];
+  if (/^20[01]F/.test(code)) ['wan1', 'wan2'].forEach(x => { have.delete(x); left.delete(x); });   // listed for the 201F, but the real one has no WAN ports
+  const add = (text) => {
+    const low = text[0] === '_', out = [];
+    for (const t of text.replace(/^_/, '').split(',')) {
+      const [, half, pre, a, b] = t.match(/^(?:([cs]):)?([a-z]*)(\d*)(?:-(\d+))?$/), ids = [];
+      if (b) for (let n = +a, d = +b < +a ? -1 : 1; n !== +b + d; n += d) ids.push(pre + n); else ids.push(pre + a);
+      for (const id of ids) { const p = have.get(id); if (p || (half && /^800D/.test(code))) { out.push({ id, k: half || p.k, half: half || undefined }); left.delete(id); } }
+    }
+    if (out.length) blocks.push({ low, out });
+  };
+  for (const w of dsl.split(' ')) if (w === '>') blocks.push(null); else if (w) add(w);
+  // what the list above does not name: management first, then WAN / DMZ, then the numbered ports in eights per socket type
+  const rest = [...left], pick = rx => rest.filter(x => rx.test(x)); if (!dsl) { for (const rx of [/^(ha|mgmt)/, /^(wan|dmz)/]) if (pick(rx).length) add(pick(rx).sort().join()); }
+  let run = []; const flush = () => { if (run.length) add(run.join()); run = []; };
+  for (const x of rest.filter(x => left.has(x))) { if (run.length === 8 || (run.length && (have.get(run[0]).k !== have.get(x).k || /\d/.test(run[0][0]) !== /\d/.test(x[0])))) flush(); run.push(x); }
+  flush();
+  const U = +u0 > 1 ? 2 : 1, ports = []; let x = 0, room = 0;
+  blocks.forEach((B, bi) => {
+    if (!B) { x += 14; return; } const rows = B.low || B.out.length === 1 ? 1 : 2, one = rows === 1;
+    B.out.forEach((p, j) => {
+      const [pitch, w, h] = FP_SIZE[p.k], c = Math.floor(j / rows), row = one ? 1 : j % 2, pw = Math.max(...B.out.map(q => FP_SIZE[q.k][0]));
+      ports.push({ n: /^\d/.test(p.id) ? +p.id : p.id.toUpperCase(), id: p.id, mid: p.id, k: p.k, half: p.half, keys: [], key: '', b: bi, r2: 0, x: x + c * pw, y: (U - 1) * 44 + (row ? 24.6 : 11.6) + (p.k === 'c' ? 0 : .6), w, h, top: !one && !row, rear: !!back });
+      room = Math.max(room, x + c * pw + w);
+    });
+    x = room + 8;
+  });
+  const desk = back && room < 190, W = Math.round(desk ? Math.max(210, room + 70) : Math.max(440, room + 34)), x0 = desk ? W - 16 - room : Math.max(16, W - 18 - room);
+  for (const p of ports) p.x += x0;
+  for (const key of keys) {   // some models say "wan", the program may see "wan1"
+    const id = fwName(key), hit = id && [id, id + '1', id.replace(/^([a-z]+)1$/, '$1')].map(v => ports.filter(p => p.id === v)).find(l => l.length); if (hit) for (const p of hit) { p.keys.push(key); p.key ||= key; }
+  }
+  for (const p of ports) p.mid = p.b;   // one plate per block
+  return { member: '1', body: '#e8eaea', title: name.replace(/^Fortinet (FG-)?/, (_, f) => f ? 'FortiGate ' : ''), source: 'model', back: !!back, w: W, h: 44 * U, ports, blocks: fpPlates(ports), bay: null, grille: U > 1 };
 }
 
 /**
@@ -269,7 +348,8 @@ function fpLayout(ports, r = {}, u = 1) {
  * -> [{ member, w, h, body, title, source: 'model' | 'generic', ports: [{ key, keys, n, k, x, y, w, h, top, half }], blocks }]
  */
 function fpBuild(d) {
-  const box = d.kind === 'firewall' || d.kind === 'router';   // no library for these: always generic, WAN / DMZ ports apart
+  const fi = d.kind === 'firewall' ? fwFind([d.model, d.name, d.host]) : -1; if (fi >= 0) return [fwBuild(fi, Object.keys(d.keys || {}))];
+  const box = d.kind === 'firewall' || d.kind === 'router';   // not in the library: generic, WAN / DMZ ports apart
   const found = {};   // member -> [{ key, n, mid, t, k }]
   for (const [key, o] of Object.entries(d.keys || {})) { const w = box && key.match(/^(wan|dmz|x)-?(\d{1,2})$/i), q = w ? { m: '1', mid: w[1].toLowerCase(), n: +w[2], t: '' } : fpKey(key); if (q && q.n < 200) (found[q.m] ||= []).push({ ...q, key, k: fpConn(o, q.t), o }); }
   const ti = box ? -1 : fpFind([d.model, d.name]), T = ti >= 0 ? fpTemplate(ti) : null;
@@ -342,13 +422,14 @@ function fpSvg(F, state, opt = {}) {
     const s = state(p), d = fpShape(p); sets[s] += d;
     if (opt.detail) {
       const tip = opt.tip ? opt.tip(p, s) : '';
-      det += `<g class="fpp"${p.key ? ` data-fpkey="${FP_ESC(p.key)}"` : ''}><rect x="${f(p.x)}" y="${f(p.y)}" width="${p.w}" height="${p.h}" fill="transparent"/><text x="${f(p.x + p.w / 2)}" y="${f(p.y + p.h / 2 + 2.1)}" text-anchor="middle" font-size="5.8" font-weight="700" fill="${s === 'up' ? '#06331a' : s === 'link' ? '#ffffff' : s === 'off' ? '#d5dade' : '#a9b2ba'}">${p.n}</text>${tip ? `<title>${FP_ESC(tip)}</title>` : ''}</g>`;
+      det += `<g class="fpp"${p.key ? ` data-fpkey="${FP_ESC(p.key)}"` : ''}><rect x="${f(p.x)}" y="${f(p.y)}" width="${p.w}" height="${p.h}" fill="transparent"/><text x="${f(p.x + p.w / 2)}" y="${f(p.y + p.h / 2 + 2.1)}" text-anchor="middle" font-size="${f(Math.min(5.8, p.w * 1.35 / String(p.n).length))}" font-weight="700" fill="${s === 'up' ? '#06331a' : s === 'link' ? '#ffffff' : s === 'off' ? '#d5dade' : '#a9b2ba'}">${p.n}</text>${tip ? `<title>${FP_ESC(tip)}</title>` : ''}</g>`;
     }
   }
   const back = F.blocks.map(b => `<rect x="${f(b.x0 - 1.2)}" y="${f(b.y0 - 1.2)}" width="${f(b.x1 - b.x0 + 2.4)}" height="${f(b.y1 - b.y0 + 2.4)}" rx="1" fill="${b.k === 'c' ? (dark ? '#cfd4d7' : '#8d9498') : '#8f979d'}"/>`).join('');
   const bay = F.bay ? `<rect x="${F.bay.x}" y="5" width="${F.bay.w}" height="${F.h - 10}" rx="2" fill="#000" fill-opacity=".08" stroke="${dark ? '#8a949c' : '#7d868d'}" stroke-width=".8"/>` : '';
-  const room = Math.min(...F.ports.map(p => p.x)), label = F.title && F.title.length * 6.9 < room - 16 ? `<text x="10" y="${F.h / 2 + 4}" font-size="11" font-weight="700" fill="${dark ? '#e3e7ea' : '#3a4249'}">${FP_ESC(F.title)}</text>` : '';
-  return `<rect x=".6" y=".6" width="${F.w - 1.2}" height="${F.h - 1.2}" rx="3" fill="${F.body}" stroke="${dark ? '#8a949c' : '#59636b'}" stroke-width="1.2"/>${label}${bay}${back}` +
+  const room = Math.min(...F.ports.map(p => p.x)), label = F.title && F.title.length * 6.9 < room - 16 ? `<text x="10" y="${F.h - 18}" font-size="11" font-weight="700" fill="${dark ? '#e3e7ea' : '#3a4249'}">${FP_ESC(F.title)}</text>` : '';
+  const grille = F.grille ? `<path d="M14 8H${F.w - 12}M17 16H${F.w - 12}M14 24H${F.w - 12}M17 32H${F.w - 12}" stroke="#7d868d" stroke-width="4" stroke-linecap="round" stroke-dasharray=".1 7"/>` : '';
+  return `<rect x=".6" y=".6" width="${F.w - 1.2}" height="${F.h - 1.2}" rx="3" fill="${F.body}" stroke="${dark ? '#8a949c' : '#59636b'}" stroke-width="1.2"/>${grille}${label}${bay}${back}` +
     (sets.down ? `<path d="${sets.down}" fill="${FP_COL.down}"/>` : '') + (sets.off ? `<path d="${sets.off}" fill="${FP_COL.off}"/>` : '') +
     // the glow is translucent outlines, unlike a blur filter cheap to draw for hundreds of switches; one path each in the small view
     (sets.link ? (opt.detail ? `<path d="${sets.link}" fill="none" stroke="${FP_COL.link}" stroke-opacity=".45" stroke-width="3.4" stroke-linejoin="round"/>` : '') + `<path d="${sets.link}" fill="${FP_COL.link}" stroke="#7fe0a6" stroke-width=".9"/>` : '') +
@@ -376,9 +457,9 @@ function fpOf(S) {
   if (S.kind === 'ap') return [];
   return tickMemo('fp|' + S.id, () => {
     const keys = fpKeys(S), name = modelName(S), st = S.data?.stack?.members || null;
-    const sig = [S.kind, S.model, name, S.vendor, st, Object.entries(keys).map(([k, o]) => k + (o.type || '') + (o.xcvr || '') + (o.fiber ? 1 : '') + (o.link === 'up' ? 1 : '')).join()].join('|');
+    const sig = [S.kind, S.kind === 'firewall' ? S.hostname : '', S.model, name, S.vendor, st, Object.entries(keys).map(([k, o]) => k + (o.type || '') + (o.xcvr || '') + (o.fiber ? 1 : '') + (o.link === 'up' ? 1 : '')).join()].join('|');
     const c = FP_CACHE.get(S.id); if (c && c.sig === sig) return c.v;
-    let v = []; try { v = fpBuild({ kind: S.kind || 'switch', vendor: S.vendor, model: S.model, name, keys, members: st }); } catch (e) { console.error(e); }   // never let a panel stop the drawing
+    let v = []; try { v = fpBuild({ kind: S.kind || 'switch', host: S.hostname, vendor: S.vendor, model: S.model, name, keys, members: st }); } catch (e) { console.error(e); }   // never let a panel stop the drawing
     if (FP_CACHE.size > 3000) FP_CACHE.clear();
     FP_CACHE.set(S.id, { sig, v }); return v;
   });
@@ -446,8 +527,8 @@ function fpPanelHtml(S, big) {
     for (const p of F.ports) { const s = st(p), k = F.member + '|' + (p.key || p.mid + p.n); if ((s === 'up' || s === 'link') && !seen.has(k)) { seen.add(k); n[s]++; } }
     return `<div class="fprow">${l.length > 1 ? `<b title="Stack member / slot ${FP_ESC(F.member)}">${FP_ESC(F.member)}</b>` : ''}<svg viewBox="0 0 ${F.w} ${F.h}" style="max-width:${big ? 'none' : Math.round(F.w * 1.4) + 'px'}" role="img" aria-label="Front panel">${fpSvg(F, st, { detail: true, tip: (p, s) => fpTip(S, p, s) })}</svg></div>`;
   }).join('');
-  const gen = l.some(F => F.source === 'generic');
-  return `<div class="fpbox${big ? ' big' : ''}">${svg}<div class="fpleg">${fpLegend()}<span class="muted">${n.up + n.link} active${n.link ? `, ${n.link} of them to other network devices` : ''}</span>${big ? '' : '<button class="btn sm" data-fpbig title="Show the front panel larger">Enlarge</button>'}</div>${gen ? `<div class="muted fpgen">Generic panel: ${S.model ? 'this model is not in the library' : 'the model is not known'}, so the placement of the ports is a guess.</div>` : ''}${S.data ? '' : '<div class="muted fpgen">Not collected yet: only ports with a known cable are lit.</div>'}</div>`;
+  const gen = l.some(F => F.source === 'generic'), back = l.some(F => F.back);
+  return `<div class="fpbox${big ? ' big' : ''}">${svg}<div class="fpleg">${fpLegend()}<span class="muted">${n.up + n.link} active${n.link ? `, ${n.link} of them to other network devices` : ''}</span>${big ? '' : '<button class="btn sm" data-fpbig title="Show the front panel larger">Enlarge</button>'}</div>${gen ? `<div class="muted fpgen">Generic panel: ${S.model ? 'this model is not in the library' : 'the model is not known'}, so the placement of the ports is a guess.</div>` : ''}${back ? '<div class="muted fpgen">This model has its ports on the back, so the back is shown.</div>' : ''}${S.data ? '' : '<div class="muted fpgen">Not collected yet: only ports with a known cable are lit.</div>'}</div>`;
 }
 function fpBind(el, S) { const b = $('[data-fpbig]', el); if (b) b.onclick = () => modal({ title: `${S.hostname || S.ip || ''} – front panel`, width: Math.min(1500, innerWidth - 60), body: fpPanelHtml(S, true) }); }
 /** panels make device boxes larger: move devices apart once when they appear, keeping the arrangement.
@@ -463,4 +544,4 @@ function fpMakeRoom(s = site()) {
   s.fpWide = true; resolveOverlaps(sws, 10); if (clean) snapLayout(s); save();
 }
 
-if (typeof module !== 'undefined') module.exports = { fpBuild, fpFind, fpKey, fpConn, fpSvg, fpTemplate, fpLayout, fpRule, FP_DATA };
+if (typeof module !== 'undefined') module.exports = { fpBuild, fpFind, fwFind, fwName, FP_ISFW, fpKey, fpConn, fpSvg, fpTemplate, fpLayout, fpRule, FP_DATA };
