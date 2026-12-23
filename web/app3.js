@@ -398,9 +398,9 @@ function renderExport(pg) {
       <div class="card"><h3>Project</h3>
         <p class="muted" style="margin-top:0">The project autosaves in ${APP ? 'the data folder on this PC' : 'this browser'}. Save a file to back it up, move it to another PC or share it with a colleague.</p>
         <div class="row"><button class="btn primary" id="projSave">Save project (.json)</button><button class="btn" id="projOpen">Open project…</button>${APP ? '<button class="btn" data-do="backups">Restore a backup…</button>' : ''}<button class="btn" id="siteSave">Export this site only</button></div>
-        <h3>Diagram & reports</h3>
+        <h3>Diagram & lists</h3>
         <div class="row"><button class="btn" data-do="image:png">Topology PNG</button><button class="btn" data-do="image:svg">Topology SVG</button><button class="btn" data-do="drawio" title="Editable diagram with vendor icons for draw.io / diagrams.net">Topology draw.io</button><button class="btn" data-do="netbox" title="CSV files for NetBox's Import pages">NetBox import (.csv)</button>
-          <button class="btn primary" data-do="report">Customer report (PDF)…</button>${APP ? '<button class="btn" data-do="aireport">AI report…</button>' : ''}<button class="btn" id="mdBtn">Suggestions report (.md)</button><button class="btn" id="swCsv">Switch inventory (.csv)</button><button class="btn" id="lkCsv">Cable list (.csv)</button></div>
+          <button class="btn" id="mdBtn">Suggestions report (.md)</button><button class="btn" id="swCsv">Switch inventory (.csv)</button><button class="btn" id="lkCsv">Cable list (.csv)</button></div>
         <h3>Danger zone</h3>
         <div class="row"><button class="btn danger" id="clrData">Clear collected data in this site</button><button class="btn danger" id="resetAll">Reset everything</button></div>
       </div>

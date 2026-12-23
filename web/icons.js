@@ -11,6 +11,8 @@ const ICONS = {
   ping: '<path d="M3 12h4l2.5-6 4 12 2.5-6H21"/>',
   insights: '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1.1 2V16h5v-.2c.1-.8.5-1.5 1.1-2A6 6 0 0 0 12 3Z"/>',
   baseline: '<path d="M4 6.5 5.5 8 8.5 5M4 12.5 5.5 14l3-3M4 18.5 5.5 20l3-3"/><path d="M12 6.5h8M12 12.5h8M12 18.5h8"/>',
+  report: '<path d="M6 3h8l5 5v13H6V3Z"/><path d="M14 3v5h5M9.5 13h6M9.5 17h6"/>',
+  paste: '<path d="M9 4H6v17h12V4h-3"/><path d="M9 2.5h6v4H9v-4Z"/>',
   aireport: '<path d="M11 4l1.8 5.2L18 11l-5.2 1.8L11 18l-1.8-5.2L4 11l5.2-1.8L11 4Z"/><path d="M18.5 15.5v5M16 18h5"/>',
   export: '<path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
   history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
