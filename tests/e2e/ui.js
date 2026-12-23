@@ -155,7 +155,7 @@ test('back: to the same device, place and site, with the button, the mouse and t
   const ids = await p.evaluate(() => { ui.pingWin = false; go('topology'); fit(); return siteSw().filter(s => s.data && !s.stub).map(s => s.id); }); await sleep(300); await shut();
   const at = () => p.evaluate(() => [ui.tab, ui.tab === 'topology' ? ui.sel?.id || null : null]), pick = id => p.evaluate(id => { ui.sel = { type: 'sw', id }; drawTopo(); renderPanel(); }, id);
   const mouse = b => p.evaluate(b => { for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'auxclick']) document.querySelector('#main').firstElementChild.dispatchEvent(new (t.startsWith('p') ? PointerEvent : MouseEvent)(t, { button: b, bubbles: true, cancelable: true })); }, b);
-  assert(await p.isDisabled('#navBack'), 'nowhere to go back to at the start');
+  assert(await p.isDisabled('header #navBack'), 'in the top bar, with nowhere to go back to at the start');
   // topology panel -> install wizard -> back, with the panel as it was
   await pick(ids[0]); await p.click('[data-ptoggle=stp]'); await p.click('[data-ptoggle=findings]'); await p.evaluate(() => { document.querySelector('#panel').scrollTop = 120; }); await sleep(100); const y = await p.evaluate(() => document.querySelector('#panel').scrollTop); assert(y > 0);
   await p.evaluate(() => go('push')); assert.match(await p.getAttribute('#navBack', 'title'), new RegExp('^Back to ' + await p.evaluate(id => swById(id).hostname, ids[0])));

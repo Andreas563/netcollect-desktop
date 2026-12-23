@@ -41,7 +41,6 @@ function backTitle() {
   const page = BACK_NAMES[e.tab] || [...DEV_SUBS().slice(1), ...TABS].find(t => t[0] === e.tab)?.[1] || e.tab;
   return `Back to ${backDev(e)?.hostname || page}${other} (Alt+Left)`;
 }
-const backBtn = () => `<button class="btn ghost sm" id="navBack" aria-label="Back" title="${esc(backTitle())}" ${backFind(-1) < 0 ? 'disabled' : ''}>${icon('back')}<span>Back</span></button>`;
 function backSync() { const b = $('#navBack'); if (b) { b.disabled = backFind(-1) < 0; b.title = backTitle(); } }
 
 function backGo(dir) {

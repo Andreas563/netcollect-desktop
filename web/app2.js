@@ -65,7 +65,7 @@ function renderSites() {
 }
 function renderNav() {
   const on = k => ui.tab === k || (k === 'switches' && isDevSub(ui.tab));
-  $('#nav').innerHTML = backBtn() + TABS.map(([k, l]) => `<button data-tab="${k}" class="${on(k) ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>` : ''}</button>`).join('') +
+  $('#nav').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${on(k) ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>` : ''}</button>`).join('') +
     `<span class="spacer"></span>` + (APP ? jobPill() : '') +
     `<button class="btn ghost sm" id="siteSettings" title="Rename the site or project, notes, delete the site">${icon('site')}<span>Site settings</span></button>`;
   const sn = $('#main .subnav'); if (sn) sn.outerHTML = devSubnav();
