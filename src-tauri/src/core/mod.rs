@@ -57,6 +57,8 @@ pub struct Hooks {
     pub open_dialog: Box<dyn Fn(&str, &[&str]) -> Option<PathBuf> + Send + Sync>,
     /// opens (or focuses) an extra window of the page: ("ping", site id) shows only the running ping
     pub open_window: Box<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>,
+    /// alerts from scheduled collects: (number not reviewed, for the tray icon; number just found, 0 = no notification)
+    pub alerts: Box<dyn Fn(u32, u32) + Send + Sync>,
 }
 
 pub struct App {

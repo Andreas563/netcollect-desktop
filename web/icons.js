@@ -15,6 +15,7 @@ const ICONS = {
   paste: '<path d="M9 4H6v17h12V4h-3"/><path d="M9 2.5h6v4H9v-4Z"/>',
   aireport: '<path d="M11 4l1.8 5.2L18 11l-5.2 1.8L11 18l-1.8-5.2L4 11l5.2-1.8L11 4Z"/><path d="M18.5 15.5v5M16 18h5"/>',
   export: '<path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
+  alerts: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15L6 16Z"/><path d="M10 21h4"/>',
   history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
   ifaces: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10v4M10 10v4M13 10v4M17 10v4"/>',
   push: '<path d="M12 19V7M6 12l6-6 6 6"/><path d="M5 21h14"/>',

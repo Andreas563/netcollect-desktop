@@ -580,22 +580,27 @@ function bindScheduleCard(root) {
 let importingPending = false;
 async function importPending() {
   if (!APP || importingPending) return;
-  importingPending = true;
+  importingPending = true; let fresh = 0;
   try {
     const list = await api('/api/schedule/pending');
     for (const pr of list) {
       const st = P.sites.find(s => s.id === pr.siteId);
       if (st) {
         const files = await api('/api/run/load', { path: pr.path }).catch(() => []);
-        for (const f of files) { try { importText(f.text, f.file, { siteId: st.id }); } catch (e) { console.error(e); } }
+        const full = new Set((pr.items || []).filter(i => i.status === 'done').map(i => String(i.file || '').split(/[\\/]/).pop())), done = [];
+        alBefore(st.id);
+        for (const f of files) { try { const r = importText(f.text, f.file, { siteId: st.id }); if (full.has(f.file)) done.push(r); } catch (e) { console.error(e); } }
         relink(st.id);
+        const n = await alAfter(st.id, pr, done).catch(e => { console.error(e); return 0; }); fresh += n;
         st.collectLog ||= []; st.collectLog.push(`=== Scheduled collection ${new Date(pr.time).toLocaleString()} ===`); for (const l of pr.log || []) st.collectLog.push(l); if (st.collectLog.length > 4000) st.collectLog.splice(0, st.collectLog.length - 4000);
         st.collectStatus ||= {}; for (const it of pr.items || []) st.collectStatus[it.ip] = { status: it.status, msg: it.msg || '', host: it.hostname || '', at: pr.time };
-        toast(`Scheduled collection for ${esc(st.name)} imported (${files.length} switch file(s)).`);
+        if (n) toast(`${n} change${n === 1 ? '' : 's'} found on ${esc(st.name)} by the scheduled collect.`, { action: 'Show', onAction: () => { P.activeSiteId = st.id; siteChanged(); go('alerts'); }, ms: 15000 });
+        else toast(`Scheduled collection for ${esc(st.name)} imported (${files.length} switch file(s)).`);
       }
       await api('/api/schedule/ack', { id: pr.id });
     }
     if (list.length) { learnModelNames(); save(); render(); loadSchedule(); }
+    if (fresh) alSync(fresh);
   } catch (e) { console.error(e); }
   importingPending = false;
 }

@@ -33,7 +33,7 @@ function download(name, content, type = 'text/plain') {
    click handlers: the page is served with a policy that runs only its own two script blocks (see page() in api.rs). */
 const DO = {
   go: t => go(t), ping: () => pingSite(true), addSwitch: () => addSwitchDialog(), demo: () => { loadDemo(); render(); }, importFiles: () => { ui.impOpen = true; go('collect'); },
-  closePanel: () => { ui.sel = null; drawTopo(); renderPanel(); }, drawio: () => drawioDialog(), netbox: () => netboxDialog(), logs: () => dataFilesDialog('logs'), backups: () => backupsDialog(), cleanOld: () => cleanOldDialog(),
+  closePanel: () => { ui.sel = null; drawTopo(); renderPanel(); }, drawio: () => drawioDialog(), netbox: () => netboxDialog(), logs: () => dataFilesDialog('logs'), backups: () => backupsDialog(), cleanOld: () => cleanOldDialog(), alerts: () => alGo(),
   open: what => api('/api/open', { what }), image: type => { ui.tab = 'topology'; render(); setTimeout(() => exportImage(type), 60); },
 };
 document.addEventListener('click', e => {
@@ -49,17 +49,17 @@ function showFile(name, content, note) {
 const safeName = s => String(s || 'site').replace(/[^\w\- .]+/g, '_').trim().replace(/\s+/g, '-');
 
 /* ---------- shell ---------- */
-const HIDDEN_TABS = ['ifaces', 'push', 'lldp', 'insights', 'baseline', 'history', 'report', 'aireport'];   // Interfaces from Devices, Push changes and Report from the header buttons; LLDP, Suggestions, Baseline and Config history are sub-pages of Devices
+const HIDDEN_TABS = ['ifaces', 'push', 'lldp', 'insights', 'baseline', 'alerts', 'history', 'report', 'aireport'];   // Interfaces from Devices, Push changes and Report from the header buttons; LLDP, Suggestions, Baseline, Alerts and Config history are sub-pages of Devices
 const TABS = [['topology', 'Topology'], ['collect', 'Collect'], ['switches', 'Devices'], ['stp', 'Spanning-Tree'], ['l3', 'Layer 3'], ...(APP ? [['ping', 'Ping']] : []), ['export', 'Export']];
 /** the pages under Devices, shown as a second row of tabs */
-const DEV_SUBS = () => [['switches', 'Inventory', 'switches'], ['lldp', 'LLDP neighbours', 'lldp'], ['insights', 'Suggestions', 'insights'], ['baseline', 'Baseline', 'baseline'], ...(APP ? [['history', 'Config history', 'history']] : [])];
+const DEV_SUBS = () => [['switches', 'Inventory', 'switches'], ['lldp', 'LLDP neighbours', 'lldp'], ['insights', 'Suggestions', 'insights'], ['baseline', 'Baseline', 'baseline'], ...(APP ? [['alerts', 'Alerts', 'alerts'], ['history', 'Config history', 'history']] : [])];
 /** the pages behind the Report button at the top */
 const REP_SUBS = () => [['report', 'Customer report', 'report'], ...(APP ? [['aireport', 'AI report', 'aireport']] : [])];
 const isDevSub = t => DEV_SUBS().some(x => x[0] === t), isRepSub = t => REP_SUBS().some(x => x[0] === t);
 function subnav() {
   const subs = isDevSub(ui.tab) ? DEV_SUBS() : isRepSub(ui.tab) ? REP_SUBS() : null; if (!subs) return '';
   const sc = sugCounts(), c = sc.urgent, w = sc.rec;
-  return `<div class="subnav" role="tablist">${subs.map(([k, l, ic]) => `<button role="tab" data-tab="${k}" aria-selected="${ui.tab === k}" class="${ui.tab === k ? 'on' : ''}">${icon(ic)}<span>${l}</span>${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>` : ''}${k === 'insights' && (c || w) ? ` <span class="badge ${c ? 'crit' : 'warn'}" title="${c} urgent, ${w} recommended">${c || w}</span>` : ''}</button>`).join('')}</div>`;
+  return `<div class="subnav" role="tablist">${subs.map(([k, l, ic]) => `<button role="tab" data-tab="${k}" aria-selected="${ui.tab === k}" class="${ui.tab === k ? 'on' : ''}">${icon(ic)}<span>${l}</span>${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>` : ''}${k === 'insights' && (c || w) ? ` <span class="badge ${c ? 'crit' : 'warn'}" title="${c} urgent, ${w} recommended">${c || w}</span>` : ''}${k === 'alerts' && alOpen(P.activeSiteId).length ? ` <span class="badge warn">${alOpen(P.activeSiteId).length}</span>` : ''}</button>`).join('')}</div>`;
 }
 function render() { renderSites(); renderNav(); renderMain(); $('#projName').textContent = P.name; }
 function renderSites() {
@@ -69,7 +69,7 @@ function renderSites() {
 function renderNav() {
   const on = k => ui.tab === k || (k === 'switches' && isDevSub(ui.tab));
   $('#nav').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${on(k) ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'switches' ? ` <span class="badge">${siteSw().length}</span>` : ''}</button>`).join('') +
-    `<span class="spacer"></span>` + (APP ? jobPill() : '') +
+    `<span class="spacer"></span>` + (APP ? alPill() + jobPill() : '') +
     `<button class="btn ghost sm" id="siteSettings" title="Rename the site or project, notes, delete the site">${icon('site')}<span>Site settings</span></button>`;
   const sn = $('#main .subnav'); if (sn) sn.outerHTML = subnav();
   sugEnsureCfgs();
@@ -105,7 +105,7 @@ function renderMain() {
     let ro = null; try { ro = new ResizeObserver(back); ro.observe(pg); } catch (e) { }
     requestAnimationFrame(back); setTimeout(back, 120); setTimeout(back, 400); setTimeout(back, 1200); setTimeout(quit, 3000);
   }
-  ({ settings: renderSettings, creds: renderCreds, collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, l3: renderL3, push: renderPush, lldp: renderLldp, insights: renderSuggestions, baseline: renderBaseline, report: renderReport, aireport: renderAi, ping: renderPing, history: renderHistory, export: renderExport })[ui.tab](pg);
+  ({ settings: renderSettings, creds: renderCreds, collect: APP ? renderCollectWithImport : renderImport, ifaces: renderIfaces, switches: renderSwitches, stp: renderStp, l3: renderL3, push: renderPush, lldp: renderLldp, insights: renderSuggestions, baseline: renderBaseline, alerts: renderAlerts, report: renderReport, aireport: renderAi, ping: renderPing, history: renderHistory, export: renderExport })[ui.tab](pg);
 }
 function go(tab, selId) {
   ui.tab = tab; if (selId) ui.sel = { type: 'sw', id: selId };
@@ -127,6 +127,7 @@ async function deleteSite() {
   const gone = siteSw(s.id), otherSites = P.sites.filter(x => x.id !== s.id).map(x => x.name);
   P.switches = P.switches.filter(x => x.siteId !== s.id); P.links = P.links.filter(x => x.siteId !== s.id); P.sites = P.sites.filter(x => x.id !== s.id);
   if (!P.sites.length) P.sites.push(newSite('Site 1'));
+  delete P.watch?.sites?.[s.id];
   P.activeSiteId = P.sites[0].id; siteChanged(); save(); render();
   cleanupFiles(s.id, gone, true, s.name, otherSites);
 }

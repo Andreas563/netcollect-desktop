@@ -233,7 +233,7 @@ async function fwRun(p, ready, password) {
       toast(`Firmware update: ${ok} of ${it.length} switch(es) done${bad ? `, ${bad} failed` : ''}.`, bad ? { err: true } : {});
       if (typeof FW.onDone === 'function') { const f = FW.onDone; FW.onDone = FW.onLog = null; f(`${ok} of ${it.length} switch(es) done${bad ? `, ${bad} failed` : ''}`); }
       // keep the new version in the app for the rebooted switches; collect again for the full picture
-      for (const x of it) if (x.status === 'done' && p.reboot) { const sw = P.switches.find(s => s.ip === x.ip && s.siteId === site().id); if (sw?.data) sw.data.version = x.to; }
+      for (const x of it) if (x.status === 'done' && p.reboot) { const sw = P.switches.find(s => s.ip === x.ip && s.siteId === site().id); if (sw?.data) sw.data.version = x.to; alPushed(sw); }
       if (p.reboot && ok) save();
       break;
     }

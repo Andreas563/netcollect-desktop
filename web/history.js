@@ -5,7 +5,7 @@
    exactly what changed between any two revisions, grouped by interface / VLAN / block. Desktop app only. */
 
 const revKey = sw => sw?.uuid || sw?.id || '';
-const CFGHIST = { ov: null, loading: false, err: '', usage: null, warned: false };
+const CFGHIST = { ov: null, loading: false, err: '', usage: null, warned: false, adds: new WeakMap() };
 const fmtBytes = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB' : b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(0, Math.round(b / 1024)) + ' KB';
 
 /** size of the history; above 1 GB the page warns once per start and offers to purge old revisions */
@@ -53,9 +53,10 @@ function histPurgeDialog() {
 function cfgRevAdd(sw, d) {
   if (!APP || !d?.cfgText || !revKey(sw)) return;
   const at = d.collected || new Date().toISOString();
-  api('/api/cfgrev', { action: 'add', dev: revKey(sw), text: d.cfgText, start: d.startText ?? null, at, host: d.hostname || sw.hostname || '', ip: sw.ip || '', site: P.sites.find(s => s.id === sw.siteId)?.name || '' })
-    .then(r => { d.cfgRev = { n: r.n, changed: !!r.changed, first: !!r.first, added: r.added || 0, removed: r.removed || 0 }; CFGHIST.ov = null; if (r.changed) { clearTimeout(CFGHIST.ut); CFGHIST.ut = setTimeout(() => histUsage(true), 5000); } })
-    .catch(e => console.warn('config history:', e.message));
+  // Alerts waits for the revision number; null when it could not be stored
+  CFGHIST.adds.set(d, api('/api/cfgrev', { action: 'add', dev: revKey(sw), text: d.cfgText, start: d.startText ?? null, at, host: d.hostname || sw.hostname || '', ip: sw.ip || '', site: P.sites.find(s => s.id === sw.siteId)?.name || '' })
+    .then(r => { d.cfgRev = { n: r.n, changed: !!r.changed, first: !!r.first, added: r.added || 0, removed: r.removed || 0 }; CFGHIST.ov = null; if (r.changed) { clearTimeout(CFGHIST.ut); CFGHIST.ut = setTimeout(() => histUsage(true), 5000); } return r.n; })
+    .catch(e => { console.warn('config history:', e.message); return null; }));
 }
 
 async function histOverview(force) {
@@ -158,14 +159,14 @@ async function histFromRuns() {
 }
 
 /* ---------- one switch: revisions and what changed ---------- */
-async function cfgHistDialog(sw, focusN) {
+async function cfgHistDialog(sw, focusN, fromN) {
   if (!sw) return;
   let L; try { L = await api('/api/cfgrev', { action: 'list', dev: revKey(sw) }); } catch (e) { toast(esc(e.message), { err: true }); return; }
   const revs = (L.revs || []).slice().reverse();   // newest first
   if (!revs.length) { toast(`No configuration history for ${esc(sw.hostname)} yet – collect it.`); return; }
   const cache = new Map();
   const getRev = async n => { if (!cache.has(n)) cache.set(n, await api('/api/cfgrev', { action: 'get', dev: revKey(sw), n })); return cache.get(n); };
-  const st = { sel: focusN && revs.some(r => r.n === focusN) ? focusN : (revs.find(r => !r.first) || revs[0]).n, base: 'prev', which: 'run', secrets: false, full: false };
+  const st = { sel: focusN && revs.some(r => r.n === focusN) ? focusN : (revs.find(r => !r.first) || revs[0]).n, base: fromN != null && fromN !== focusN && revs.some(r => r.n === fromN) ? String(fromN) : 'prev', which: 'run', secrets: false, full: false };
   const m = modal({ title: `${sw.hostname} – configuration history`, width: 1280, body: `<div class="hist-dlg">
       <div class="hist-revs" id="hrList"></div>
       <div class="hist-main"><div class="hist-bar" id="hrBar"></div><div id="hrSum" class="hist-sum"></div><div id="hrDiff" class="hist-diff"></div></div></div>`,
@@ -201,23 +202,23 @@ async function cfgHistDialog(sw, focusN) {
     paint();
   }
   function paint() {
-    const mask = l => st.secrets ? l : maskLine(l);
+    const mask = l => st.secrets ? l : maskLine(l), cut = t => t.length > 48 ? t.slice(0, 48) + '…' : t;   // a block name can be a line with a password in it
     const c = CfgDiff.counts(ops);
     const sum = CfgDiff.summary(ops);
     $m('#hrSum').innerHTML = !base ? `<span class="muted">First revision – nothing to compare with. The whole configuration is shown.</span>`
       : !c.add && !c.del ? `<span class="flag ok">no changes</span> <span class="muted">The configurations are the same (apart from timestamps).</span>`
-      : `${histDelta(c.add, c.del)} <span class="muted">in ${sum.length} block(s):</span> ${sum.slice(0, 40).map((x, i) => `<a href="#" class="hist-chip" data-sec="${i}" title="+${x.add} −${x.del}">${esc(x.sec.length > 48 ? x.sec.slice(0, 48) + '…' : x.sec)} <span class="hd-add">+${x.add}</span><span class="hd-del">−${x.del}</span></a>`).join('')}${sum.length > 40 ? ` <span class="muted">+${sum.length - 40} more</span>` : ''}`;
-    const row = o => `<tr class="hl-${o.t === '+' ? 'add' : o.t === '-' ? 'del' : 'ctx'}"${o.t !== ' ' ? ` data-sec="${esc(o.sec || '(top)')}"` : ''}><td class="ln">${o.a >= 0 ? o.a + 1 : ''}</td><td class="ln">${o.b >= 0 ? o.b + 1 : ''}</td><td class="sg">${o.t === ' ' ? '' : o.t === '-' ? '−' : '+'}</td><td class="tx">${esc(mask(o.l))}</td></tr>`;
+      : `${histDelta(c.add, c.del)} <span class="muted">in ${sum.length} block(s):</span> ${sum.slice(0, 40).map((x, i) => `<a href="#" class="hist-chip" data-sec="${i}" title="+${x.add} −${x.del}">${esc(cut(mask(x.sec)))} <span class="hd-add">+${x.add}</span><span class="hd-del">−${x.del}</span></a>`).join('')}${sum.length > 40 ? ` <span class="muted">+${sum.length - 40} more</span>` : ''}`;
+    const row = o => `<tr class="hl-${o.t === '+' ? 'add' : o.t === '-' ? 'del' : 'ctx'}"${o.t !== ' ' ? ` data-sec="${esc(mask(o.sec || '(top)'))}"` : ''}><td class="ln">${o.a >= 0 ? o.a + 1 : ''}</td><td class="ln">${o.b >= 0 ? o.b + 1 : ''}</td><td class="sg">${o.t === ' ' ? '' : o.t === '-' ? '−' : '+'}</td><td class="tx">${esc(mask(o.l))}</td></tr>`;
     let html;
     if (!base || st.full) html = `<table class="hist-tbl">${ops.map(row).join('')}</table>`;
     else {
       const hs = CfgDiff.hunks(ops, 3);
-      html = hs.length ? hs.map((h, i) => `<div class="hist-hunk" data-h="${i}"><div class="hist-hh"><span class="mono">@@ ${h.a} / ${h.b}</span> <b>${esc(h.sec || '')}</b> <span style="margin-left:auto">${histDelta(h.add, h.del)}</span></div><table class="hist-tbl">${h.ops.map(row).join('')}</table></div>`).join('')
+      html = hs.length ? hs.map((h, i) => `<div class="hist-hunk" data-h="${i}"><div class="hist-hh"><span class="mono">@@ ${h.a} / ${h.b}</span> <b>${esc(h.secs.slice(0, 3).map(mask).join(' · ') + (h.secs.length > 3 ? ` · +${h.secs.length - 3} more` : ''))}</b> <span style="margin-left:auto">${histDelta(h.add, h.del)}</span></div><table class="hist-tbl">${h.ops.map(row).join('')}</table></div>`).join('')
         : '<p class="muted" style="padding:12px">No lines differ.</p>';
     }
     $m('#hrDiff').innerHTML = html;
     m.el.querySelectorAll('.hist-chip').forEach(a => a.onclick = e => {
-      e.preventDefault(); const sec = sum[+a.dataset.sec].sec;
+      e.preventDefault(); const sec = mask(sum[+a.dataset.sec].sec);
       const tr = [...m.el.querySelectorAll('#hrDiff tr[data-sec]')].find(t => t.dataset.sec === sec);
       (tr?.closest('.hist-hunk') || tr)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     });
