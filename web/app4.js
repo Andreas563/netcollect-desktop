@@ -305,7 +305,7 @@ function renderCollect(pg) {
         <div class="row"><button class="btn sm" data-do="open:data">Data folder</button><button class="btn sm" data-do="open:collected">Collected output</button><button class="btn sm" data-do="logs">Logs</button></div>
         <h3>Privacy</h3>
         <p class="muted" style="font-size:12.5px;margin:0">Everything stays on this PC, in the data folder (outside OneDrive), and all of it is encrypted in a local AES-256 vault: the project and its backups, saved logins, collected configurations and their history, scans, schedules, change logs and program logs, and this window runs in its own local Edge profile without sign-in, sync or online spell-check. The program only talks to the switches you collect from (SSH), SNMP/DNS for a scan, this window on 127.0.0.1, and api.github.com to look for a new NETCOLLECT version (turn it off in Settings → Updates).</p>
-        <h3>Previous collections</h3><div id="runsList" class="muted">Loading…</div>
+        <h3>Previous collections</h3><p style="margin:0 0 6px"><button class="btn sm" data-do="cleanOld">Clean up old files…</button></p><div id="runsList" class="muted">Loading…</div>
       </div>
     </div>`;
   loadRuns($('#runsList'));
@@ -487,7 +487,7 @@ function refreshLive(imported, done) {
   renderNav();
   if (ui.tab === 'topology') { if (imported || done) { drawTopo(); renderPanel(); } }
   else if (ui.tab === 'collect') { if (done) renderMain(); else updateCollectView(); }
-  else if (done && ['stp', 'l3', 'lldp', 'insights'].includes(ui.tab)) renderMain();
+  else if (done && ['stp', 'l3', 'lldp', 'insights', 'baseline'].includes(ui.tab)) renderMain();
   renderSites();
 }
 function updateCollectView() {

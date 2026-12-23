@@ -69,6 +69,12 @@ With a vault passphrase the project itself is encrypted with it, so NETCOLLECT a
 
 **Backups:** the project is copied at the first change in each hour, and the last 96 copies are kept. *Export → Restore a backup…* lists and opens them. A project that cannot be read is never saved over: the program says so and offers the backups. A damaged vault key is taken from its copy (`vault.key.bak`); if both are unreadable the program stays locked instead of making a new key.
 
+**Old files:** *Settings → Clean up old files…* deletes collected output, scans and program logs older than a number of days (at least 7) and shows first what goes. A daily clean-up can be switched on there; it is off by default. The newest collection of every site, results that are not read yet, configurations and their history, change audit logs and backups are always kept.
+
+**Baseline:** *Devices → Baseline* holds what every switch of a site (customer) should have, such as NTP and syslog servers, spanning-tree mode, BPDU guard and VLANs, and shows which switches differ. A point that cannot be read is shown as "not checked". Fixes go to the install wizard like Suggestions do.
+
+**Customer report:** *Export → Customer report (PDF)…* makes a PDF of one site (`web/report.js`, written by `web/pdf.js` without a library). It holds no configurations, commands or logins, and addresses and serial numbers can be left out. The file itself is not encrypted.
+
 **The page:** everything a switch reports (names, descriptions, LLDP texts) is treated as text. The page is also served with a policy that runs only its own two script blocks (a new code per start), so inline handlers do not work: buttons use `data-do="name"` (the list `DO` in `web/app2.js`).
 
 On the very first start the project, vault key, saved logins, stored configs and collected output of NETCOLLECT 3.x are **copied** (not moved) from `%USERPROFILE%\NETCOLLECT` and `%LOCALAPPDATA%\NETCOLLECT`, so you start where 3.x is and both programs keep working on their own copy. Schedules are not copied, so a site is never collected twice by both programs.

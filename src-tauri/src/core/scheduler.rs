@@ -93,6 +93,7 @@ fn next_run(o: &Obj, from: NaiveDateTime) -> NaiveDateTime {
 
 fn tick() {
     jobs::prune(jobs::KEEP_FINISHED);
+    crate::cleanup::daily();
     let due: Vec<Obj> = {
         let _g = LK.lock().unwrap();
         let now = Local::now().naive_local();
@@ -180,6 +181,11 @@ fn finish_site(site_id: &str, site_name: &str, job: &Arc<jobs::Job>) {
 }
 
 pub fn pending() -> Value { let _g = LK.lock().unwrap(); Value::Array(load(&pending_file()).unwrap_or_default().values().cloned().collect()) }
+/// the collected folders ("site\\run") of results that the page has not read yet
+pub fn waiting_runs() -> Result<Vec<String>, String> {
+    let _g = LK.lock().unwrap();
+    Ok(load(&pending_file())?.values().filter_map(|v| v.as_object()).map(|o| util::s(o, "path")).collect())
+}
 pub fn ack(id: &str) {
     let _g = LK.lock().unwrap();
     let Ok(mut p) = load(&pending_file()) else { return };

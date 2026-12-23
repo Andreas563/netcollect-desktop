@@ -2,7 +2,11 @@
 //! scheduled-run results, the schedule, saved logins and log lines. Only files inside the data folder are touched,
 //! and nothing that still belongs to a device with the same IP elsewhere in the project (keepIps).
 //! Project backups (backups/, rotated after 4 days) are left so a mistake can be undone.
+//! `old` is the other clean-up: collected output, scans and program logs older than a number of days, on request or once
+//! a day when the user switched that on. The configuration history, change audit logs and backups are never part of it.
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 
@@ -112,6 +116,85 @@ pub fn run(b: &Obj) -> Value {
     json!({ "files": nfiles, "folders": ndirs, "lines": nlines, "logins": logins })
 }
 
+/* ---------- old collected output, scans and logs ---------- */
+const MIN_DAYS: i64 = 7;
+static OLD: Mutex<()> = Mutex::new(());
+fn setting_file() -> PathBuf { app().data_dir.join("retention.json") }
+
+/// { days, auto }: `auto` is off until the user switches it on
+pub fn setting() -> Result<Obj, String> {
+    let o = vault::read_json(&setting_file())?;
+    Ok(crate::obj! { "days" => util::i(&o, "days", 90).max(MIN_DAYS), "auto" => util::b(&o, "auto") })
+}
+pub fn save_setting(days: i64, auto: bool) -> Result<(), String> {
+    check_days(days)?;
+    vault::write_json(&setting_file(), &crate::obj! { "days" => days, "auto" => auto })?;
+    log::info(&format!("clean-up of old files: {}", if auto { format!("every day, older than {days} days") } else { "only by hand".into() }));
+    Ok(())
+}
+fn check_days(days: i64) -> Result<(), String> {
+    if (MIN_DAYS..=36500).contains(&days) { Ok(()) } else { Err(format!("use at least {MIN_DAYS} days")) }
+}
+
+fn modified(p: &Path) -> Option<SystemTime> { std::fs::metadata(p).and_then(|m| m.modified()).ok() }
+/// files directly in a folder; None when something in it cannot be read or is not a plain file (then it is left alone)
+fn plain_files(d: &Path) -> Option<Vec<(PathBuf, SystemTime, u64)>> {
+    let mut v = vec![];
+    for e in std::fs::read_dir(d).ok()? {
+        let e = e.ok()?;
+        let m = e.metadata().ok()?; // does not follow links
+        if !m.is_file() { return None; }
+        v.push((e.path(), m.modified().ok()?, m.len()));
+    }
+    Some(v)
+}
+
+/// Collected runs, scans and program logs last written more than `days` ago. The newest run of every site is always kept,
+/// and so are runs of scheduled collects that the page has not read yet. `apply` false only counts.
+pub fn old(days: i64, apply: bool) -> Result<Value, String> {
+    check_days(days)?;
+    let _g = OLD.lock().unwrap_or_else(|e| e.into_inner());
+    let limit = SystemTime::now().checked_sub(Duration::from_secs(days as u64 * 86400)).ok_or("too many days")?;
+    let waiting = scheduler::waiting_runs()?;
+    let data = &app().data_dir;
+    let (mut runs, mut scans, mut logs, mut bytes, mut failed) = (0usize, 0usize, 0usize, 0u64, 0usize);
+    for site in dirs(&data.join("collected")) {
+        let mut l: Vec<(PathBuf, SystemTime)> = dirs(&site).into_iter().filter_map(|r| modified(&r).map(|t| (r, t))).collect();
+        l.sort_by(|a, b| fname(&b.0).cmp(&fname(&a.0))); // the name is the start time of the run
+        for (run, t) in l.into_iter().skip(1) {
+            if t >= limit || !inside(&run) || waiting.contains(&format!("{}\\{}", fname(&site), fname(&run))) { continue; }
+            let Some(fs) = plain_files(&run) else { continue };
+            if fs.iter().any(|f| f.1 >= limit) { continue; }
+            if apply && std::fs::remove_dir_all(&run).is_err() { failed += 1; continue; }
+            runs += 1;
+            bytes += fs.iter().map(|f| f.2).sum::<u64>();
+        }
+    }
+    for (dir, ext, n) in [("scans", "csv", &mut scans), ("logs", "log", &mut logs)] {
+        for f in files(&data.join(dir), ext) {
+            let Ok(m) = std::fs::symlink_metadata(&f) else { continue };
+            if !m.is_file() || m.modified().map(|t| t >= limit).unwrap_or(true) { continue; }
+            if apply && std::fs::remove_file(&f).is_err() { failed += 1; continue; }
+            *n += 1;
+            bytes += m.len();
+        }
+    }
+    if apply && runs + scans + logs + failed > 0 {
+        log::info(&format!("clean-up of files older than {days} days: {runs} collected run(s), {scans} scan(s), {logs} log(s), {} KB{}", bytes / 1024, if failed > 0 { format!(", {failed} could not be deleted") } else { String::new() }));
+    }
+    Ok(json!({ "runs": runs, "scans": scans, "logs": logs, "bytes": bytes, "failed": failed, "days": days }))
+}
+
+/// called by the scheduler: once a day, only when the user switched it on and the vault is open
+pub fn daily() {
+    static LAST: Mutex<Option<chrono::NaiveDate>> = Mutex::new(None);
+    let today = chrono::Local::now().date_naive();
+    if !vault::unlocked() || *LAST.lock().unwrap_or_else(|e| e.into_inner()) == Some(today) { return; }
+    let r = setting().and_then(|s| if util::b(&s, "auto") { old(util::i(&s, "days", 90), true).map(|_| ()) } else { Ok(()) });
+    if let Err(e) = r { log::error(&format!("clean-up of old files: {e}")); }
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(today);
+}
+
 /// removes the lines that mention one of the IPs; a CSV that is left with only its header is deleted.
 /// Files may be sealed whole (scans, summaries), line by line (logs) or plain (older versions).
 fn strip(file: &Path, ips: &[String], csv: bool) -> usize {
@@ -139,6 +222,41 @@ fn strip(file: &Path, ips: &[String], csv: bool) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    #[test]
+    fn old_files() {
+        let _k = vault::test_key();
+        let dir = std::env::temp_dir().join(format!("nc-old-{}", util::random_hex(4)));
+        crate::init(dir.join("data"), dir.join("local")); // the first init of the test run wins: use app() paths
+        if !vault::unlocked() { *vault::test_set_key() = Some(util::random_bytes(32)); }
+        let d = &app().data_dir;
+        let age = |p: &Path, days: u64| std::fs::File::options().write(true).open(p).unwrap().set_modified(SystemTime::now() - Duration::from_secs(days * 86400)).unwrap();
+        let file = |p: PathBuf, days: u64| { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(&p, "x").unwrap(); age(&p, days); p };
+        let site = d.join("collected").join("Old site");
+        let newest = file(site.join("2020-03-01_100000").join("a.txt"), 300);
+        let gone = file(site.join("2020-01-01_100000").join("a.txt"), 400);
+        let used = file(site.join("2020-02-01_100000").join("a.txt"), 2);
+        let nested = file(site.join("2019-01-01_100000").join("own").join("a.txt"), 400);
+        let (log_old, log_new) = (file(d.join("logs").join("app-20200101.log"), 400), file(d.join("logs").join("app-20200102.log"), 2));
+        let audit = file(d.join("changes").join("x").join("sw.log"), 400);
+        // the folders were made just now: the time of a folder counts too, so nothing is old yet but the log
+        assert_eq!(old(90, false).unwrap()["runs"], 0);
+        #[cfg(unix)]
+        for r in ["2020-03-01_100000", "2020-01-01_100000", "2020-02-01_100000", "2019-01-01_100000"] {
+            std::fs::File::open(site.join(r)).unwrap().set_modified(SystemTime::now() - Duration::from_secs(400 * 86400)).unwrap();
+        }
+        let p = old(90, false).unwrap();
+        assert_eq!(p["logs"], 1);
+        assert!(log_old.is_file() && gone.is_file(), "a preview deletes nothing");
+        let r = old(90, true).unwrap();
+        assert_eq!(p, r, "the preview tells what is deleted");
+        assert!(newest.is_file() && used.is_file() && nested.is_file() && log_new.is_file() && audit.is_file() && !log_old.exists());
+        #[cfg(unix)]
+        assert!(!gone.parent().unwrap().exists());
+        assert!(old(1, false).is_err() && old(-5, true).is_err());
+        assert!(!util::b(&setting().unwrap(), "auto"), "off until switched on");
+        let _ = std::fs::remove_dir_all(&site);
+    }
     #[test]
     fn whole_ip() {
         assert!(super::has_ip("x 10.0.0.1 y", "10.0.0.1"));
