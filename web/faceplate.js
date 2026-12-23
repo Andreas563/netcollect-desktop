@@ -269,14 +269,15 @@ function fpLayout(ports, r = {}, u = 1) {
  * -> [{ member, w, h, body, title, source: 'model' | 'generic', ports: [{ key, keys, n, k, x, y, w, h, top, half }], blocks }]
  */
 function fpBuild(d) {
+  const box = d.kind === 'firewall' || d.kind === 'router';   // no library for these: always generic, WAN / DMZ ports apart
   const found = {};   // member -> [{ key, n, mid, t, k }]
-  for (const [key, o] of Object.entries(d.keys || {})) { const q = fpKey(key); if (q && q.n < 200) (found[q.m] ||= []).push({ ...q, key, k: fpConn(o, q.t), o }); }
-  const ti = fpFind([d.model, d.name]), T = ti >= 0 ? fpTemplate(ti) : null;
+  for (const [key, o] of Object.entries(d.keys || {})) { const w = box && key.match(/^(wan|dmz|x)-?(\d{1,2})$/i), q = w ? { m: '1', mid: w[1].toLowerCase(), n: +w[2], t: '' } : fpKey(key); if (q && q.n < 200) (found[q.m] ||= []).push({ ...q, key, k: fpConn(o, q.t), o }); }
+  const ti = box ? -1 : fpFind([d.model, d.name]), T = ti >= 0 ? fpTemplate(ti) : null;
   let members = Object.keys(found);
   // chassis with lettered line cards (A1, B24 ...): one panel per card
   if (!T && members.length === 1) { const l = found[members[0]]; if (l.length && l.every(p => /[a-l]/.test(p.mid))) { delete found[members[0]]; for (const p of l) (found[p.mid.toUpperCase()] ||= []).push({ ...p, mid: '' }); members = Object.keys(found); } }
   for (const m of (d.members || []).map(String)) if (!members.includes(m) && T) members.push(m);
-  if (!members.length) { if (T) members = ['1']; else return []; }
+  if (!members.length) members = ['1'];
   members.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   return members.slice(0, 16).map(m => {
     const app = found[m] || [], used = new Set(); let list = null, rule, source = 'model', u = 1, title = '';
@@ -299,10 +300,12 @@ function fpBuild(d) {
     const rest = app.filter(a => !used.has(a));
     if (!list) {   // unknown model: what the switch reports, filled up to the port count in the model name
       source = 'generic'; rule = { body: FP_BODY[d.vendor] || '#4a5058' }; title = d.name || d.model || '';
-      const mainMid = Object.entries(rest.reduce((c, a) => (c[a.mid] = (c[a.mid] || 0) + 1, c), {})).sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
+      const mainMid = Object.entries(rest.filter(a => !/^(wan|dmz|x)$/.test(a.mid)).reduce((c, a) => (c[a.mid] = (c[a.mid] || 0) + 1, c), {})).sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
       const txt = `${d.model || ''} ${d.name || ''}`.toUpperCase(), cnt = [...txt.matchAll(/(?:^|[^\d])(8|12|16|24|32|48)(?=X?G|[TPSFUXYQ]|\b)([A-Z]*)/g)][0] || txt.match(/FORTISWITCH-?[A-Z]?\d(08|24|48)([A-Z]?)/)?.map((x, i) => i === 2 ? 'T' : x);
       const own = rest.filter(a => a.mid === mainMid), min = own.some(a => a.n === 0) ? 0 : 1, most = own.length ? Math.max(...own.map(a => a.n)) : 0;
-      const n = Math.max(cnt ? +cnt[1] : 0, most > 48 && most <= 56 ? 48 : most > 24 && most <= 28 ? 24 : 0), sfpMain = cnt && /^(S|F|X$|Y|SFP|XG$)/.test(cnt[2] || '') && !/^XGT/.test(cnt[2]);
+      // hardly any port known (not collected, only seen by a neighbour): fill up to a common size
+      const few = app.length < 8 && !(cnt && !box) ? (box ? 8 : most > 24 ? 48 : 24) : 0;
+      const n = Math.max(cnt && !box ? +cnt[1] : 0, few, most > 48 && most <= 56 ? 48 : most > 24 && most <= 28 ? 24 : 0), sfpMain = cnt && /^(S|F|X$|Y|SFP|XG$)/.test(cnt[2] || '') && !/^XGT/.test(cnt[2]);
       list = [];
       for (let i = min; i < Math.max(n + min, most + 1); i++) {
         const as = own.filter(a => a.n === i); if (!as.length && i >= n + min) continue;
@@ -370,12 +373,12 @@ function fpKeys(S) {
 const FP_CACHE = new Map();
 /** panels of a device; kept until its model or ports change */
 function fpOf(S) {
-  if (S.kind && S.kind !== 'switch') return [];
+  if (S.kind === 'ap') return [];
   return tickMemo('fp|' + S.id, () => {
     const keys = fpKeys(S), name = modelName(S), st = S.data?.stack?.members || null;
-    const sig = [S.model, name, S.vendor, st, Object.entries(keys).map(([k, o]) => k + (o.type || '') + (o.xcvr || '') + (o.fiber ? 1 : '') + (o.link === 'up' ? 1 : '')).join()].join('|');
+    const sig = [S.kind, S.model, name, S.vendor, st, Object.entries(keys).map(([k, o]) => k + (o.type || '') + (o.xcvr || '') + (o.fiber ? 1 : '') + (o.link === 'up' ? 1 : '')).join()].join('|');
     const c = FP_CACHE.get(S.id); if (c && c.sig === sig) return c.v;
-    let v = []; try { v = fpBuild({ vendor: S.vendor, model: S.model, name, keys, members: st }); } catch (e) { console.error(e); }   // never let a panel stop the drawing
+    let v = []; try { v = fpBuild({ kind: S.kind || 'switch', vendor: S.vendor, model: S.model, name, keys, members: st }); } catch (e) { console.error(e); }   // never let a panel stop the drawing
     if (FP_CACHE.size > 3000) FP_CACHE.clear();
     FP_CACHE.set(S.id, { sig, v }); return v;
   });
