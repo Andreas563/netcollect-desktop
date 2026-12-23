@@ -89,12 +89,17 @@ test('customer report: a valid PDF without secrets or commands, addresses can be
   assert.deepStrictEqual(await p.evaluate(() => [ui.tab, P.settings.theme ?? null]), ['export', null]); await end();
 });
 /** stands in for api.anthropic.com: keeps the requests and answers as a stream */
-function fakeClaude(p) {
+function fakeAI(p) {
   const got = [], F = { got, status: 200, delay: 0, answer: null };
   const srv = require('http').createServer((q, a) => { let b = ''; q.on('data', d => { b += d; }); q.on('end', async () => {
     got.push({ url: q.url, headers: q.headers, raw: b, body: JSON.parse(b) }); await sleep(F.delay);
     if (F.status !== 200) { a.writeHead(F.status, { 'content-type': 'application/json' }); return a.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'no' } })); }
+    if (F.status === 200 && F.redirect) { a.writeHead(307, { location: F.redirect }); return a.end(); }
     a.writeHead(200, { 'content-type': 'text/event-stream' }); const ev = o => a.write(`event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`), text = JSON.stringify(F.answer);
+    if (q.url === '/v1/responses') { // OpenAI and Grok
+      ev({ type: 'response.created', response: { status: 'in_progress' } }); ev({ type: 'response.output_text.delta', delta: text });
+      ev({ type: 'response.completed', response: { status: 'completed', model: JSON.parse(b).model, output: [{ type: 'reasoning', summary: [] }, { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }], usage: { input_tokens: 10, output_tokens: 500 } } }); return a.end();
+    }
     ev({ type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-6', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } } });
     ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
     for (let i = 0; i < text.length; i += 400) ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: text.slice(i, i + 400) } });
@@ -102,11 +107,11 @@ function fakeClaude(p) {
   F.ready = new Promise(ok => srv.listen(p, '127.0.0.1', ok)); F.stop = () => srv.close(); return F;
 }
 test('AI report: only the shown summary is sent, without names, addresses or the key on the page', async () => {
-  const F = fakeClaude(27899); await F.ready; process.env.NC_AI_TEST_HOST = 'http://127.0.0.1:27899'; const { A, p, shut, end } = await open(); delete process.env.NC_AI_TEST_HOST;
+  const F = fakeAI(27899); await F.ready; process.env.NC_AI_TEST_HOST = 'http://127.0.0.1:27899'; const { A, p, shut, end } = await open(); delete process.env.NC_AI_TEST_HOST;
   const KEY = 'sk-ant-api03-e2e-test-key-000000', noCode = []; p.on('console', m => { if (/no code for/.test(m.text())) noCode.push(m.text()); });
   await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); await p.evaluate(() => { site().name = 'Acme Hospital'; go('export'); }); await p.click('[data-do=aireport]');
   // without a key there is only the key field, and the program refuses to send
-  await p.fill('#aiKey', 'nonsense'); await p.click('#aiKeySave'); await p.waitForSelector('.toast.err'); await assert.rejects(A.api('/api/ai', { action: 'run', input: {}, sha: '' }));
+  assert.strictEqual(await p.locator('#aiKey').count(), 0, 'first choose a service'); await p.click('[data-ai=claude]'); await p.fill('#aiKey', 'nonsense'); await p.click('#aiKeySave'); await p.waitForSelector('.toast.err'); await assert.rejects(A.api('/api/ai', { action: 'run', provider: 'claude', input: {}, sha: '' }));
   await p.fill('#aiKey', KEY); await p.click('#aiKeySave'); await p.waitForSelector('#aiPreview'); if (OUT) await p.screenshot({ path: `${OUT}/ai-form.png` });
   const host = await p.evaluate(() => siteSw().find(x => x.data?.version && x.ip).hostname); await p.check('[name=aiLen][value="1"]'); await p.fill('#aiNote', `Acme Hospital, core ${host} on 10.9.8.7, only at night`);
   await p.click('#aiPreview'); const text = await p.locator('#aiText').innerText(); assert.strictEqual(F.got.length, 0, 'the preview sends nothing'); if (OUT) await p.screenshot({ path: `${OUT}/ai-preview.png` });
@@ -122,10 +127,42 @@ test('AI report: only the shown summary is sent, without names, addresses or the
   assert.strictEqual(await p.locator('#aiReport img').count(), 0); assert(!(await p.content()).includes(KEY) && !JSON.stringify(await A.api('/api/ai')).includes(KEY) && !A.log().includes(KEY)); assert(!fs.readFileSync(path.join(A.dir, 'local', 'ai.json')).includes(KEY.slice(0, 12)), 'the key is sealed on disk');
   await p.click('#aiPdf'); const dl = path.join(A.dir, 'data', 'downloads'); for (let i = 0; i < 40 && !fs.existsSync(dl); i++) await sleep(200); await sleep(500); const f = path.join(dl, fs.readdirSync(dl)[0]), pdf = fs.readFileSync(f, 'latin1'); assert(pdf.startsWith('%PDF-1.4') && pdf.includes('Turn off Telnet') && !pdf.includes(KEY)); if (OUT) fs.copyFileSync(f, `${OUT}/ai-report.pdf`);
   // a refused key, a changed text and a cancelled report leave the old report alone
-  const again = async () => { await p.click('#aiNewBtn'); await p.click('#aiPreview'); await p.locator('.modal-bg .btn.primary').click(); }; F.status = 401; F.delay = 0; await again(); await p.waitForFunction(() => [...document.querySelectorAll('.toast.err')].some(x => /refused the API key/.test(x.innerText)));
+  const again = async () => { await p.click('#aiNewBtn'); await p.click('#aiPreview'); await p.locator('.modal-bg .btn.primary').click(); }; F.status = 401; F.delay = 0; await again(); await p.waitForFunction(() => [...document.querySelectorAll('.toast.err')].some(x => /refused the key/.test(x.innerText)));
   F.status = 200; F.delay = 4000; await again(); await p.click('#aiCancel'); await sleep(500); assert.strictEqual((await A.api('/api/ai')).phase, 'idle'); assert(await p.locator('#aiReport').isVisible());
-  const n = F.got.length; await assert.rejects(A.api('/api/ai', { action: 'run', sha: '0'.repeat(64), input: { long: false, vlans: 0, devices: [{ id: 'SW1', type: '', model: '', software: '', spanning_tree: '', root_bridge: false, read: true }], findings: [] } }), /changed/); assert.strictEqual(F.got.length, n);
-  await p.click('#aiNewBtn'); await p.click('#aiKeyDel'); await p.locator('.modal-bg .btn', { hasText: 'Remove' }).click(); await p.waitForSelector('#aiKeyCard'); assert(!fs.existsSync(path.join(A.dir, 'local', 'ai.json'))); F.stop(); await end();
+  const n = F.got.length; await assert.rejects(A.api('/api/ai', { action: 'run', provider: 'claude', sha: '0'.repeat(64), input: { long: false, vlans: 0, devices: [{ id: 'SW1', type: '', model: '', software: '', spanning_tree: '', root_bridge: false, read: true }], findings: [] } }), /changed/); assert.strictEqual(F.got.length, n);
+  await p.click('#aiNewBtn'); await p.click('#aiKeyDel'); await p.locator('.modal-bg .btn', { hasText: 'Remove' }).click(); await p.waitForSelector('#aiKeyCard'); assert.strictEqual(await p.locator('#aiPreview').count(), 0); assert((await A.api('/api/ai')).providers.every(x => !x.hasKey)); F.stop(); await end();
+});
+test('AI report: OpenAI, Grok and Copilot get the same text, and each only its own key', async () => {
+  const F = fakeAI(27898), H = 'http://127.0.0.1:27898', bin = fs.mkdtempSync(path.join(require('os').tmpdir(), 'nc-cop-')), PATH0 = process.env.PATH; await F.ready;
+  // stands in for GitHub's program: writes down how it was started and answers with words around the JSON
+  fs.writeFileSync(path.join(bin, 'copilot'), `#!/usr/bin/env node
+const fs = require('fs'), d = ${JSON.stringify(bin)}; fs.writeFileSync(d + '/got.json', JSON.stringify({ args: process.argv.slice(2), env: process.env, cwd: process.cwd(), files: fs.readdirSync('.'), text: fs.readFileSync(0, 'utf8') }));
+if (fs.existsSync(d + '/fail')) { console.error('Error: Authentication token found but could not be validated.'); process.exit(1); }
+console.log('Here it is:\\n\`\`\`json\\n' + fs.readFileSync(d + '/answer.json', 'utf8') + '\\n\`\`\`');\n`, { mode: 0o755 });
+  Object.assign(process.env, { NC_AI_TEST_HOST: H, PATH: bin + ':' + PATH0, OPENAI_API_KEY: 'from-the-pc', GH_TOKEN: 'from-the-pc' }); const { A, p, shut, end } = await open(); for (const k of ['NC_AI_TEST_HOST', 'OPENAI_API_KEY', 'GH_TOKEN']) delete process.env[k]; process.env.PATH = PATH0;
+  const KEYS = { openai: 'sk-proj-e2e-openai-key-0000', grok: 'xai-e2e-grok-key-000000000', copilot: 'github_pat_e2e_copilot_0000' }, MODEL = { openai: 'gpt-6.2-sol', grok: 'grok-4.7' }, texts = [];
+  await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); await p.evaluate(() => go('aireport'));
+  await p.waitForSelector('[data-ai]'); assert.strictEqual(await p.locator('[data-ai]').count(), 4); if (OUT) await p.screenshot({ path: `${OUT}/ai-choose.png` });
+  F.answer = { overall: 'fair', summary: 'SW1 is fine.', strengths: [], recommendations: [{ area: 'security', priority: 'high', title: 'Use SSH only', why: 'x', steps: [], risk: '', effort: 'small', checks: [], devices: ['SW1'] }], next_steps: [], gaps: [] }; fs.writeFileSync(path.join(bin, 'answer.json'), JSON.stringify(F.answer));
+  const seen = k => p.waitForFunction(m => (site().ai || {}).service === m && document.querySelector('#aiReport'), k, { timeout: 20000 }).catch(async e => { throw Error(`${k}: ${JSON.stringify(await A.api('/api/ai'))}\n${e.message}`); });
+  for (const [k, name] of [['openai', 'OpenAI'], ['grok', 'Grok'], ['copilot', 'GitHub Copilot']]) {
+    if (k !== 'openai') await p.click('#aiNewBtn');
+    await p.click(`[data-ai=${k}]`); await p.waitForFunction(n => document.querySelector('#aiKeyCard')?.innerText.includes(n), name); assert.strictEqual(await p.locator('#aiPreview').count(), 0, 'nothing works without the key of this service');
+    await assert.rejects(A.api('/api/ai', { action: 'key', provider: k, key: 'sk-ant-api03-key-of-another-service' })); if (OUT) await p.screenshot({ path: `${OUT}/ai-key-${k}.png` });
+    await p.fill('#aiKey', KEYS[k]); await p.click('#aiKeySave'); await p.click('#aiPreview'); await p.waitForSelector('#aiText'); texts.push(await p.locator('#aiText').innerText()); if (OUT) await p.screenshot({ path: `${OUT}/ai-preview-${k}.png` });
+    await p.locator('.modal-bg .btn.primary').click(); await seen(name); assert((await p.locator('#aiReport').innerText()).includes('Use SSH only'));
+  }
+  assert(texts[0].length > 200 && texts.every(t => t === texts[0])); assert.strictEqual(F.got.length, 2, 'Copilot does not use the other addresses');
+  const flat = t => t.replace(/\s+/g, ' ').trim(); ['openai', 'grok'].forEach((k, i) => { const g = F.got[i], b = g.body; assert.strictEqual(g.url, '/v1/responses'); assert.strictEqual(g.headers.authorization, 'Bearer ' + KEYS[k]); assert.strictEqual(b.model, MODEL[k]); assert.strictEqual(b.store, false); assert.strictEqual(flat(b.input[1].content), flat(texts[0])); assert(b.text.format.strict && !b.tools); });
+  const c = JSON.parse(fs.readFileSync(path.join(bin, 'got.json'))), all = JSON.stringify(c); assert.strictEqual(c.env.COPILOT_GITHUB_TOKEN, KEYS.copilot); assert(c.args.includes('--available-tools=') && !c.args.join().includes('github_pat_')); assert.deepStrictEqual(c.files, []); assert(!all.includes('from-the-pc') && c.env.HOME !== process.env.HOME && flat(c.text).includes(flat(texts[0])));
+  assert(!fs.existsSync(path.dirname(c.cwd)), 'the folder of Copilot is deleted'); for (const k in KEYS) for (const j in KEYS) if (k !== j) assert(!(j === 'copilot' ? all : F.got.find(g => g.body.model === MODEL[j]).raw + JSON.stringify(F.got.find(g => g.body.model === MODEL[j]).headers)).includes(KEYS[k]), `${j} got the key of ${k}`);
+  const page = await p.content(), st = JSON.stringify(await A.api('/api/ai')), disk = fs.readFileSync(path.join(A.dir, 'local', 'ai.json'), 'latin1'); for (const x of Object.values(KEYS)) assert(![page, st, disk, A.log()].some(t => t.includes(x)), 'a key is only in the vault');
+  // a refused token, a redirect and another model
+  const send = async () => { await p.click('#aiNewBtn'); await p.click('#aiPreview'); await p.locator('.modal-bg .btn.primary').click(); }, err = re => p.waitForFunction(r => [...document.querySelectorAll('.toast.err')].some(x => new RegExp(r).test(x.innerText)), re);
+  fs.writeFileSync(path.join(bin, 'fail'), ''); await send(); await err('did not accept the token, or');
+  await p.click('#aiNewBtn'); await p.click('[data-ai=grok]'); await p.waitForFunction(() => /Grok key saved/.test(document.querySelector('#aiKeyNew')?.closest('p').innerText)); await p.click('#aiModelSet'); await p.fill('#aiModelIn', 'grok-next'); await p.locator('.modal-bg .btn.primary').click(); await p.waitForFunction(() => /grok-next/.test(document.querySelector('#aiKeyNew')?.closest('p').innerText));
+  F.redirect = H + '/elsewhere'; await p.click('#aiPreview'); await p.locator('.modal-bg .btn.primary').click(); await err('answered 307'); assert.strictEqual(F.got.length, 3); assert.strictEqual(F.got[2].body.model, 'grok-next', 'and the redirect was not followed');
+  F.stop(); await end(); fs.rmSync(bin, { recursive: true, force: true });
 });
 test('importing the same files again changes nothing', async () => {
   const { p, shut, end } = await open(); const imp = async () => { await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); return p.evaluate(() => [P.switches.length, P.links.length, JSON.stringify(sugCounts())].join(' / ')); }; const a = await imp(); assert.strictEqual(await imp(), a); await end();

@@ -75,12 +75,20 @@ With a vault passphrase the project itself is encrypted with it, so NETCOLLECT a
 
 **Customer report:** *Export → Customer report (PDF)…* makes a PDF of one site (`web/report.js`, written by `web/pdf.js` without a library). It holds no configurations, commands or logins, and addresses and serial numbers can be left out. The file itself is not encrypted.
 
-**AI report:** *Devices → AI report* lets Claude (Anthropic) write recommendations for one site, short or long, about security hardening, optimisation, best practice and lifecycle (`web/ai.js`, `src-tauri/src/core/ai.rs`). It is off until you save your own Claude API key, which is sealed by the vault; Anthropic bills that key's account.
+**AI report:** *Devices → AI report* lets an AI service write recommendations for one site, short or long, about security hardening, optimisation, best practice and lifecycle (`web/ai.js`, `src-tauri/src/core/ai.rs`). It does nothing until you choose a service and save your own key for it. Keys are sealed by the vault, and each key is sent to its own service only.
 
-- **Sent:** the type, model, software version and spanning-tree mode of each device under a made-up id (SW1, SW2…), the number of VLANs, which checks found something on which device, and your own note. The exact text is shown first, and only that text can be sent. It goes to `api.anthropic.com` only.
+| Service | Key | Standard model | Data at the service |
+|---|---|---|---|
+| Claude | Anthropic API key (`sk-ant-…`) | `claude-opus-5-6` | kept 30 days |
+| OpenAI | API key (`sk-…`) | `gpt-6.2-sol` | logs against abuse up to 30 days, no training by default |
+| Grok | xAI API key | `grok-4.7` | kept 30 days, no training without permission |
+| GitHub Copilot | fine-grained token with only the account permission *Copilot Requests* | `auto` | Free, Pro and Pro+ can be used for training unless switched off at github.com/settings/copilot |
+
+- **Sent:** the type, model, software version and spanning-tree mode of each device under a made-up id (SW1, SW2…), the number of VLANs, which checks found something on which device, and your own note. The exact text is shown first, and only that text can be sent, to the service and model that were shown.
 - **Never sent:** configurations, commands, logins, names, IP and MAC addresses, serial numbers. Known names and all addresses are also taken out of your note.
 - **The answer** is shown as text, with real names put back on this PC. Advice without a measured finding is marked as general. Nothing from it can reach a switch or the install wizard.
-- Anthropic keeps requests for a limited time (30 days for the model that is used, Claude Opus 5.6). If its safety filter declines a request by mistake, another Claude model answers in the same call.
+- **Copilot** has no ordinary API, so its official program must be installed (`winget install GitHub.Copilot`). It is started for one answer, without tools, in an empty temporary folder, without your own Copilot settings. It adds its own instructions, the date, the type of operating system and the name of that folder. Microsoft 365 Copilot is a different product and is not supported.
+- The model name can be changed under *Model*, because services replace their models. If Claude's safety filter declines a request by mistake, another Claude model answers in the same call.
 - Building needs Rust 1.94.1 or newer.
 
 **The page:** everything a switch reports (names, descriptions, LLDP texts) is treated as text. The page is also served with a policy that runs only its own two script blocks (a new code per start), so inline handlers do not work: buttons use `data-do="name"` (the list `DO` in `web/app2.js`).
