@@ -52,7 +52,12 @@ assert(F.source === 'generic' && F.ports.filter(p => p.k === 'c').length === 24 
 assert.strictEqual(one('FortiSwitch-248D', { keys: { port1: {}, port49: {} } }).ports.length, 49, 'port count from the model name');
 L = fpBuild({ vendor: 'aruba', model: 'J9850A', name: '5406R', keys: { ...ifs(i => 'a' + i, 24), ...ifs(i => 'b' + i, 8) }, members: null });
 assert.deepStrictEqual(L.map(x => [x.member, x.ports.filter(p => p.key).length]), [['A', 24], ['B', 8]], 'chassis: one panel per line card');
-assert.deepStrictEqual(fpBuild({ vendor: '', model: '', name: '', keys: { vlan1: {}, mgmt: {} }, members: null }), [], 'nothing known: no panel');
+// hardly anything known: still a panel, filled up to a common size, and the known port is on it
+for (const [o, n] of [[{ keys: {} }, 24], [{ keys: { vlan1: {}, mgmt: {} } }, 24], [{ keys: { 'gi1/0/3': {} } }, 24], [{ keys: { 'gi1/0/47': {} } }, 48], [{ kind: 'firewall', keys: {} }, 8], [{ kind: 'router', keys: { 'gi0/1': {} } }, 8]]) {
+  F = one('', o); assert(F.source === 'generic' && F.ports.length === n, JSON.stringify(o) + ' ' + F.ports.length);
+}
+assert(at(one('', { keys: { 'gi1/0/3': {} } }), 3).key === 'gi1/0/3');
+F = one('FortiGate-60F', { kind: 'firewall', keys: { wan1: {}, port1: {} } }); assert.deepStrictEqual(F.ports.filter(p => p.key).map(p => p.key).sort(), ['port1', 'wan1'], 'WAN and LAN port 1 are two sockets');
 
 // ---------- drawing ----------
 F = one('JL667A', { keys: ifs(i => '1/1/' + i, 52) });

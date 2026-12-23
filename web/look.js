@@ -412,6 +412,7 @@ function nodeSvg(S, o) {
   const lines = nodeLines(S, I);
   const x = S.x - W / 2, y = S.y - H / 2, ix = (W - ICON_W) / 2;
   const st = S.data?.stack, mc = S.data?.mclag;
+  const noIcon = !!fpBox(S)[1], top = boxTop(S), by = top - (noIcon && stackHead(S) ? 14 : 9);   // by: badges on the top edge, higher where a header line is
   const vcol = null;   // no vendor colours on device icons
   const ic = tileIcon(kind, vcol, !!S.data?.l3?.isL3);
   const iconSvg = st && kind === 'switch' ? stackIcon(st.count, vcol) : ic.svg;
@@ -419,31 +420,35 @@ function nodeSvg(S, o) {
   if (isRoot && badgeOn('bRoot')) right.push(['ROOT', '#e3a83f', 'Root bridge of ' + (o.instId || 'the instance')]);
   if (badgeOn('bUnsaved') && typeof cfgState === 'function' && cfgState(S) === 'diff') right.push(['NOT SAVED', '#e5574f', 'Running-config differs from the startup-config – changes are lost at reboot (write memory)']);
   if (I?.tcCount >= 1000 && badgeOn('bTc')) right.push([fmtK(I.tcCount), I.tcCount >= 10000 ? '#e5574f' : '#c98a2b', `${fmtN(I.tcCount)} topology changes`]);
-  let rx = W + 6; const rightSvg = right.map(([t, c, ti]) => { rx -= t.length * 6.6 + 14; return nodeBadge(rx, LABEL_Y - 9, t, c, ti); }).join('');
-  let tx = ix + ICON_W + 5; const tagSvg = nodeTags(S).map(([t, c, ti]) => { const s2 = nodeBadge(tx, 4, t, c, ti); tx += tagW(t) + 4; return s2; }).join('');
+  let rx = W + 6; const rightSvg = right.map(([t, c, ti]) => { rx -= t.length * 6.6 + 14; return nodeBadge(rx, by, t, c, ti); }).join('');
   const bad = badgeOn('bIf') ? ifBad(S) : [], dr = badgeOn('bClock') ? driftInfo(S) : null;
+  // with a front panel there is no icon: the tags sit on the top edge, after the warning count; the header line already says STACK
+  let tx = noIcon ? (bad.length ? String(bad.length).length * 7 + 22 : 8) : ix + ICON_W + 5;
+  const tagSvg = nodeTags(S).filter(([t]) => !noIcon || !/^STACK/.test(t)).map(([t, c, ti]) => { const s2 = nodeBadge(tx, noIcon ? by : 4, t, c, ti); tx += tagW(t) + 4; return s2; }).join('');
   // stacks and MC-LAG members get a coloured frame and a header line so they stand out
   const frame = st ? '#4fb3e8' : mc ? '#b79cf0' : null;
   const head = st ? `STACK · ${st.count} members (${st.tech})` : mc ? `STACK · ${mc.type}${mc.role ? ' ' + mc.role : ''}` : '';
   const hy = head ? 15 : 0, fh = fpBox(S)[1];   // fh: height of the front panels at the bottom of the box
   return `<g class="nd" data-node="${S.id}" transform="translate(${x},${y})" style="cursor:${ui.linkMode ? 'crosshair' : 'pointer'}" ${findDim(S) ? 'opacity=".18"' : S.stub ? 'opacity=".85"' : ''}>
     <defs>${ic.defs}</defs>
-    ${frame ? `<rect x="-4" y="${LABEL_Y - 4}" width="${W + 8}" height="${H - LABEL_Y + 8}" rx="10" fill="none" stroke="${frame}" stroke-width="2" opacity=".85"/>` : ''}
-    ${isSel ? `<rect x="-4" y="${LABEL_Y - 4}" width="${W + 8}" height="${H - LABEL_Y + 8}" rx="10" fill="none" stroke="#3fb6a8" stroke-opacity=".3" stroke-width="3"/>` : ''}
-    <rect class="box" x="0" y="${LABEL_Y}" width="${W}" height="${H - LABEL_Y}" rx="7" fill="${fill}" stroke="${frame && !isSel ? frame : stroke}" stroke-width="${isSel || isRoot || frame ? 2 : 1.1}" ${S.stub ? 'stroke-dasharray="5 4"' : ''} ${shadow && !S.stub ? 'filter="url(#ndShadow)"' : ''}/>
-    ${accent ? `<rect x="3.5" y="${LABEL_Y + 6 + hy}" width="3" height="${Math.max(8, H - LABEL_Y - 12 - hy)}" rx="1.5" fill="${accent}"/>` : ''}
-    ${head ? `<path d="M0 ${LABEL_Y + 7}a7 7 0 0 1 7-7H${W - 7}a7 7 0 0 1 7 7V${LABEL_Y + hy}H0Z" fill="${frame}" opacity=".9"/><text x="${W / 2}" y="${LABEL_Y + 11}" text-anchor="middle" font-size="9.5" font-weight="800" fill="#0e1318">${esc(head)}</text>` : ''}
-    <g transform="translate(${ix},0)">${iconSvg}</g>
-    <text x="${W / 2}" y="${LABEL_Y + 18 + hy}" text-anchor="middle" font-size="12.5" font-weight="700" fill="${th.text}">${esc(lines[0])}</text>
-    ${lines.slice(1).map((l, i) => `<text x="${W / 2}" y="${LABEL_Y + 33 + hy + i * 14}" text-anchor="middle" font-size="${i ? 10 : 10.5}" fill="${i ? th.sub2 : th.sub}">${esc(l)}</text>`).join('')}
+    ${frame ? `<rect x="-4" y="${top - 4}" width="${W + 8}" height="${H - top + 8}" rx="10" fill="none" stroke="${frame}" stroke-width="2" opacity=".85"/>` : ''}
+    ${isSel ? `<rect x="-4" y="${top - 4}" width="${W + 8}" height="${H - top + 8}" rx="10" fill="none" stroke="#3fb6a8" stroke-opacity=".3" stroke-width="3"/>` : ''}
+    <rect class="box" x="0" y="${top}" width="${W}" height="${H - top}" rx="7" fill="${fill}" stroke="${frame && !isSel ? frame : stroke}" stroke-width="${isSel || isRoot || frame ? 2 : 1.1}" ${S.stub ? 'stroke-dasharray="5 4"' : ''} ${shadow && !S.stub ? 'filter="url(#ndShadow)"' : ''}/>
+    ${accent ? `<rect x="3.5" y="${top + 6 + hy}" width="3" height="${Math.max(8, H - top - 12 - hy)}" rx="1.5" fill="${accent}"/>` : ''}
+    ${head ? `<path d="M0 ${top + 7}a7 7 0 0 1 7-7H${W - 7}a7 7 0 0 1 7 7V${top + hy}H0Z" fill="${frame}" opacity=".9"/><text x="${W / 2}" y="${top + 11}" text-anchor="middle" font-size="9.5" font-weight="800" fill="#0e1318">${esc(head)}</text>` : ''}
+    ${noIcon ? '' : `<g transform="translate(${ix},0)">${iconSvg}</g>`}
+    <text x="${W / 2}" y="${top + 18 + hy}" text-anchor="middle" font-size="12.5" font-weight="700" fill="${th.text}">${esc(lines[0])}</text>
+    ${lines.slice(1).map((l, i) => `<text x="${W / 2}" y="${top + 33 + hy + i * 14}" text-anchor="middle" font-size="${i ? 10 : 10.5}" fill="${i ? th.sub2 : th.sub}">${esc(l)}</text>`).join('')}
     ${fpNodeSvg(S, W, H - fh, th)}
     ${tagSvg}${rightSvg}
-    ${bad.length ? `<g transform="translate(-8,${LABEL_Y - 9})"><rect width="${String(bad.length).length * 7 + 26}" height="17" rx="8.5" fill="${bad.some(q => q.sev === 'crit') ? '#e5574f' : '#c98a2b'}"/><text x="${(String(bad.length).length * 7 + 26) / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⚠ ${bad.length}</text><title>${bad.length} interface(s) need attention</title></g>` : ''}
+    ${bad.length ? `<g transform="translate(-8,${by})"><rect width="${String(bad.length).length * 7 + 26}" height="17" rx="8.5" fill="${bad.some(q => q.sev === 'crit') ? '#e5574f' : '#c98a2b'}"/><text x="${(String(bad.length).length * 7 + 26) / 2}" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⚠ ${bad.length}</text><title>${bad.length} interface(s) need attention</title></g>` : ''}
     ${badgeOn('bPing') && S.ip && PING[S.ip] ? `<circle cx="${W - 10}" cy="${H - 10 - fh}" r="4.5" fill="${PING[S.ip].ms >= 0 ? '#3fcf8e' : '#e5574f'}" stroke="${th.canvas}" stroke-width="1.5"><title>${PING[S.ip].ms >= 0 ? 'Ping ' + PING[S.ip].ms + ' ms' : 'No ping reply'} (${new Date(PING[S.ip].t).toLocaleTimeString()})</title></circle>` : ''}
     ${dr?.bad ? `<g transform="translate(-8,${H - 9 - fh - (fh ? 9 : 0)})"><rect width="58" height="17" rx="8.5" fill="#e5574f"/><text x="29" y="12.5" text-anchor="middle" font-size="10" font-weight="800" fill="#0e1318">⏱ CLOCK</text><title>Clock is ${fmtSec(dr.sec).trim()} off</title></g>` : ''}
     <title>${esc(S.hostname)}${S.ip ? '\n' + esc(S.ip) : ''}${st ? `\nStack (${st.tech}): ${st.count} members` : ''}${mc ? `\nStack (${mc.type}${mc.role ? ' ' + mc.role : ''})${mcPeer(S) ? ' with ' + mcPeer(S).hostname : ''}` : ''}${I ? `\nRoot port: ${I.rootPort || (isRoot ? '(root)' : '–')}\nTC: ${fmtN(I.tcCount)}` : ''}</title>
   </g>`;
 }
+/** top edge of the box inside a device: below the icon, or just below the badges when the front panel replaces the icon */
+const boxTop = S => !fpBox(S)[1] ? LABEL_Y : stackHead(S) ? 14 : 9;
 const stackHead = S => S.data?.stack || S.data?.mclag ? 15 : 0;
 /** MC-LAG / VSX peer of a device in the same site (keepalive IP, management IP or LLDP on the ISL) */
 function mcPeer(S) {

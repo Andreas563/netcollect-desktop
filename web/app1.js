@@ -45,15 +45,15 @@ function nodeLines(S, I) {
   if ((col('notes') || (S.kind && S.kind !== 'switch')) && S.notes) lines.push(S.notes);
   return lines.filter((l, i) => i === 0 || l);
 }
-const nodeH = S => schemOn() ? SCHEM_H : apCompact(S) ? 36 : LABEL_Y + 26 + stackHead(S) + (nodeLines(S, inst(S)).length - 1) * 14 + fpBox(S)[1];
+const nodeH = S => schemOn() ? SCHEM_H : apCompact(S) ? 36 : boxTop(S) + 26 + stackHead(S) + (nodeLines(S, inst(S)).length - 1) * 14 + fpBox(S)[1];
 // width grows with the text so names are never cut off
 function nodeW(S) {
   if (schemOn()) return schemW(S);
   if (apCompact(S)) return 36;
   const L = nodeLines(S, inst(S));
   const st = S.data?.stack, mc = S.data?.mclag; const headW = st || mc ? 210 : 0;
-  // wide enough for the text, the stack header and the tags right of the icon
-  return Math.max(132, headW, fpBox(S)[0], Math.round(Math.max(L[0].length * 7.9, ...L.slice(1).map(l => l.length * 6.0)) + 26), ICON_W + 2 * (tagsWidth(S) + 8));
+  // wide enough for the text, the stack header and the tags (right of the icon, or on the top edge)
+  return Math.max(132, headW, fpBox(S)[0], Math.round(Math.max(L[0].length * 7.9, ...L.slice(1).map(l => l.length * 6.0)) + 26), fpBox(S)[1] ? tagsWidth(S) + 170 : ICON_W + 2 * (tagsWidth(S) + 8));
 }
 
 const fmtN = n => n == null ? '–' : Number(n).toLocaleString('en-US');
