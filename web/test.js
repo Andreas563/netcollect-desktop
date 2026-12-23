@@ -89,3 +89,4 @@ require('./test-vendors.js');
   assert(f.cfgText && f.cfgText.includes('set hostname'), 'running config is "show", not the full-configuration table');
   console.log('ok - FortiSwitch interface table view + allowed-vlans-all'); }
 require('./test-netbox.js');
+require('./test-ai.js');

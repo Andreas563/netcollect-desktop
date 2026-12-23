@@ -12,7 +12,7 @@ async function open(dir) {
 }
 const files = ['cisco', 'provision', 'cx-if', 'comware', 'comware5', 'forti', 'cisco-if', 'l3-ios', 'l3-nxos', 'juniper', 'extreme', 'voss', 'ciscosb', 'nxos'].map(x => path.join(SAMPLES, x + '.txt'));
 /** what the user sees on every page, without times that count by themselves */
-const snapshot = async (p, shut) => { const r = {}; for (const t of ['topology', 'switches', 'lldp', 'insights', 'baseline', 'history', 'stp', 'l3', 'export']) { await p.evaluate(t => go(t), t); await sleep(350); await shut(); r[t] = await p.evaluate(() => (document.querySelector('#nav').innerText + '\n' + document.querySelector('#main').innerText).replace(/\d+ (s|sec|min|h) ago|just now/g, 'T').replace(/\b\d\d?:\d\d(:\d\d)?\b/g, 'T')); } r.counts = JSON.stringify(await p.evaluate(() => sugCounts())); r.report = await p.evaluate(() => suggestionsMarkdown().replace(/Generated:.*/, '')); return r; };
+const snapshot = async (p, shut) => { const r = {}; for (const t of ['topology', 'switches', 'lldp', 'insights', 'baseline', 'aireport', 'history', 'stp', 'l3', 'export']) { await p.evaluate(t => go(t), t); await sleep(350); await shut(); r[t] = await p.evaluate(() => (document.querySelector('#nav').innerText + '\n' + document.querySelector('#main').innerText).replace(/\d+ (s|sec|min|h) ago|just now/g, 'T').replace(/\b\d\d?:\d\d(:\d\d)?\b/g, 'T')); } r.counts = JSON.stringify(await p.evaluate(() => sugCounts())); r.report = await p.evaluate(() => suggestionsMarkdown().replace(/Generated:.*/, '')); return r; };
 const same = (a, b, what) => { for (const k of Object.keys(a)) if (a[k] !== b[k]) { const x = a[k].split('\n'), y = b[k].split('\n'), i = x.findIndex((l, i) => l !== y[i]); assert.fail(`${what}: "${k}" differs at line ${i + 1}: "${x[i]}" / "${y[i]}"`); } };
 
 test('same numbers and reports after other pages, another site and a restart', async () => {
@@ -87,6 +87,45 @@ test('customer report: a valid PDF without secrets or commands, addresses can be
   assert(a.includes('/DCTDecode') && a.includes('Baseline check') && a.includes('Test \\(\\346\\370\\345\\) \\\\ co') && /10\.10\.0\.\d/.test(a)); assert(!/configure terminal|system-view|snmp-server|\bsecret\b|key cipher/i.test(a), 'no commands');
   const b = await make(false); assert(!b.includes('/DCTDecode')); assert.deepStrictEqual(b.split('\n').filter(l => / Tj ET$/.test(l) && /\(.*\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b.*\)/.test(l) && !/Release|NX-OS|EXOS|Junos/.test(l)), []);
   assert.deepStrictEqual(await p.evaluate(() => [ui.tab, P.settings.theme ?? null]), ['export', null]); await end();
+});
+/** stands in for api.anthropic.com: keeps the requests and answers as a stream */
+function fakeClaude(p) {
+  const got = [], F = { got, status: 200, delay: 0, answer: null };
+  const srv = require('http').createServer((q, a) => { let b = ''; q.on('data', d => { b += d; }); q.on('end', async () => {
+    got.push({ url: q.url, headers: q.headers, raw: b, body: JSON.parse(b) }); await sleep(F.delay);
+    if (F.status !== 200) { a.writeHead(F.status, { 'content-type': 'application/json' }); return a.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'no' } })); }
+    a.writeHead(200, { 'content-type': 'text/event-stream' }); const ev = o => a.write(`event: ${o.type}\ndata: ${JSON.stringify(o)}\n\n`), text = JSON.stringify(F.answer);
+    ev({ type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-6', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } } });
+    ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+    for (let i = 0; i < text.length; i += 400) ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: text.slice(i, i + 400) } });
+    ev({ type: 'content_block_stop', index: 0 }); ev({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 500 } }); ev({ type: 'message_stop' }); a.end(); }); });
+  F.ready = new Promise(ok => srv.listen(p, '127.0.0.1', ok)); F.stop = () => srv.close(); return F;
+}
+test('AI report: only the shown summary is sent, without names, addresses or the key on the page', async () => {
+  const F = fakeClaude(27899); await F.ready; process.env.NC_AI_TEST_HOST = 'http://127.0.0.1:27899'; const { A, p, shut, end } = await open(); delete process.env.NC_AI_TEST_HOST;
+  const KEY = 'sk-ant-api03-e2e-test-key-000000', noCode = []; p.on('console', m => { if (/no code for/.test(m.text())) noCode.push(m.text()); });
+  await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); await p.evaluate(() => { site().name = 'Acme Hospital'; go('export'); }); await p.click('[data-do=aireport]');
+  // without a key there is only the key field, and the program refuses to send
+  await p.fill('#aiKey', 'nonsense'); await p.click('#aiKeySave'); await p.waitForSelector('.toast.err'); await assert.rejects(A.api('/api/ai', { action: 'run', input: {}, sha: '' }));
+  await p.fill('#aiKey', KEY); await p.click('#aiKeySave'); await p.waitForSelector('#aiPreview'); if (OUT) await p.screenshot({ path: `${OUT}/ai-form.png` });
+  const host = await p.evaluate(() => siteSw().find(x => x.data?.version && x.ip).hostname); await p.check('[name=aiLen][value="1"]'); await p.fill('#aiNote', `Acme Hospital, core ${host} on 10.9.8.7, only at night`);
+  await p.click('#aiPreview'); const text = await p.locator('#aiText').innerText(); assert.strictEqual(F.got.length, 0, 'the preview sends nothing'); if (OUT) await p.screenshot({ path: `${OUT}/ai-preview.png` });
+  const rec = (priority, title, checks) => ({ area: 'security', priority, title, why: 'Because of <img src=x onerror=alert(1)> SW2.', steps: ['Turn it off on SW1.', 'Check the login.'], risk: 'You can lose access.', effort: 'small', checks, devices: ['SW1', 'SW2'] });
+  F.answer = { overall: 'poor', summary: 'SW1 needs attention.', strengths: ['Spanning tree runs.'], recommendations: [rec('low', 'Check the firmware', []), rec('high', 'Turn off Telnet', [text.match(/"check":"(\w+)"/)[1], 'made-up'])], next_steps: ['Start with SW1.'], gaps: ['Backups were not measured.'] };
+  F.delay = 1500; await p.locator('.modal-bg .btn.primary').click(); await p.waitForSelector('#aiBusy'); await p.waitForSelector('#aiReport', { timeout: 15000 }); if (OUT) await p.screenshot({ path: `${OUT}/ai-report.png`, fullPage: true });
+  const { url, headers, raw, body } = F.got[0]; assert.strictEqual(F.got.length, 1); assert(url.startsWith('/v1/messages')); assert(headers.authorization === 'Bearer ' + KEY || headers['x-api-key'] === KEY); assert.strictEqual(body.model, 'claude-opus-5-6'); assert(/LONG report/.test(raw));
+  const sent = body.messages[0].content, said = typeof sent === 'string' ? sent : sent.map(x => x.text).join(''); assert.strictEqual(said.replace(/\s+/g, ' ').trim(), text.replace(/\s+/g, ' ').trim(), 'what was shown is what was sent');
+  const priv = await p.evaluate(() => siteSw().flatMap(x => [x.hostname, x.ip, x.data?.serial]).filter(x => x && String(x).length > 3).map(String)); assert(priv.length > 20);
+  const data = said.slice(said.indexOf('The site:')).toLowerCase(); for (const x of [...priv, 'Acme', '10.9.8.7']) assert(!data.includes(x.toLowerCase()), `${x} was sent`); assert(data.includes('only at night')); assert(!/snmp-server|configure terminal|password-hash|\$1\$/.test(data));
+  assert.deepStrictEqual(noCode, [], 'findings without a code');
+  const rep = await p.locator('#aiReport').innerText(), names = await p.evaluate(() => [site().ai.names.SW1, site().ai.names.SW2]); assert(rep.includes(names[0] + ' needs attention') && rep.includes('<img src=x') && !rep.includes('made-up') && rep.indexOf('Turn off Telnet') < rep.indexOf('Check the firmware') && /general advice, not measured/.test(rep) && /found in this network/.test(rep) && rep.includes('Claude Opus 5.6'));
+  assert.strictEqual(await p.locator('#aiReport img').count(), 0); assert(!(await p.content()).includes(KEY) && !JSON.stringify(await A.api('/api/ai')).includes(KEY) && !A.log().includes(KEY)); assert(!fs.readFileSync(path.join(A.dir, 'local', 'ai.json')).includes(KEY.slice(0, 12)), 'the key is sealed on disk');
+  await p.click('#aiPdf'); const dl = path.join(A.dir, 'data', 'downloads'); for (let i = 0; i < 40 && !fs.existsSync(dl); i++) await sleep(200); await sleep(500); const f = path.join(dl, fs.readdirSync(dl)[0]), pdf = fs.readFileSync(f, 'latin1'); assert(pdf.startsWith('%PDF-1.4') && pdf.includes('Turn off Telnet') && !pdf.includes(KEY)); if (OUT) fs.copyFileSync(f, `${OUT}/ai-report.pdf`);
+  // a refused key, a changed text and a cancelled report leave the old report alone
+  const again = async () => { await p.click('#aiNewBtn'); await p.click('#aiPreview'); await p.locator('.modal-bg .btn.primary').click(); }; F.status = 401; F.delay = 0; await again(); await p.waitForFunction(() => [...document.querySelectorAll('.toast.err')].some(x => /refused the API key/.test(x.innerText)));
+  F.status = 200; F.delay = 4000; await again(); await p.click('#aiCancel'); await sleep(500); assert.strictEqual((await A.api('/api/ai')).phase, 'idle'); assert(await p.locator('#aiReport').isVisible());
+  const n = F.got.length; await assert.rejects(A.api('/api/ai', { action: 'run', sha: '0'.repeat(64), input: { long: false, vlans: 0, devices: [{ id: 'SW1', type: '', model: '', software: '', spanning_tree: '', root_bridge: false, read: true }], findings: [] } }), /changed/); assert.strictEqual(F.got.length, n);
+  await p.click('#aiNewBtn'); await p.click('#aiKeyDel'); await p.locator('.modal-bg .btn', { hasText: 'Remove' }).click(); await p.waitForSelector('#aiKeyCard'); assert(!fs.existsSync(path.join(A.dir, 'local', 'ai.json'))); F.stop(); await end();
 });
 test('importing the same files again changes nothing', async () => {
   const { p, shut, end } = await open(); const imp = async () => { await p.setInputFiles('#fileLogs', files); await sleep(2000); await shut(); return p.evaluate(() => [P.switches.length, P.links.length, JSON.stringify(sugCounts())].join(' / ')); }; const a = await imp(); assert.strictEqual(await imp(), a); await end();

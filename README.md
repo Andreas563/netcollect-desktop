@@ -75,6 +75,14 @@ With a vault passphrase the project itself is encrypted with it, so NETCOLLECT a
 
 **Customer report:** *Export → Customer report (PDF)…* makes a PDF of one site (`web/report.js`, written by `web/pdf.js` without a library). It holds no configurations, commands or logins, and addresses and serial numbers can be left out. The file itself is not encrypted.
 
+**AI report:** *Devices → AI report* lets Claude (Anthropic) write recommendations for one site, short or long, about security hardening, optimisation, best practice and lifecycle (`web/ai.js`, `src-tauri/src/core/ai.rs`). It is off until you save your own Claude API key, which is sealed by the vault; Anthropic bills that key's account.
+
+- **Sent:** the type, model, software version and spanning-tree mode of each device under a made-up id (SW1, SW2…), the number of VLANs, which checks found something on which device, and your own note. The exact text is shown first, and only that text can be sent. It goes to `api.anthropic.com` only.
+- **Never sent:** configurations, commands, logins, names, IP and MAC addresses, serial numbers. Known names and all addresses are also taken out of your note.
+- **The answer** is shown as text, with real names put back on this PC. Advice without a measured finding is marked as general. Nothing from it can reach a switch or the install wizard.
+- Anthropic keeps requests for a limited time (30 days for the model that is used, Claude Opus 5.6). If its safety filter declines a request by mistake, another Claude model answers in the same call.
+- Building needs Rust 1.94.1 or newer.
+
 **The page:** everything a switch reports (names, descriptions, LLDP texts) is treated as text. The page is also served with a policy that runs only its own two script blocks (a new code per start), so inline handlers do not work: buttons use `data-do="name"` (the list `DO` in `web/app2.js`).
 
 On the very first start the project, vault key, saved logins, stored configs and collected output of NETCOLLECT 3.x are **copied** (not moved) from `%USERPROFILE%\NETCOLLECT` and `%LOCALAPPDATA%\NETCOLLECT`, so you start where 3.x is and both programs keep working on their own copy. Schedules are not copied, so a site is never collected twice by both programs.

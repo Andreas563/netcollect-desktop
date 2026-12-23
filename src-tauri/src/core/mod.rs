@@ -11,8 +11,10 @@
 //!   exactly like a person typing in a terminal; optional telnet fallback per site.
 //! * Everything kept on disk - the project and its backups, saved logins, running-configs and their revision
 //!   history, collect output, scans, schedules, change plans and logs - is sealed in a local vault
-//!   (AES-256-CBC + HMAC-SHA-512, key wrapped by Windows DPAPI or a passphrase). All data stays on this PC.
+//!   (AES-256-CBC + HMAC-SHA-512, key wrapped by Windows DPAPI or a passphrase). All data stays on this PC, except the
+//!   summary without names and addresses that the user sends for an AI report ([`ai`]).
 
+pub mod ai;
 pub mod api;
 pub mod change;
 pub mod cleanup;
