@@ -71,6 +71,9 @@ With a vault passphrase the project itself is encrypted with it, so NETCOLLECT a
 
 **Old files:** *Settings → Clean up old files…* deletes collected output, scans and program logs older than a number of days (at least 7) and shows first what goes. A daily clean-up can be switched on there; it is off by default. The newest collection of every site, results that are not read yet, configurations and their history, change audit logs and backups are always kept.
 
+**Alerts:** after every scheduled collect, *Devices → Alerts* (`web/alerts.js`) lists what changed on each switch since the scheduled collect before: the configuration, the neighbouring network devices (LLDP / CDP) and the spanning tree (root bridge, path to it, blocked ports, mode). A button with the number of alerts stays in the menu row on every page until each one is marked as reviewed, and Windows shows a notification with only the number in it, never names.
+A manual collect does not hide a change. A switch that could not be read is named on the page and compared the next time. Phones, PCs and neighbours that do not say what they are give no alert. A change pushed from NETCOLLECT is reported too, with a note that it may be your own. What to watch is chosen per site; the site needs a schedule (*Collect → Schedule*).
+
 **Baseline:** *Devices → Baseline* holds what every switch of a site (customer) should have, such as NTP and syslog servers, spanning-tree mode, BPDU guard and VLANs, and shows which switches differ. A point that cannot be read is shown as "not checked". Fixes go to the install wizard like Suggestions do.
 
 **Customer report:** *Report → Customer report* (the button at the top) makes a PDF of one site (`web/report.js`, written by `web/pdf.js` without a library). It holds no configurations, commands or logins, and addresses and serial numbers can be left out. The file itself is not encrypted.

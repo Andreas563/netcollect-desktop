@@ -133,6 +133,7 @@ fn main() {
         // a second start opens the window of the running copy
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .register_asynchronous_uri_scheme_protocol(SCHEME, |ctx, req, responder| {
             let app = ctx.app_handle().clone();
             let path = req.uri().path().to_string();
@@ -152,6 +153,7 @@ fn main() {
             let h2 = app.handle().clone();
             let h3 = app.handle().clone();
             let h4 = app.handle().clone();
+            let h5 = app.handle().clone();
             ncore::set_hooks(ncore::Hooks {
                 quit: Box::new(move || {
                     let h = h.clone();
@@ -202,6 +204,17 @@ fn main() {
                         .build()
                         .map(|_| ())
                         .map_err(|e| e.to_string())
+                }),
+                alerts: Box::new(move |open, fresh| {
+                    if let Some(t) = h5.tray_by_id("tray") {
+                        let tip = if open == 0 { "NETCOLLECT Desktop".to_string() } else { format!("NETCOLLECT Desktop - {open} alert(s) to review") };
+                        let _ = t.set_tooltip(Some(tip));
+                    }
+                    if fresh > 0 {
+                        use tauri_plugin_notification::NotificationExt;
+                        let body = format!("A scheduled collect found {fresh} change(s) on the network. Open NETCOLLECT to review them.");
+                        if let Err(e) = h5.notification().builder().title("NETCOLLECT").body(body).show() { ncore::log::warn(&format!("notification: {e}")); }
+                    }
                 }),
             });
             tray(app.handle())?;

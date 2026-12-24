@@ -17,6 +17,7 @@ fn main() {
         // no window: the page can type the path of the file instead
         open_dialog: Box::new(|_, _| None),
         open_window: Box::new(|what, arg| { println!("open window {what} {arg} (open #pingwin={arg} in a browser tab)"); Ok(()) }),
+        alerts: Box::new(|open, fresh| println!("alerts: open {open}, new {fresh}")),
     });
     let server = tiny_http::Server::http(("127.0.0.1", port)).expect("port");
     println!("NETCOLLECT Desktop dev server on http://127.0.0.1:{port}/");

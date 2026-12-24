@@ -245,6 +245,12 @@ fn route(method: &str, path: &str, q: &HashMap<String, String>, body: &[u8]) -> 
             (h.open_window)("ping", &site)?;
             ok(json!({ "ok": true }))
         }
+        // only two numbers come from the page: the texts are the program's own, so no customer data can end up in a Windows notification
+        "/api/alerts" if method == "POST" => {
+            let n = |k: &str| util::i(&b, k, 0).clamp(0, 9999) as u32;
+            if let Some(h) = crate::hooks() { (h.alerts)(n("open"), n("fresh")); }
+            ok(json!({ "ok": true }))
+        }
         "/api/ping/stop" => { ping::stop(); ok(ping::status()) }
         "/api/ping/reset" => { ping::reset(); ok(ping::status()) }
         "/api/ping/status" => ok(ping::status()),

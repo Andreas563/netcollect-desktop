@@ -12,7 +12,7 @@ async function open(dir) {
 }
 const files = ['cisco', 'provision', 'cx-if', 'comware', 'comware5', 'forti', 'cisco-if', 'l3-ios', 'l3-nxos', 'juniper', 'extreme', 'voss', 'ciscosb', 'nxos'].map(x => path.join(SAMPLES, x + '.txt'));
 /** what the user sees on every page, without times that count by themselves */
-const snapshot = async (p, shut) => { const r = {}; for (const t of ['topology', 'switches', 'lldp', 'insights', 'baseline', 'history', 'report', 'aireport', 'stp', 'l3', 'export']) { await p.evaluate(t => go(t), t); await sleep(350); await shut(); r[t] = await p.evaluate(() => (document.querySelector('#nav').innerText + '\n' + document.querySelector('#main').innerText).replace(/\d+ (s|sec|min|h) ago|just now/g, 'T').replace(/\b\d\d?:\d\d(:\d\d)?\b/g, 'T')); } r.counts = JSON.stringify(await p.evaluate(() => sugCounts())); r.report = await p.evaluate(() => suggestionsMarkdown().replace(/Generated:.*/, '')); return r; };
+const snapshot = async (p, shut) => { const r = {}; for (const t of ['topology', 'switches', 'lldp', 'insights', 'baseline', 'alerts', 'history', 'report', 'aireport', 'stp', 'l3', 'export']) { await p.evaluate(t => go(t), t); await sleep(350); await shut(); r[t] = await p.evaluate(() => (document.querySelector('#nav').innerText + '\n' + document.querySelector('#main').innerText).replace(/\d+ (s|sec|min|h) ago|just now/g, 'T').replace(/\b\d\d?:\d\d(:\d\d)?\b/g, 'T')); } r.counts = JSON.stringify(await p.evaluate(() => sugCounts())); r.report = await p.evaluate(() => suggestionsMarkdown().replace(/Generated:.*/, '')); return r; };
 const same = (a, b, what) => { for (const k of Object.keys(a)) if (a[k] !== b[k]) { const x = a[k].split('\n'), y = b[k].split('\n'), i = x.findIndex((l, i) => l !== y[i]); assert.fail(`${what}: "${k}" differs at line ${i + 1}: "${x[i]}" / "${y[i]}"`); } };
 
 test('same numbers and reports after other pages, another site and a restart', async () => {
@@ -34,7 +34,7 @@ test('text from a switch never becomes part of the page, and no inline script ca
     const mark = (o, d) => { if (o && d < 10) for (const k of Object.keys(o)) { if (skip.test(k)) continue; if (typeof o[k] === 'string') o[k] += `'"></title><xss-x k="${k}"></xss-x>`; else if (typeof o[k] === 'object') mark(o[k], d + 1); } };
     site().baseline = blFromSite(); for (const r of BL_RULES) site().baseline.on[r.k] = true; mark(P.switches, 0); mark(P.links, 0); for (const s of P.switches) for (const i of Object.values(s.instances || {})) mark(i, 0);
   });
-  for (const t of ['topology', 'switches', 'lldp', 'insights', 'baseline', 'history', 'stp', 'l3', 'interfaces', 'collect', 'ping', 'export', 'push']) { await p.evaluate(t => go(t), t); await sleep(150); }
+  for (const t of ['topology', 'switches', 'lldp', 'insights', 'baseline', 'alerts', 'history', 'stp', 'l3', 'interfaces', 'collect', 'ping', 'export', 'push']) { await p.evaluate(t => go(t), t); await sleep(150); }
   await p.evaluate(async () => { go('topology'); for (const [type, l] of [['sw', P.switches], ['link', P.links.slice(0, 15)]]) for (const x of l) { ui.sel = { type, id: x.id }; renderMain(); await new Promise(r => setTimeout(r, 30)); } });
   const advice = await p.evaluate(() => { let c = 0; for (const S of P.switches) for (const n of S.data?.lldp || []) for (const end of ['edge', 'not-collected', 'no-tc-data']) { const d = document.createElement('div'); d.innerHTML = tcAdvice({ sw: S, port: n.key, end }, { id: '0' }).txt; document.body.append(d); d.remove(); c++; } return c; }); assert(advice > 5, 'topology change advice looked at');
   assert.deepStrictEqual(Object.keys(await p.evaluate(() => bad)), []);
@@ -313,6 +313,42 @@ async function site(opt) {
   o.C = C; o.l = l; o.done = async () => { l.forEach(s => s.close()); await o.end(); }; return o;
 }
 const all77 = c => c.vlans.get(77) === 'TEST77' && [...c.ports.values()].every(x => x.vlans.has(77) && x.vlans.has(10) && x.vlans.has(20));
+test('alerts: a scheduled collect reports a changed configuration, neighbour and root bridge once, and never what it could not read', async () => {
+  const o = await site(), { A, p, C, shut } = o; await A.api('/api/creds', { key: 'sim', username: 'admin', password: 'Sim-pw-1' }); await p.evaluate(() => { site().loginKey = 'sim'; save(true); });
+  const id = await p.evaluate(() => site().id), notes = () => A.log().split('\n').filter(l => /^alerts: .*new [1-9]/.test(l));
+  const run = async () => { await A.api('/api/schedule/run', { siteId: id }); for (let i = 0; i < 200 && !(await A.api('/api/schedule/pending')).length; i++) await sleep(150); await p.evaluate(() => importPending()); await sleep(300); await shut(); return p.evaluate(() => alOpen(site().id).map(a => ({ type: a.type, sev: a.sev, title: a.title, sw: a.sw.map(x => x.name).sort(), detail: a.detail.join(' '), add: a.add, del: a.del, pushed: !!a.pushed }))); };
+  await sleep(1200); assert.deepStrictEqual(await run(), [], 'nothing changed'); assert.strictEqual(await p.locator('.al-pill').count(), 0); assert.deepStrictEqual(notes(), []);
+  C.core.running.extra.push('username eve secret 5 $1$HASHHASH', 'ntp server 10.9.9.9'); C.cw.trunks.push({ port: 'Ten-GigabitEthernet1/0/9', vlans: [10], nb: { name: 'ROGUE-SW', ip: '10.6.6.6', mac: '00:11:22:33:66:66', port: '1' } }); C.pv.fault.drop = /^show running-config$/; C.pv.running.extra.push('ntp server 10.9.9.9');
+  for (const s of o.l) s.root = C.cw.mac;
+  // the change is seen by a manual collect first: the scheduled one still reports it
+  const j = await A.job((await A.api('/api/collect', { siteId: id, siteName: 'E2E', username: 'admin', password: 'Sim-pw-1', hosts: [{ ip: C.core.ip, hostname: '', vendor: '' }] })).id); await p.evaluate(x => { importText(x.text, x.file, { siteId: site().id }); save(); alPushed(P.switches.find(s => s.hostname === 'SIM-CW')); }, j.outputs[0]); await sleep(1000);
+  const r = await run(), cfg = r.filter(a => a.type === 'cfg'), nb = r.filter(a => a.type === 'nb'), root = r.filter(a => /^New root bridge/.test(a.title));
+  assert.deepStrictEqual(cfg.map(a => [a.sw[0], a.add, a.del]), [['SIM-CORE', 2, 0]], JSON.stringify(r)); assert(/username eve/.test(cfg[0].detail) && !/HASHHASH/.test(JSON.stringify(await p.evaluate(() => P.watch))), 'the secret is hidden: ' + cfg[0].detail);
+  assert.deepStrictEqual(nb.map(a => [a.sw[0], a.title, a.pushed]), [['SIM-CW', 'New switch: ROGUE-SW', true]], JSON.stringify(nb));
+  assert.strictEqual(root.length, 1, JSON.stringify(root)); assert.strictEqual(root[0].sev, 'crit'); assert.match(root[0].title, /SIM-CW/); 
+  assert.strictEqual(notes().length, 1); assert(!/SIM|E2E/.test(notes()[0]), 'no names in the notification');
+  await p.evaluate(() => go('topology')); await p.click('.al-pill'); await sleep(300); const txt = await p.innerText('#page'); assert.match(txt, /Not compared, because they could not be read:.*SIM-PV/s); if (OUT) await p.screenshot({ path: `${OUT}/alerts.png` });
+  await p.locator('[data-alcfg]').first().click(); await sleep(600); assert.match(await p.innerText('#hrDiff'), /ntp server 10\.9\.9\.9/); { const x = await p.innerText('#hrDiff'); assert(!/HASHHASH/.test(x), x); } if (OUT) await p.screenshot({ path: `${OUT}/alerts-lines.png` }); await p.keyboard.press('Escape'); await p.locator('.modal-bg button', { hasText: 'Close' }).click();
+  await p.locator('[data-alok]').first().click(); assert.strictEqual(await p.evaluate(() => alCount()), r.length - 1); await p.evaluate(() => undo()); assert.strictEqual(await p.evaluate(() => alCount()), r.length - 1, 'undo leaves alerts alone');
+  C.pv.fault = {}; const again = (await run()).filter(a => !r.some(b => b.title === a.title && b.sw[0] === a.sw[0])); assert.deepStrictEqual(again.filter(a => a.type === 'cfg').map(a => a.sw[0]), ['SIM-PV'], 'reported when it can be read again: ' + JSON.stringify(again)); assert(again.every(a => a.sw.join() === 'SIM-PV'), JSON.stringify(again));
+  if (await p.locator('#alAllOk').count()) await p.click('#alAllOk'); else await p.evaluate(() => { go('alerts'); document.querySelector('#alAllOk, [data-alok]').click(); }); assert.strictEqual(await p.evaluate(() => alCount()), 0); assert.strictEqual(await p.locator('.al-pill').count(), 0);
+  await p.evaluate(() => save(true)); await sleep(1200); await p.reload(); await sleep(1200); assert.strictEqual(await p.evaluate(() => alCount() + '/' + (P.watch.sites[P.activeSiteId].list.length > 3)), '0/true', 'kept after a restart'); await o.done();
+});
+test('alerts: one alert for a new root bridge that every switch sees, moved ports and lost neighbours, nothing for phones or unread output', async () => {
+  const { p, end } = await open(); const r = await p.evaluate(async () => {
+    const nb = (local, sysName, x = {}) => ({ local, key: Parser.normPort(local), sysName, chassisMac: x.mac || '', isSwitch: !x.phone, ...x }), inst = (root, up, blk = [], me) => ({ MST0: { rootMac: root, bridgeMac: me || '00:00:00:00:00:99', isRoot: root === me, rootPort: root === me ? '' : up, ports: Object.fromEntries(blk.map(x => [x, { port: x, key: x, role: 'Alternate' }])) } });
+    const add = h => { const s = { id: h, uuid: h, siteId: site().id, hostname: h, ip: '', vendor: 'arubacx', x: 0, y: 0 }; P.switches.push(s); return s; }, A = add('A'), B = add('B'), R = '00:00:00:00:00:01', N = '00:00:00:00:00:02';
+    const run = async (t, a, b, items = []) => { const n = await alAfter(site().id, { time: t, items }, [[A, a], [B, b]].filter(x => x[1]).map(([sw, d]) => ({ sw, d: sw.data = { hostname: sw.hostname, stp: { protocol: 'mstp', instances: {} }, ...d } }))); return alSite().list.slice(0, n).map(a => `${a.sev} ${a.sw.map(x => x.name).join('+')} ${a.title} ${a.detail.join(' ')}`).sort(); };
+    const out = [], lA = [nb('1/1/1', 'X', { mac: '00:00:00:00:01:01' }), nb('1/1/2', 'Y'), nb('1/1/7', 'phone', { phone: true })], sA = inst(R, '1/1/1', ['1/1/2']);
+    out.push(await run('2026-01-01T06:00:00', { lldp: lA, stp: { protocol: 'mstp', instances: sA } }, { lldp: [], stp: { protocol: 'mstp', instances: inst(R, '1/1/1') } }));
+    out.push(await run('2026-01-02T06:00:00', { lldp: [nb('1/1/1', 'X', { mac: '00:00:00:00:01:ff' }), nb('1/1/3', 'Y'), nb('1/1/8', 'pc', { phone: true })], stp: { protocol: 'mstp', instances: inst(R, '1/1/1', ['1/1/3']) } }, { lldp: [], stp: { protocol: 'mstp', instances: inst(R, '1/1/5') } }));
+    out.push(await run('2026-01-03T06:00:00', { lldp: [nb('1/1/3', 'Y')], stp: { protocol: 'mstp', instances: inst(N, '1/1/3') } }, { lldp: [], stp: { protocol: 'mstp', instances: inst(N, '1/1/6') } }));
+    out.push(await run('2026-01-04T06:00:00', null, null, [{ status: 'failed', hostname: 'A' }, { status: 'failed', hostname: 'B' }]));
+    out.push(await run('2026-01-05T06:00:00', { lldp: [nb('1/1/3', 'Y')], stp: { protocol: 'mstp', enabled: false, instances: {} } }, null)); return out;
+  });
+  assert.deepStrictEqual(r, [[], ['warn A Other ports are blocked 1/1/2 → 1/1/3 in MST0.', 'warn A Y is on other ports 1/1/2 → 1/1/3', 'warn B The way to the root bridge moved to another port 1/1/1 → 1/1/5 in MST0.'],
+    ['crit A+B New root bridge: 00:00:00:00:00:02 Was 00:00:00:00:00:01. In MST0.', 'warn A X is gone Was the switch on port 1/1/1.'], [], ['crit A Spanning tree is switched off Ran MSTP before. Nothing stops a loop on this switch now.']]); await end();
+});
 test('install wizard: a VLAN on Cisco, AOS-CX, Comware and ArubaOS-Switch', async () => {
   const o = await site({ minute: 6000 }), r = await o.push(); assert.strictEqual(r.state, 'finished', r.log);
   for (const s of o.l) { assert(all77(s.running) && all77(s.saved), s.hostname + '\n' + s.text()); assert(!s.timer && !s.rollbacks, s.hostname + ': rollback'); }

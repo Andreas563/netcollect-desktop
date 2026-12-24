@@ -482,7 +482,7 @@ async function wizOne(id, p, rb) {
       if (after.cfgDiff?.checked && (p.saveOnly || st.saveAfter)) S.data.cfgDiff = after.cfgDiff;
       if (p.hostnameAfter && (!p.edited || String(after.cfgHostname || after.hostname || '').toLowerCase() === p.hostnameAfter.toLowerCase())) { S.hostname = p.hostnameAfter; S.data.hostname = p.hostnameAfter; }
       if (p.ipAfter) { setIpByHand(S, p.ipAfter); if (typeof loadCreds === 'function') Promise.resolve().then(loadCreds).catch(() => { }); }
-      S.importedAt = new Date().toISOString();
+      S.importedAt = new Date().toISOString(); alPushed(S);
       if (p.pend) {
         // edited: only the pending changes that are really on the switch now are done
         const done = p.edited ? p.pend.items.filter(it => { const c = p.pend.checks.find(x => x.key === it.key && x.field === it.field) || p.pend.checks.find(x => !x.key && x.field === it.type); return it.type === 'script' || it.type === 'clock' || it.type === 'save' || (c ? (c.field === 'ip' ? true : pendSame(chgNow(S, after, c), c.to)) : false); }) : p.pend.items;
